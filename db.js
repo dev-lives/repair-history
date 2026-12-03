@@ -1,0 +1,80 @@
+// IndexedDB 저장소: records(오더 기록, 텍스트만 — 원본 사진은 저장하지 않음)
+const DB_NAME = 'repair-history';
+const DB_VER = 1;
+let dbPromise;
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const r = indexedDB.open(DB_NAME, DB_VER);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      const s = db.createObjectStore('records', { keyPath: 'id', autoIncrement: true });
+      s.createIndex('order_no', 'order_no');
+      s.createIndex('phone_last4', 'phone_last4');
+      s.createIndex('updated_at', 'updated_at');
+    };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+  return dbPromise;
+}
+
+const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+
+async function store(name, mode = 'readonly') {
+  const db = await openDB();
+  return db.transaction(name, mode).objectStore(name);
+}
+
+export async function saveRecord(rec) {
+  if (rec.id == null) delete rec.id; // autoIncrement 위해 키 속성 제거
+  return req((await store('records', 'readwrite')).put(rec));
+}
+
+export async function getRecord(id) {
+  return req((await store('records')).get(id));
+}
+
+export async function findByOrderNo(orderNo) {
+  if (!orderNo) return null;
+  return (await req((await store('records')).index('order_no').get(orderNo))) || null;
+}
+
+export async function searchByLast4(last4) {
+  const list = await req((await store('records')).index('phone_last4').getAll(last4));
+  return sortRecords(list);
+}
+
+export async function searchByOrderNo(orderNo) {
+  const list = await req((await store('records')).index('order_no').getAll(orderNo));
+  return sortRecords(list);
+}
+
+export async function recentRecords(limit = 20) {
+  const idx = (await store('records')).index('updated_at');
+  return new Promise((resolve, reject) => {
+    const out = [];
+    const cur = idx.openCursor(null, 'prev');
+    cur.onsuccess = () => {
+      const c = cur.result;
+      if (!c || out.length >= limit) return resolve(out);
+      out.push(c.value); c.continue();
+    };
+    cur.onerror = () => reject(cur.error);
+  });
+}
+
+export async function allRecords() {
+  return req((await store('records')).getAll());
+}
+
+export async function deleteRecord(rec) {
+  return req((await store('records', 'readwrite')).delete(rec.id));
+}
+
+// 최신순: 방문일이 있으면 방문일, 없으면 처음 저장한 시각 기준
+const sortKey = r => (r.visit_date ? Date.parse(r.visit_date + 'T12:00:00') : r.created_at || 0);
+function sortRecords(list) {
+  return list.sort((a, b) => sortKey(b) - sortKey(a));
+}

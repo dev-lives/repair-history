@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f6feb">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <title>수리이력</title>
+</head>
+<body>
+  <header>
+    <h1>수리이력</h1>
+    <button id="btnSettings" class="icon" aria-label="설정">⚙</button>
+  </header>
+
+  <main>
+    <!-- 홈: 검색 + 결과 -->
+    <section id="viewHome">
+      <input id="q" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]*"
+             placeholder="전화 뒤 4자리" autocomplete="off">
+      <p class="muted hint">4자리 = 전화번호 뒤 4자리 · 6자리 = 접수번호</p>
+      <p id="resultTitle" class="muted"></p>
+      <div id="results"></div>
+    </section>
+
+    <!-- 인식 결과 확인/수정 -->
+    <section id="viewConfirm" hidden>
+      <div id="mergeNotice" class="notice" hidden></div>
+      <img id="preview" alt="캡처 미리보기">
+      <form id="form" autocomplete="off">
+        <label>접수번호<input name="order_no" inputmode="numeric"></label>
+        <label>전화 뒤 4자리<input name="phone_last4" inputmode="numeric" maxlength="4"></label>
+        <label>주소<textarea name="address" rows="2"></textarea></label>
+        <label>증상<input name="symptom"></label>
+        <label>처리결과<textarea name="result" rows="2"></textarea></label>
+        <label>처리금액 (매출+부가)<input name="amount" inputmode="numeric" placeholder="숫자만"></label>
+        <label>자재금액<input name="material" inputmode="numeric" placeholder="숫자만"></label>
+        <label>결제
+          <select name="pay_method"><option value=""></option><option>카드</option><option>통장</option><option>현금</option><option>미수</option></select>
+        </label>
+        <label>방문일<input name="visit_date" placeholder="2026-12-02"></label>
+        <label>메모 (직접 작성)<textarea name="memo" rows="3"></textarea></label>
+        <button type="button" id="btnVoiceForm" class="big voice" hidden>🎤 말로 입력</button>
+      </form>
+      <div class="row">
+        <button id="btnCancel" class="big">취소</button>
+        <button id="btnSave" class="big primary">저장</button>
+      </div>
+    </section>
+
+    <!-- 정산 표 일괄 반영 -->
+    <section id="viewBatch" hidden>
+      <div id="batchNotice" class="notice"></div>
+      <div id="batchList"></div>
+      <div class="row">
+        <button id="btnBatchCancel" class="big">취소</button>
+        <button id="btnBatchSave" class="big primary">저장</button>
+      </div>
+    </section>
+
+    <!-- 상세 -->
+    <section id="viewDetail" hidden></section>
+
+    <!-- 설정 -->
+    <section id="viewSettings" hidden>
+      <label>인식 방식
+        <select id="setEngine">
+          <option value="auto">자동 (API 키 있으면 Claude, 없으면 무료 OCR)</option>
+          <option value="claude">Claude API (정확, 유료)</option>
+          <option value="ocr">무료 OCR (폰 안에서 처리, 키 불필요)</option>
+        </select>
+      </label>
+      <label>Claude API 키 (선택)<input id="setKey" type="password" placeholder="sk-ant-... 없으면 무료 OCR 사용"></label>
+      <label>Claude 모델
+        <select id="setModel">
+          <option value="claude-sonnet-5-5">Sonnet 5.5 (정확도 우선)</option>
+          <option value="claude-haiku-5-5">Haiku 5.5 (저렴·빠름)</option>
+        </select>
+      </label>
+      <p class="muted">API 키는 이 폰 안에만 저장됩니다. 촬영·캡처 사진은 인식에만 쓰고 저장하지 않습니다.</p>
+      <button id="btnSaveSettings" class="big primary">설정 저장</button>
+
+      <h2 class="section">백업 / 복원</h2>
+      <p id="backupInfo" class="muted"></p>
+      <label>백업 받을 이메일<input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
+      <button id="btnMailBackup" class="big primary">📧 메일로 백업 보내기</button>
+      <p class="muted">공유창에서 Gmail을 고르면 백업 파일이 첨부된 메일 화면이 열려요.
+        받는 사람 칸을 길게 눌러 붙여넣기 하세요. (이메일 주소가 복사되어 있어요)</p>
+      <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
+      <input id="fileRestore" type="file" accept=".json,application/json" hidden>
+    </section>
+  </main>
+
+  <!-- 하단 고정 버튼: 한 손 엄지 위치 -->
+  <nav id="actionBar">
+    <button id="btnCamera" class="big primary">📷 촬영</button>
+    <button id="btnGallery" class="big">🖼 캡처 불러오기</button>
+  </nav>
+
+  <!-- 촬영: 후면 카메라 바로 실행 / 불러오기: 갤러리(스크린샷) 선택 -->
+  <input id="fileCamera" type="file" accept="image/*" capture="environment" hidden>
+  <input id="fileGallery" type="file" accept="image/*" hidden>
+
+  <div id="busy" hidden><div class="spinner"></div><p id="busyText">인식 중…</p></div>
+  <div id="toast" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

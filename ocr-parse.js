@@ -1,0 +1,437 @@
+// 무료 OCR(Tesseract) 결과에서 컴닥터 오더 화면 항목을 뽑는 규칙 모음.
+// 브라우저 의존 없는 순수 함수라서 따로 테스트할 수 있음.
+// lines: [{ text, bbox:{x0,y0,x1,y1}, words:[{ text, bbox }] }]
+
+export function flattenLines(blocks = []) {
+  const out = [];
+  for (const b of blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) {
+    out.push({ text: l.text || '', bbox: l.bbox, words: (l.words || []).map(w => ({ text: w.text, bbox: w.bbox })) });
+  }
+  return out.sort((a, b) => a.bbox.y0 - b.bbox.y0);
+}
+
+const RE_ORDER = /오\s*더\s*정\s*보/;
+const RE_ADDR_LABEL = /접\s*수\s*주\s*소|수\s*주\s*소\s*[:：]/;
+const RE_WRITER_ADDR = /기\s*사\s*입\s*력|입\s*력\s*주\s*소/;
+const RE_SYMPTOM_BTN = /증\s*상\s*확\s*인/;
+
+export function findOrderNo(lines) {
+  for (const l of lines) {
+    if (!RE_ORDER.test(l.text)) continue;
+    const m = l.text.match(/(\d{5,8})/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// "010-****-8283", "010=\*^^ 8283", "010- 셔 셔 -9211" 처럼 가운데 가림표가 깨져도
+// 010 뒤에 숫자 없이 이어진 다음 '정확히 4자리' 숫자를 씀 (오른쪽 버튼 쪽 잡음 숫자는 무시)
+export function findPhoneLast4(lines) {
+  const idx = lines.findIndex(l => /대\s*표\s*전\s*화/.test(l.text));
+  const order = idx >= 0 ? [...lines.slice(idx), ...lines.slice(0, idx)] : lines;
+  for (const l of order) {
+    const m = l.text.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// 단어 사이 간격이 글자 높이의 절반보다 좁으면 붙여 씀 (OCR이 한 글자씩 끊어 읽는 경우가 많음)
+function joinWords(words) {
+  let s = '';
+  words.forEach((w, i) => {
+    if (i > 0) {
+      const prev = words[i - 1].bbox;
+      const h = Math.max(prev.y1 - prev.y0, w.bbox.y1 - w.bbox.y0, 1);
+      if (w.bbox.x0 - prev.x1 > h * 0.5) s += ' ';
+    }
+    s += w.text;
+  });
+  return s;
+}
+
+export function findSymptom(lines) {
+  for (const l of lines) {
+    if (!RE_SYMPTOM_BTN.test(l.text)) continue;
+    const btn = l.words.findIndex(w => /^증/.test(w.text));
+    const words = (btn > 0 ? l.words.slice(0, btn) : l.words).filter(w => !/^[|ㅣ_]+$/.test(w.text));
+    let s = joinWords(words).trim();
+    // 끝에 붙는 ⓘ 아이콘 잔상 제거: "노트북0)", "노트북 (!", "노트북<!" 등
+    s = s.replace(/[^\p{L}\p{N})]+$/u, '');
+    s = s.replace(/(\p{Script=Hangul})\s*\(?[0Oi①ⓘ!][)）!]?$/u, '$1');
+    s = s.replace(/[^\p{L}\p{N})]+$/u, '').trim();
+    return s || null;
+  }
+  return null;
+}
+
+// 상단 "접수 주소 :" 오른쪽, "길찾기" 버튼 왼쪽, "기사 입력 주소" 줄 위 → 이 사각형만 다시 읽음
+export function addressRect(lines, width, height) {
+  const li = lines.findIndex(l => RE_ADDR_LABEL.test(l.text));
+  if (li < 0) return null;
+  const line = lines[li];
+  // 라벨 끝: 앞쪽 6단어 안에서 "소"나 ":"가 들어간 마지막 단어 ("접 수 주 소 :" 처럼 끊겨 읽혀도 됨)
+  let labelIdx = -1;
+  line.words.slice(0, 6).forEach((w, i) => { if (/소|[:：]/.test(w.text)) labelIdx = i; });
+  if (labelIdx < 0) labelIdx = Math.min(1, line.words.length - 1);
+  const label = line.words[labelIdx];
+  const left = label.bbox.x1 + 8;
+  const first = line.words.slice(0, 2);
+  const top = Math.min(...first.map(w => w.bbox.y0)) - 8;
+  const lineH = Math.max(...first.map(w => w.bbox.y1 - w.bbox.y0), 20);
+
+  let bottom = null;
+  const wi = lines.findIndex((l, i) => i > li && RE_WRITER_ADDR.test(l.text));
+  if (wi > 0) {
+    const ws = lines[wi].words.filter(w => /기|사|입|력/.test(w.text)).slice(0, 2);
+    bottom = Math.min(...(ws.length ? ws : lines[wi].words.slice(0, 2)).map(w => w.bbox.y0)) - 3;
+  }
+  if (bottom == null || bottom <= top + lineH) bottom = top + lineH * 3.5;
+
+  // 오른쪽 경계: 길찾기 버튼(OCR이 "결찾기", "길 젯 키", "킬차"로 읽기도 함) 또는 그 아래 "저장" 버튼.
+  // 주소 안의 "번길"을 버튼으로 착각하지 않도록 '찾/젯/갖/차' 글자를 기준으로 잡고 왼쪽으로 붙은 조각까지 포함
+  const rights = [];
+  const afterLabel = line.words.slice(labelIdx + 1);
+  const btn = afterLabel.findIndex(w => /[찾젯갖줬잦칮찿]|[킬결]차|^차$/.test(w.text) && w.bbox.x0 > left + 250);
+  if (btn >= 0) {
+    let i = btn;
+    while (i > 0) {
+      const prev = afterLabel[i - 1], cur = afterLabel[i];
+      const near = cur.bbox.x0 - prev.bbox.x1 < 25;
+      if (near && (/^[길결킬]$/.test(prev.text) || /^[^\p{L}\p{N}]+$/u.test(prev.text))) i--;
+      else break;
+    }
+    rights.push(afterLabel[i].bbox.x0 - 2);
+  }
+  for (const l of lines) {
+    if (l.bbox.y0 < top || l.bbox.y0 > bottom + lineH * 3) continue;
+    const save = l.words.find(w => /^저/.test(w.text) || w.text === '저장');
+    if (save && save.bbox.x0 > left + 150) rights.push(save.bbox.x0 - 50);
+  }
+  const right = rights.length ? Math.min(...rights) : line.bbox.x1;
+
+  const r = {
+    x0: Math.max(0, Math.round(left)), y0: Math.max(0, Math.round(top)),
+    x1: Math.min(width, Math.round(right)), y1: Math.min(height, Math.round(bottom)),
+  };
+  return r.x1 - r.x0 > 50 && r.y1 - r.y0 > 10 ? r : null;
+}
+
+// 전화번호를 1차에서 못 찾았을 때 다시 읽을 영역: "기사 입력 주소" 줄 아래, 화면 왼쪽 절반
+// (대표전화 010-****-XXXX 는 그 줄보다 140~200px 아래, 통화연결 버튼 왼쪽에 있음)
+export function phoneRect(lines, addrRect, width, height) {
+  const li = lines.findIndex(l => RE_ADDR_LABEL.test(l.text));
+  const wi = lines.findIndex((l, i) => i > li && RE_WRITER_ADDR.test(l.text));
+  if (li < 0 || wi < 0) return null;
+  const label = lines[li].words[0];
+  const head = lines[wi].words[0];
+  const lineH = Math.max(head.bbox.y1 - head.bbox.y0, 20);
+  const right = addrRect ? addrRect.x0 + (addrRect.x1 - addrRect.x0) * 0.45 : width * 0.5;
+  const r = {
+    x0: Math.max(0, Math.round(label.bbox.x0 - 40)),
+    y0: Math.max(0, Math.round(head.bbox.y1 + lineH * 1.5)),
+    x1: Math.min(width, Math.round(right)),
+    y1: Math.min(height, Math.round(head.bbox.y1 + lineH * 9)),
+  };
+  return r.x1 - r.x0 > 50 && r.y1 - r.y0 > 10 ? r : null;
+}
+
+export function phoneFromText(text) {
+  const t = String(text || '');
+  const m = t.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/) || t.match(/[*＊※xX]{2,}[^\d]{0,4}(\d{4})(?!\d)/);
+  return m ? m[1] : null;
+}
+
+// 업무폰 화면은 글자 단위로 줄바꿈하므로 줄은 공백 없이 이어붙임 ("정" + "육점" → "정육점")
+export function cleanAddress(text) {
+  const lines = String(text || '').split('\n')
+    .map(s => s.replace(/^[\s|ㅣ'"`_:：』」]+|[\s|ㅣ'"`_』」]+$/g, '').replace(/\s{2,}/g, ' '))
+    .filter(Boolean);
+  const s = lines.join('');
+  return s || null;
+}
+
+// 크롭 재인식이 실패했을 때 쓰는 예비값: "접수 주소 :" 줄에서 라벨 뒤 텍스트
+export function addressFromLine(lines) {
+  const l = lines.find(x => RE_ADDR_LABEL.test(x.text));
+  if (!l) return null;
+  const s = l.text.replace(/^.*?주\s*소\s*[:：]?/, '').replace(/[\s'"`:：』]*[길결킬][찾차].*$/, '');
+  return cleanAddress(s);
+}
+
+/* ---------- 정산 표 화면 ("지난 정산 조회", "처리실적") ----------
+   한 행 = 오더 1건: 접번/방문일 | 문자 | 조치 | 매출·부가·자재 | 결제 (| 리셋)
+   쓰는 칸: 접번, 방문일, 매출+부가(=처리금액), 자재, 결제. 문자·조치·실적·합산결과는 버림 */
+const RE_SETTLE = /지\s*난\s*정\s*산\s*조\s*회|처\s*리\s*실\s*적/;
+
+export function isSettlementScreen(lines) {
+  const hasTitle = lines.some(l => RE_SETTLE.test(l.text));
+  const hasHeader = lines.some(l => l.words.some(w => /매\s*출/.test(w.text)));
+  return hasTitle && hasHeader;
+}
+
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
+
+// 1차 전체 읽기에서 표의 세 칸(접번·방문 / 금액 / 결제) 위치를 잡음
+export function settlementLayout(lines, width, height) {
+  const words = lines.flatMap(l => l.words);
+  const sales = words.find(w => /매\s*출/.test(w.text) && !/액/.test(w.text));
+  if (!sales) return null;
+  const h = Math.max(sales.bbox.y1 - sales.bbox.y0, 20);
+  const cx = (sales.bbox.x0 + sales.bbox.x1) / 2;
+
+  // 표 아래 끝: 페이지 번호 줄 또는 합산결과 / 매출액계
+  const y0 = sales.bbox.y1 + 5;
+  const endLine = lines.find(l => l.bbox.y0 > y0 + h * 3 &&
+    (/합\s*산|결\s*과\s*[:：]?$|매\s*출\s*액\s*계/.test(l.text) ||
+     l.words.filter(w => /^\d\.?$/.test(w.text)).length >= 3));
+  // 페이지 번호가 들어 있는 파란 띠의 위쪽 테두리를 숫자로 읽지 않도록 한 줄 높이만큼 더 위에서 자름
+  const y1 = endLine ? endLine.bbox.y0 - h * 0.9 : height;
+
+  // 금액 칸: 표 안의 "₩200,000" 같은 글자들의 실제 위치 (표 아래 합계 숫자는 제외)
+  const money = words.filter(w => /^[\\₩#W]?\d{1,3}(,\d{3})+_?$/.test(w.text) && w.bbox.y0 > y0 && w.bbox.y1 < y1
+                              && Math.abs((w.bbox.x0 + w.bbox.x1) / 2 - cx) < 160);
+  const ax0 = money.length ? Math.min(...money.map(w => w.bbox.x0)) - 15 : cx - 110;
+  const ax1 = money.length ? Math.max(...money.map(w => w.bbox.x1)) + 10 : cx + 90;
+
+  // 결제 칸: 금액 칸 오른쪽. 헤더 "결제"와 "리셋"이 보이면 그 사이로 제한
+  const payHdr = words.find(w => /결\s*[제재]/.test(w.text) && w.bbox.x0 > cx && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
+  const resetHdr = words.find(w => /리\s*셋/.test(w.text) && w.bbox.x0 > cx && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
+  let px0 = ax1 + 5, px1 = ax1 + 5 + (ax1 - ax0) * 0.75;
+  if (payHdr) { px0 = Math.max(px0, payHdr.bbox.x0 - 25); px1 = payHdr.bbox.x1 + 25; }
+  if (resetHdr) px1 = Math.min(px1, resetHdr.bbox.x0 - 5);
+
+  // 접번·방문 칸: 헤더 "접번"/"방문" 글자 위치 기준
+  // 접번·방문 칸: 표 안의 6자리 접번·날짜 글자 위치 우선, 없으면 헤더 "접번"/"방문" 기준
+  // (정확히 6자리 숫자이거나 날짜인 단어만, 가장자리는 중앙값으로 → 잘못 읽힌 긴 숫자 하나에 끌려가지 않게)
+  const leftWords = words.filter(w => /^\d{6}$|^\d{2}\.\d{2}\.\d{2}$/.test(w.text) && w.bbox.y0 > y0 && w.bbox.y1 < y1
+                                   && w.bbox.x1 < cx * 0.5);
+  const leftHdr = words.filter(w => /접|번|방\s*문/.test(w.text) && w.bbox.x1 < cx * 0.5
+                                 && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
+  let lx0, lx1;
+  if (leftWords.length >= 2) {
+    lx0 = median(leftWords.map(w => w.bbox.x0)) - 30;
+    lx1 = median(leftWords.map(w => w.bbox.x1)) + 15;
+  } else if (leftHdr.length) {
+    lx0 = Math.min(...leftHdr.map(w => w.bbox.x0)) - 60;
+    lx1 = Math.max(...leftHdr.map(w => w.bbox.x1)) + 35;
+  } else { lx0 = width * 0.17; lx1 = width * 0.28; }
+
+  const clamp = r => ({ x0: Math.max(0, Math.round(r.x0)), x1: Math.min(width, Math.round(r.x1)),
+                        y0: Math.max(0, Math.round(r.y0)), y1: Math.min(height, Math.round(r.y1)) });
+  return {
+    left: clamp({ x0: lx0, x1: lx1, y0, y1 }),
+    amt: clamp({ x0: ax0, x1: ax1, y0, y1 }),
+    pay: clamp({ x0: px0, x1: px1, y0, y1 }),
+    lineH: h,
+  };
+}
+
+function parseDate(t) {
+  const m = String(t).match(/(\d{2})\s*[.,]\s*(\d{2})\s*[.,]\s*(\d{2})/);
+  if (!m) return null;
+  const [, yy, mm, dd] = m.map(Number);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+  return `20${String(yy).padStart(2, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+}
+
+function parseMoney(t) {
+  const s = String(t).replace(/\s+/g, '');
+  // ₩0 이 "\()", "\)", "빌0", "\O" 처럼 읽히는 경우
+  if (/^[^\d]{0,2}[\\₩W#][()0Oo]{1,2}$|^[^\d]{0,2}[()]{1,2}$|^\S?[0Oo]$/.test(s)) return { raw: '0', value: 0, bad: false };
+  // "₩" 글자만 남은 줄 = ₩0 의 0이 지워진 경우로 보고 0 (확인 표시는 붙임)
+  if (/^[^\d]{0,2}[\\₩W#]$/.test(s)) return { raw: '0', value: 0, bad: false, guess: true };
+  const runs = s.match(/\d[\d,]*/g);
+  if (!runs) return null;
+  const raw = runs.sort((a, b) => b.length - a.length)[0].replace(/,+$/, '');
+  const value = Number(raw.replace(/,/g, ''));
+  if (value > 10000000) return null; // 1천만 원 넘는 값은 잘못 읽은 숫자로 봄
+  // "00,000", "0,000" 처럼 0으로 시작하는 큰 숫자는 앞자리를 못 읽은 것
+  const bad = raw.length > 1 && raw[0] === '0';
+  return { raw, value, bad };
+}
+
+function parsePay(t) {
+  const s = String(t).replace(/[^\p{L}]/gu, ''); // "토,자" → "토자"
+  if (/가[드느두]/.test(s)) return '카드';
+  if (/현금/.test(s)) return '현금';
+  if (/미수/.test(s)) return '미수';
+  if (/[카캬][드트]|카|드/.test(s)) return '카드';
+  if (/[통토롱][장자]|통|장/.test(s)) return '통장';
+  return null;
+}
+
+// col: { left:[{text,y}], amt:[{text,y}], pay:[{text,y}] } (y = 원본 이미지 기준 줄 중심)
+export function buildSettlementRows(col, lineH = 30) {
+  const orders = col.left.map(l => ({ y: l.y, no: (l.text.replace(/\s+/g, '').match(/(?<![\d.,])(\d{6})(?![\d.,])/) || [])[1] }))
+                         .filter(o => o.no);
+  const dates = col.left.map(l => ({ y: l.y, date: parseDate(l.text) })).filter(d => d.date);
+  const offs = [];
+  for (const o of orders) {
+    const d = dates.find(x => x.y > o.y && x.y - o.y < lineH * 3);
+    if (d) offs.push(d.y - o.y);
+  }
+  const off = median(offs) ?? lineH * 1.6;
+
+  // 행 기준점: 접번 줄. 접번을 못 읽은 행은 방문일 줄로 대신
+  const anchors = orders.map(o => ({ y: o.y, order_no: o.no }));
+  for (const d of dates) {
+    if (!orders.some(o => Math.abs(d.y - off - o.y) < lineH)) anchors.push({ y: d.y - off, order_no: null });
+  }
+  anchors.sort((a, b) => a.y - b.y);
+  const pitch = median(anchors.slice(1).map((a, i) => a.y - anchors[i].y)) ?? lineH * 5;
+
+  return anchors.map((a, i) => {
+    const top = a.y - pitch * 0.35;
+    const bottom = anchors[i + 1] ? anchors[i + 1].y - pitch * 0.35 : a.y + pitch * 0.75;
+    const inBand = arr => arr.filter(l => l.y >= top && l.y < bottom);
+    const flags = [];
+
+    const date = inBand(dates)[0]?.date || null;
+    const money = inBand(col.amt).map(l => parseMoney(l.text)).filter(Boolean).slice(0, 3);
+    let [s, v, m] = money;
+    let sales = s?.value ?? null, vat = v?.value ?? null, material = m?.value ?? null;
+
+    // 부가세 10%로 못 읽은 쪽 고치기
+    if (s && v) {
+      if (s.bad && !v.bad && vat > 0) { sales = vat * 10; flags.push('매출 보정'); }
+      else if (v.bad && !s.bad) { vat = Math.round(sales / 10); flags.push('부가 보정'); }
+      else if (s.bad && v.bad) flags.push('금액 확인');
+      else if (vat !== Math.round(sales / 10)) flags.push('부가세 10% 아님');
+    } else flags.push('금액 확인');
+    if (m?.bad) { material = null; flags.push('자재 확인'); }
+    if (money.length < 3) flags.push('자재 확인');
+    if (!a.order_no) flags.push('접번 확인');
+    if (!date) flags.push('방문일 확인');
+    if (m?.guess) flags.push('자재 확인');
+
+    const pay = inBand(col.pay).map(l => parsePay(l.text)).find(Boolean) || null;
+    if (!pay) flags.push('결제 확인');
+
+    return {
+      order_no: a.order_no, visit_date: date,
+      amount: sales != null && vat != null ? sales + vat : null,
+      sales, vat, material, pay_method: pay,
+      flags: [...new Set(flags)],
+    };
+  });
+}
+
+/* ---------- 결제 화면 ("Step 3. 결제 방법") ---------- */
+const RE_PAYMENT = /결\s*제\s*방\s*법|최\s*종\s*결\s*제/;
+const RE_NUM = /\d{1,3}(?:[,.]\d{3})+|\d{4,}/g;
+
+export function isPaymentScreen(lines) {
+  return lines.some(l => RE_PAYMENT.test(l.text));
+}
+
+const toWon = s => Number(String(s).replace(/[^\d]/g, '')) || null;
+
+// 처리금액 = "최종 결제하실 금액은 : ₩ 88,000" (없으면 "받은 총액 : 88000").
+// 공급가액·세액·촬영금액·입금내역(입금자 이름)은 쓰지 않음
+export function parsePaymentScreen(lines) {
+  let order_no = null, amount = null;
+  for (const l of lines) {
+    if (!order_no && RE_ORDER_NO_ROW.test(l.text)) {
+      const m = l.text.match(/(\d{5,8})/);
+      if (m) order_no = m[1];
+    }
+  }
+  const fin = lines.find(l => /최\s*종\s*결\s*제/.test(l.text));
+  const finNums = fin?.text.match(RE_NUM);
+  if (finNums) amount = toWon(finNums[finNums.length - 1]);
+  if (amount == null) {
+    const got = lines.find(l => /받\s*은\s*총\s*액/.test(l.text));
+    const n = got?.text.replace(/^.*?총\s*액\s*[:：]?/, '').match(RE_NUM);
+    if (n) amount = toWon(n[0]);
+  }
+  return { screen_type: 'payment', order_no, address: null, phone_last4: null, symptom: null, result: null, amount };
+}
+
+/* ---------- 완료 입력 화면 ("Step 1. 완료 입력") ---------- */
+const RE_COMPLETE = /완\s*료\s*입\s*력/;
+const RE_ACTION = /조\s*치\s*내\s*용/;
+const RE_ORDER_NO_ROW = /접\s*수\s*번\s*호/;
+
+export function isCompleteScreen(lines) {
+  return lines.some(l => RE_COMPLETE.test(l.text)) || lines.some(l => RE_ACTION.test(l.text));
+}
+
+function labelEnd(words, re) {
+  // "조 치 내용"처럼 끊겨 읽혀도 라벨 마지막 글자 단어의 오른쪽 끝을 찾음
+  let acc = '', end = null;
+  for (const w of words.slice(0, 6)) {
+    acc += w.text;
+    if (re.test(acc)) { end = w; break; }
+  }
+  return end;
+}
+
+// 조치내용 입력칸: 라벨 오른쪽 ~ 첫 큰 빈칸(또는 "완료사진" 버튼) 왼쪽
+export function actionRect(lines, width, height) {
+  const l = lines.find(x => RE_ACTION.test(x.text));
+  if (!l) return null;
+  const end = labelEnd(l.words, RE_ACTION);
+  if (!end) return null;
+  const i = l.words.indexOf(end);
+  const after = l.words.slice(i + 1);
+  const h = Math.max(end.bbox.y1 - end.bbox.y0, 20);
+  let right = width * 0.8;
+  for (let k = 1; k < after.length; k++) {
+    if (after[k].bbox.x0 - after[k - 1].bbox.x1 > h * 3) { right = after[k - 1].bbox.x1 + h * 2; break; }
+  }
+  const r = {
+    x0: Math.round(end.bbox.x1 + h * 1.5), y0: Math.max(0, Math.round(end.bbox.y0 - h * 0.5)),
+    x1: Math.min(width, Math.round(right)), y1: Math.min(height, Math.round(end.bbox.y1 + h * 0.5)),
+  };
+  return r.x1 - r.x0 > 50 ? r : null;
+}
+
+export function cleanAction(text) {
+  const s = String(text || '').split('\n').map(x => x.trim()).filter(Boolean).join(' ')
+    .replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{N})]+$/u, '').replace(/\s{2,}/g, ' ').trim();
+  return s || null;
+}
+
+// 크롭 재인식 실패 시 예비값: 1차 결과에서 라벨 뒤 단어를 큰 빈칸 전까지 이어붙임
+export function actionFromLine(lines) {
+  const l = lines.find(x => RE_ACTION.test(x.text));
+  if (!l) return null;
+  const end = labelEnd(l.words, RE_ACTION);
+  if (!end) return null;
+  const after = l.words.slice(l.words.indexOf(end) + 1);
+  const h = Math.max(end.bbox.y1 - end.bbox.y0, 20);
+  const take = [];
+  for (const w of after) {
+    if (take.length && w.bbox.x0 - take[take.length - 1].bbox.x1 > h * 3) break;
+    take.push(w);
+  }
+  return cleanAction(joinWords(take));
+}
+
+export function parseCompleteScreen(lines) {
+  let order_no = null;
+  for (const l of lines) {
+    if (!RE_ORDER_NO_ROW.test(l.text)) continue;
+    const m = l.text.match(/(\d{5,8})/);
+    if (m) { order_no = m[1]; break; }
+  }
+  return {
+    screen_type: 'complete', order_no, address: null, phone_last4: null, symptom: null,
+    result: actionFromLine(lines), amount: null,
+  };
+}
+
+export function parseOrderScreen(lines) {
+  const r = {
+    screen_type: 'unknown',
+    order_no: findOrderNo(lines),
+    address: null,
+    phone_last4: findPhoneLast4(lines),
+    symptom: findSymptom(lines),
+    result: null,
+    amount: null,
+  };
+  if (r.order_no && lines.some(l => RE_ADDR_LABEL.test(l.text))) r.screen_type = 'order';
+  return r;
+}

@@ -1,0 +1,511 @@
+import { saveRecord, getRecord, findByOrderNo, searchByLast4, recentRecords,
+         deleteRecord, allRecords, searchByOrderNo } from './db.js';
+import { prepareImage } from './image.js';
+import { extract, parseAmount } from './ai.js';
+import { attachVoice } from './voice.js';
+import { sendBackupByMail, restoreFromFile } from './backup.js';
+
+const $ = s => document.querySelector(s);
+// memo는 AI가 채우지 않는 기사 직접 입력 항목
+const FIELDS = ['order_no', 'phone_last4', 'address', 'symptom', 'result', 'amount', 'material', 'pay_method',
+                'visit_date', 'memo'];
+const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
+  result: '처리결과', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모' };
+// 새로 읽은 값이 기존 값을 덮어쓰는 항목 (나머지는 빈 칸일 때만 채움)
+const OVERWRITE = new Set(['result', 'amount', 'material', 'pay_method']);
+
+// 상태: 취소 표시가 우선, 그다음 처리결과·금액이 있으면 완료
+function computeStatus(r) {
+  if (r.canceled) return 'canceled';
+  return r.result || r.amount != null ? 'complete' : 'received';
+}
+
+const settings = {
+  get apiKey() { return localStorage.getItem('apiKey') || ''; },
+  get model() { return localStorage.getItem('model') || 'claude-sonnet-5-5'; },
+  get engine() { return localStorage.getItem('engine') || 'auto'; }, // auto | claude | ocr
+};
+
+// 확인 화면 상태: { mode: 'capture'|'edit', blob, extracted, target(기존 기록 or null) }
+let pending = null;
+
+/* ---------- 화면 전환 (안드로이드 뒤로가기 지원) ---------- */
+const VIEWS = ['viewHome', 'viewConfirm', 'viewDetail', 'viewSettings', 'viewBatch'];
+function show(view) {
+  for (const v of VIEWS) $('#' + v).hidden = v !== view;
+  $('#actionBar').hidden = view !== 'viewHome';
+  window.scrollTo(0, 0);
+}
+function go(view, extra = {}) {
+  history.pushState({ view, ...extra }, '');
+  show(view);
+}
+window.addEventListener('popstate', e => {
+  const st = e.state || { view: 'viewHome' };
+  if (st.view === 'viewDetail' && st.id != null) renderDetail(st.id);
+  if (st.view === 'viewHome') refreshHome();
+  show(st.view);
+});
+
+/* ---------- 공통 UI ---------- */
+let toastTimer;
+function toast(msg, ms = 2500) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+function busy(on, text) {
+  $('#busy').hidden = !on;
+  if (text) $('#busyText').textContent = text;
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const won = n => (n == null ? '' : '₩' + Number(n).toLocaleString('ko-KR'));
+const empty = v => v == null || v === '';
+// 저장 시각 표시용: 26.12.03 21:56
+const fmtDate = ms => {
+  if (!ms) return '';
+  const d = new Date(ms), p = n => String(n).padStart(2, '0');
+  return `${String(d.getFullYear()).slice(2)}.${p(d.getMonth() + 1)}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+/* ---------- 입력: 촬영 / 캡처 불러오기 ---------- */
+$('#btnCamera').onclick = () => $('#fileCamera').click();
+$('#btnGallery').onclick = () => $('#fileGallery').click();
+for (const input of [$('#fileCamera'), $('#fileGallery')]) {
+  input.addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // 같은 파일 다시 선택 가능하게
+    if (file) await handleImage(file);
+  });
+}
+
+// 인식 방식: auto = API 키 있으면 Claude, 없으면 무료 OCR
+function pickEngine() {
+  const e = settings.engine;
+  if (e === 'auto') return settings.apiKey ? 'claude' : 'ocr';
+  return e;
+}
+
+// OCR 진행 상태를 로딩 화면 문구로
+function ocrStatus(m) {
+  if (/loading|initializ/.test(m.status)) busy(true, 'OCR 준비 중…\n(처음 한 번 약 5MB 받아요)');
+  else if (m.status === 'recognizing text') busy(true, `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%`);
+}
+
+async function runOcr(file) {
+  const { extractOcr } = await import('./ocr.js'); // OCR을 쓸 때만 불러옴
+  return extractOcr(file, ocrStatus);
+}
+
+async function handleImage(file) {
+  const engine = pickEngine();
+  if (engine === 'claude' && !settings.apiKey) {
+    toast('Claude 인식은 API 키가 필요해요. 설정에서 키를 넣거나 무료 OCR을 고르세요.', 4000);
+    openSettings();
+    return;
+  }
+  busy(true, '인식 중…');
+  let blob;
+  try {
+    blob = await prepareImage(file);
+  } catch {
+    busy(false);
+    toast('이미지를 열 수 없어요');
+    return;
+  }
+  let extracted = {};
+  let error = null;
+  let used = engine;
+  try {
+    extracted = engine === 'claude' ? await extract(blob, settings) : await runOcr(file);
+  } catch (err) {
+    error = err;
+    // 자동 모드에서 Claude가 실패하면(인터넷·키 문제 등) 무료 OCR로 한 번 더
+    if (engine === 'claude' && settings.engine === 'auto') {
+      try { extracted = await runOcr(file); used = 'ocr-fallback'; error = null; } catch {}
+    }
+  }
+  busy(false);
+  if (!error && extracted.screen_type === 'settlement') {
+    await openBatch(extracted.rows || [], used);
+    return;
+  }
+  await openConfirm({ mode: 'capture', blob, extracted, error, engine: used });
+}
+
+/* ---------- 확인/수정 화면 ---------- */
+async function openConfirm({ mode, blob = null, extracted = {}, target = null, error = null, engine = null }) {
+  pending = { mode, blob, extracted, target, engine };
+  if (mode === 'capture') pending.target = await findByOrderNo(extracted.order_no);
+
+  const preview = $('#preview');
+  if (preview.src) URL.revokeObjectURL(preview.src);
+  preview.hidden = !blob;
+  if (blob) preview.src = URL.createObjectURL(blob);
+
+  fillForm(pending.target ? merge(pending.target, extracted) : extracted);
+  updateNotice(error);
+  go('viewConfirm');
+}
+
+function updateNotice(error) {
+  const n = $('#mergeNotice');
+  n.classList.toggle('error', !!error);
+  const msgs = [];
+  if (error) {
+    msgs.push('인식 실패 — 직접 입력해 주세요. (' + error.message + ')');
+  } else if (pending.mode === 'capture') {
+    const st = pending.extracted.screen_type;
+    const check = st === 'complete' ? '조치내용' : st === 'payment' ? '금액' : '주소';
+    if (pending.engine === 'ocr') msgs.push(`무료 OCR로 읽었어요. ${check} 글자를 한 번 확인해 주세요.`);
+    if (pending.engine === 'ocr-fallback') msgs.push(`Claude 인식이 안 돼서 무료 OCR로 읽었어요. ${check}을 확인해 주세요.`);
+    if (pending.target) {
+      const what = st === 'complete' ? '조치내용을 ' : st === 'payment' ? '처리금액을 ' : '';
+      msgs.push(`접수번호 ${pending.target.order_no} 기존 기록에 ${what}합칩니다.`);
+    } else if (st === 'complete' || st === 'payment')
+      msgs.push('이 접수번호의 접수 기록이 없어서 새 기록으로 저장해요. 전화 뒤 4자리를 넣어두면 검색돼요.');
+    else if (pending.extracted.screen_type === 'unknown') msgs.push('오더 화면인지 확인이 안 됐어요. 값을 확인해 주세요.');
+  }
+  n.textContent = msgs.join('\n');
+  n.hidden = !n.textContent;
+}
+
+// 접수번호를 손으로 고치면 기존 기록을 다시 찾아 합치기 대상 변경
+$('#form').order_no.addEventListener('change', async e => {
+  if (pending?.mode !== 'capture') return;
+  const found = await findByOrderNo(e.target.value.trim());
+  if (found?.id === pending.target?.id) return;
+  pending.target = found;
+  if (found) fillForm(merge(found, readForm()));
+  updateNotice();
+});
+
+function fillForm(data) {
+  const f = $('#form');
+  for (const k of FIELDS) f[k].value = data[k] ?? '';
+}
+
+function readForm() {
+  const f = $('#form');
+  const out = {};
+  for (const k of FIELDS) {
+    const v = f[k].value.trim();
+    out[k] = v === '' ? null : v;
+  }
+  out.order_no = out.order_no?.replace(/\D/g, '') || null;
+  out.phone_last4 = out.phone_last4?.replace(/\D/g, '').slice(-4) || null;
+  out.amount = parseAmount(out.amount);
+  out.material = parseAmount(out.material);
+  return out;
+}
+
+// 기존 기록 + 새 인식값: 빈 칸만 채우고, 처리결과·금액은 새 값 우선
+function merge(existing, incoming) {
+  const out = { ...existing };
+  for (const k of FIELDS) {
+    const v = incoming[k];
+    if (empty(v)) continue;
+    if (OVERWRITE.has(k) || empty(out[k])) out[k] = v;
+  }
+  return out;
+}
+
+$('#btnCancel').onclick = () => history.back();
+
+$('#btnSave').onclick = async () => {
+  const v = readForm();
+  if (!v.order_no && !v.phone_last4) {
+    toast('접수번호나 전화 뒤 4자리 중 하나는 있어야 해요');
+    return;
+  }
+  if (v.phone_last4 && v.phone_last4.length !== 4) {
+    toast('전화번호 뒤 4자리를 확인해 주세요');
+    return;
+  }
+  const now = Date.now();
+  // 원본 사진은 저장하지 않음 (인식·확인 화면에서만 메모리로 사용)
+  const rec = pending.target ? { ...pending.target, ...v } : { ...v, created_at: now };
+  rec.status = computeStatus(rec);
+  rec.updated_at = now;
+  rec.id = await saveRecord(rec);
+  toast(pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
+  pending = null;
+  // 확인 화면 기록을 상세 화면으로 교체 → 뒤로가기 시 홈으로
+  history.replaceState({ view: 'viewDetail', id: rec.id }, '');
+  await renderDetail(rec.id);
+  show('viewDetail');
+};
+
+/* ---------- 홈: 검색 ---------- */
+const q = $('#q');
+q.addEventListener('input', () => {
+  q.value = q.value.replace(/\D/g, '').slice(0, 6);
+  refreshHome();
+});
+
+async function refreshHome() {
+  const v = q.value;
+  let list, title;
+  if (v.length === 4) {
+    list = await searchByLast4(v);
+    title = list.length ? `전화 뒤 ${v} · ${list.length}건` : `${v} 기록 없음 (접수번호는 6자리로 검색)`;
+    if (list.length) q.blur(); // 키보드 내려서 결과 보이게
+  } else if (v.length === 6) {
+    list = await searchByOrderNo(v);
+    title = list.length ? `접수번호 ${v}` : `접수번호 ${v} 기록 없음`;
+    if (list.length) q.blur();
+  } else {
+    list = await recentRecords(20);
+    title = list.length ? '최근 기록' : '아직 기록이 없어요. 아래 버튼으로 오더 화면을 넣어주세요.';
+  }
+  $('#resultTitle').textContent = title;
+  $('#results').innerHTML = list.map(itemHTML).join('');
+}
+
+const STATUS_BADGE = {
+  complete: '<span class="badge complete">완료</span>',
+  received: '<span class="badge received">접수</span>',
+  canceled: '<span class="badge canceled">취소</span>',
+};
+// 날짜 표시: 방문일이 있으면 방문일(26.11.28), 없으면 저장일시
+const shortDate = r => (r.visit_date ? r.visit_date.slice(2).replace(/-/g, '.') : fmtDate(r.created_at));
+
+function itemHTML(r) {
+  const money = [r.amount != null ? won(r.amount) : '', r.material ? `자재 ${won(r.material)}` : '', r.pay_method || '']
+    .filter(Boolean).join(' · ');
+  return `<div class="item ${r.status === 'canceled' ? 'is-canceled' : ''}" data-id="${r.id}">
+    <div class="top"><span>${shortDate(r)} · ${esc(r.phone_last4 || '----')} · #${esc(r.order_no || '')}</span>${STATUS_BADGE[r.status] || ''}</div>
+    <div class="addr">${esc(r.address || '(주소 없음)')}</div>
+    <div class="muted">${esc(r.symptom || '')}${r.result ? ' → ' + esc(r.result) : ''}${money ? ' · ' + money : ''}</div>
+  </div>`;
+}
+
+$('#results').addEventListener('click', e => {
+  const el = e.target.closest('.item');
+  if (!el) return;
+  const id = Number(el.dataset.id);
+  renderDetail(id).then(() => go('viewDetail', { id }));
+});
+
+/* ---------- 상세 ---------- */
+async function renderDetail(id) {
+  const r = await getRecord(id);
+  const box = $('#viewDetail');
+  if (!r) { box.innerHTML = '<p class="muted">기록이 없어요.</p>'; return; }
+
+  const rows = FIELDS.filter(k => k !== 'memo').map(k => {
+    let val = k === 'amount' || k === 'material' ? won(r[k]) : esc(r[k] ?? '');
+    if (k === 'address' && r.address) {
+      val += ` <a href="https://map.naver.com/p/search/${encodeURIComponent(r.address)}" target="_blank" rel="noopener">지도</a>`;
+    }
+    return `<div><dt>${LABELS[k]}</dt><dd>${val || '<span class="muted">-</span>'}</dd></div>`;
+  }).join('') + `<div><dt>상태</dt><dd>${STATUS_BADGE[r.status] || ''}</dd></div>`
+            + `<div><dt>저장일시</dt><dd>${fmtDate(r.created_at)}</dd></div>`;
+
+  box.innerHTML = `
+    <dl class="detail">${rows}</dl>
+    <label>메모 (직접 작성)
+      <textarea id="detailMemo" rows="4" placeholder="현장 메모, 부품, 다음 방문 시 참고할 내용">${esc(r.memo ?? '')}</textarea>
+    </label>
+    <button class="big voice" id="btnVoiceDetail" hidden>🎤 말로 입력</button>
+    <button class="big primary" id="btnMemo" hidden>메모 저장</button>
+    <div class="row">
+      <button class="big danger" id="btnDelete">삭제</button>
+      <button class="big primary" id="btnEdit">수정</button>
+    </div>
+    <button class="big" id="btnCancelMark">${r.canceled ? '취소 표시 해제' : '이 오더 취소로 표시'}</button>`;
+
+  // 메모를 고치면 저장 버튼이 나타남
+  const memoBox = $('#detailMemo');
+  memoBox.oninput = () => ($('#btnMemo').hidden = memoBox.value.trim() === (r.memo ?? ''));
+  attachVoice($('#btnVoiceDetail'), memoBox, () => memoBox.oninput());
+  $('#btnMemo').onclick = async () => {
+    r.memo = memoBox.value.trim() || null;
+    r.updated_at = Date.now();
+    await saveRecord(r);
+    $('#btnMemo').hidden = true;
+    memoBox.blur();
+    toast('메모를 저장했어요');
+  };
+
+  $('#btnEdit').onclick = () => openConfirm({ mode: 'edit', target: r });
+  $('#btnCancelMark').onclick = async () => {
+    r.canceled = !r.canceled;
+    r.status = computeStatus(r);
+    r.updated_at = Date.now();
+    await saveRecord(r);
+    toast(r.canceled ? '취소로 표시했어요' : '취소 표시를 풀었어요');
+    await renderDetail(r.id);
+  };
+  $('#btnDelete').onclick = async () => {
+    if (!confirm('이 기록을 삭제할까요? 되돌릴 수 없어요.')) return;
+    await deleteRecord(r);
+    toast('삭제했어요');
+    history.back();
+  };
+}
+
+/* ---------- 정산 표 일괄 반영 (지난정산·처리실적) ---------- */
+let batch = null; // { rows, engine }
+const PAYS = ['', '카드', '통장', '현금', '미수'];
+
+async function openBatch(rows, engine) {
+  batch = { rows: rows.map(r => ({ ...r })), engine };
+  await renderBatch();
+  go('viewBatch');
+}
+
+async function rowState(r) {
+  if (!r.order_no || !/^\d{6}$/.test(r.order_no)) return { cls: 'warn', text: '접번 확인' };
+  const ex = await findByOrderNo(r.order_no);
+  return ex ? { cls: 'ok', text: '기존 기록에 반영' } : { cls: 'new', text: '새 기록' };
+}
+
+async function renderBatch() {
+  const n = $('#batchNotice');
+  const rows = batch.rows;
+  const flagged = rows.filter(r => r.flags?.length).length;
+  n.textContent = rows.length
+    ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 표시 ${flagged}건은 값을 한 번 확인해 주세요.` : '')
+      + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
+    : '표에서 행을 찾지 못했어요. 표 전체가 나오게 다시 찍어 주세요.';
+  n.classList.toggle('error', !rows.length);
+
+  const html = [];
+  for (const [i, r] of rows.entries()) {
+    const st = await rowState(r);
+    html.push(`<div class="brow ${r.flags?.length ? 'flagged' : ''}" data-i="${i}">
+      <div class="bhead">
+        <label class="check"><input type="checkbox" data-k="use" ${r.order_no ? 'checked' : ''}> 
+          <input class="bno" data-k="order_no" inputmode="numeric" maxlength="6" value="${esc(r.order_no || '')}" placeholder="접번"></label>
+        <span class="bstate ${st.cls}">${st.text}</span>
+      </div>
+      ${r.flags?.length ? `<div class="bflags">확인: ${esc(r.flags.join(', '))}</div>` : ''}
+      <div class="bgrid">
+        <label>방문일<input data-k="visit_date" value="${esc(r.visit_date || '')}" placeholder="2026-12-02"></label>
+        <label>결제<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+        <label>처리금액(매출+부가)<input data-k="amount" inputmode="numeric" value="${r.amount ?? ''}"></label>
+        <label>자재금액<input data-k="material" inputmode="numeric" value="${r.material ?? ''}"></label>
+      </div>
+    </div>`);
+  }
+  $('#batchList').innerHTML = html.join('');
+  updateBatchCount();
+}
+
+function updateBatchCount() {
+  const n = $('#batchList').querySelectorAll('input[data-k=use]:checked').length;
+  $('#btnBatchSave').textContent = `${n}건 저장`;
+}
+
+$('#batchList').addEventListener('input', async e => {
+  const box = e.target.closest('.brow');
+  if (!box) return;
+  const r = batch.rows[Number(box.dataset.i)];
+  const k = e.target.dataset.k;
+  if (k === 'use') return updateBatchCount();
+  if (k === 'order_no') {
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6);
+    r.order_no = e.target.value || null;
+    const st = await rowState(r);
+    const tag = box.querySelector('.bstate');
+    tag.className = `bstate ${st.cls}`; tag.textContent = st.text;
+    if (r.order_no?.length === 6) box.querySelector('input[data-k=use]').checked = true;
+    updateBatchCount();
+  } else if (k === 'amount' || k === 'material') r[k] = parseAmount(e.target.value);
+  else r[k] = e.target.value.trim() || null;
+});
+$('#batchList').addEventListener('change', e => { if (e.target.dataset.k === 'use') updateBatchCount(); });
+
+$('#btnBatchCancel').onclick = () => history.back();
+$('#btnBatchSave').onclick = async () => {
+  const boxes = [...$('#batchList').querySelectorAll('.brow')];
+  let merged = 0, created = 0, skipped = 0;
+  const now = Date.now();
+  for (const box of boxes) {
+    const r = batch.rows[Number(box.dataset.i)];
+    if (!box.querySelector('input[data-k=use]').checked || !/^\d{6}$/.test(r.order_no || '')) { skipped++; continue; }
+    const incoming = { order_no: r.order_no, visit_date: r.visit_date || null, amount: r.amount ?? null,
+                       material: r.material ?? null, pay_method: r.pay_method || null };
+    const ex = await findByOrderNo(r.order_no);
+    let rec;
+    if (ex) { rec = merge(ex, incoming); merged++; }
+    else { rec = { ...incoming, created_at: now }; created++; }
+    if (rec.amount != null) rec.canceled = false; // 정산에 금액이 있으면 실제로 처리된 오더
+    rec.status = computeStatus(rec);
+    rec.updated_at = now;
+    await saveRecord(rec);
+  }
+  batch = null;
+  toast(`기존 기록 반영 ${merged}건 · 새 기록 ${created}건` + (skipped ? ` · 제외 ${skipped}건` : ''), 4000);
+  history.back();
+};
+
+/* ---------- 설정 ---------- */
+$('#btnSettings').onclick = openSettings;
+function openSettings() {
+  $('#setKey').value = settings.apiKey;
+  $('#setModel').value = settings.model;
+  $('#setEngine').value = settings.engine;
+  $('#setEmail').value = localStorage.getItem('backupEmail') || '';
+  updateBackupInfo();
+  go('viewSettings');
+}
+
+async function updateBackupInfo() {
+  const n = (await allRecords()).length;
+  const last = localStorage.getItem('lastBackupAt');
+  $('#backupInfo').textContent = `저장된 기록 ${n}건 · 마지막 백업 ${last ? fmtDate(Number(last)) : '없음'}`;
+}
+
+$('#btnMailBackup').onclick = async () => {
+  const email = $('#setEmail').value.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    toast('이메일 주소를 확인해 주세요');
+    $('#setEmail').focus();
+    return;
+  }
+  localStorage.setItem('backupEmail', email);
+  try {
+    const r = await sendBackupByMail(email);
+    if (r.method === 'cancel') return;
+    localStorage.setItem('lastBackupAt', String(Date.now()));
+    updateBackupInfo();
+    if (r.method === 'share') toast(`${r.count}건 백업 파일을 만들었어요.\n받는 사람 칸에 붙여넣기 하세요.`, 4000);
+  } catch (err) {
+    toast('백업 실패: ' + err.message, 4000);
+  }
+};
+
+$('#btnRestore').onclick = () => $('#fileRestore').click();
+$('#fileRestore').addEventListener('change', async e => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!confirm(`${file.name}\n이 백업으로 복원할까요?\n같은 접수번호는 더 최근에 수정된 기록이 남아요.`)) return;
+  try {
+    const r = await restoreFromFile(file);
+    toast(`복원 완료: 추가 ${r.added} · 갱신 ${r.updated} · 유지 ${r.skipped}`, 4000);
+    updateBackupInfo();
+  } catch (err) {
+    toast('복원 실패: ' + err.message, 4000);
+  }
+});
+$('#btnSaveSettings').onclick = () => {
+  localStorage.setItem('apiKey', $('#setKey').value.trim());
+  localStorage.setItem('model', $('#setModel').value);
+  localStorage.setItem('engine', $('#setEngine').value);
+  localStorage.setItem('backupEmail', $('#setEmail').value.trim());
+  toast('설정을 저장했어요');
+  history.back();
+};
+
+attachVoice($('#btnVoiceForm'), $('#form').memo);
+
+/* ---------- 시작 ---------- */
+history.replaceState({ view: 'viewHome' }, '');
+refreshHome();
+navigator.storage?.persist?.(); // 브라우저가 저장 데이터를 임의로 지우지 않도록 요청
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

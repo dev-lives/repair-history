@@ -1,0 +1,8 @@
+# 고객 주소가 들어 있는 백업 파일은 절대 올리지 않음
+수리이력_백업_*.json
+*백업*.json
+backup*.json
+
+# 기타
+.DS_Store
+Thumbs.db
