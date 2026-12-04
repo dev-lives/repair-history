@@ -148,9 +148,16 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
   preview.hidden = !blob;
   if (blob) preview.src = URL.createObjectURL(blob);
 
-  fillForm(pending.target ? merge(pending.target, extracted) : extracted);
+  // 같은 접수번호를 다시 찍으면 새로 읽은 값으로 덮어씀 (못 읽은 칸·메모 등 화면에 없는 값만 기존 유지)
+  fillForm(pending.target ? (mode === 'capture' ? overwrite(pending.target, extracted) : merge(pending.target, extracted)) : extracted);
   updateNotice(error);
   go('viewConfirm');
+}
+
+function overwrite(existing, incoming) {
+  const out = { ...existing };
+  for (const k of FIELDS) if (!empty(incoming[k])) out[k] = incoming[k];
+  return out;
 }
 
 function updateNotice(error) {
@@ -183,7 +190,7 @@ $('#form').order_no.addEventListener('change', async e => {
   const found = await findByOrderNo(e.target.value.trim());
   if (found?.id === pending.target?.id) return;
   pending.target = found;
-  if (found) fillForm(merge(found, readForm()));
+  if (found) fillForm(overwrite(found, readForm()));
   updateNotice();
 });
 
@@ -510,7 +517,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.04-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.04-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
