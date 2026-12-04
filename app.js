@@ -505,29 +505,70 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-// 크롬이 "설치 가능"이라고 판단하면 상단에 📲 앱 설치 버튼을 보여줌 (메뉴를 찾을 필요 없음)
+const APP_VERSION = '2026.12.04-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
+const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
+
+// 크롬이 "설치 가능"이라고 알려주면 설치 창을 바로 띄울 수 있음
 let installEvent = null;
 window.addEventListener('beforeinstallprompt', e => {
   e.preventDefault();
   installEvent = e;
   $('#btnInstall').hidden = false;
+  renderInstallGuide();
 });
-$('#btnInstall').onclick = async () => {
-  if (!installEvent) return;
-  installEvent.prompt();
-  const { outcome } = await installEvent.userChoice;
+window.addEventListener('appinstalled', () => {
   installEvent = null;
   $('#btnInstall').hidden = true;
-  if (outcome === 'accepted') toast('홈 화면에 설치했어요');
-};
-window.addEventListener('appinstalled', () => { $('#btnInstall').hidden = true; });
+  $('#installBanner').hidden = true;
+  renderInstallGuide();
+  toast('홈 화면에 설치했어요. 이제 수리이력 아이콘으로 여세요.', 4000);
+});
+
+async function doInstall() {
+  if (installEvent) {
+    installEvent.prompt();
+    const { outcome } = await installEvent.userChoice;
+    if (outcome === 'accepted') { installEvent = null; $('#btnInstall').hidden = true; }
+    return;
+  }
+  // 설치 창을 바로 못 띄우는 경우 → 메뉴 위치 안내로
+  openSettings();
+  setTimeout(() => $('#installSection').scrollIntoView({ block: 'start' }), 50);
+}
+$('#btnInstall').onclick = doInstall;
+$('#btnInstallBanner').onclick = doInstall;
+$('#btnInstallSettings').onclick = doInstall;
+
+// 설치 안내: 브라우저마다 메뉴 위치를 그대로 보여줌. 설치 신호(beforeinstallprompt)가 없어도 항상 설치 가능
+function renderInstallGuide() {
+  const g = $('#installGuide');
+  $('#btnInstallSettings').hidden = !installEvent || isStandalone();
+  if (isStandalone()) { g.innerHTML = '✅ 설치된 앱으로 실행 중이에요.'; return; }
+  if (isInApp) {
+    g.innerHTML = '카카오톡·네이버 앱 안에서는 설치가 안 돼요.<ol><li>오른쪽 위 <b>⋮</b> 또는 <b>⋯</b></li><li><b>다른 브라우저로 열기</b> → <b>Chrome</b></li><li>크롬에서 이 화면의 안내대로 설치</li></ol>';
+    return;
+  }
+  if (isSamsung) {
+    g.innerHTML = '<ol><li>아래쪽 <b>≡</b>(메뉴)</li><li><b>현재 페이지 추가</b></li><li><b>홈 화면</b></li></ol>';
+    return;
+  }
+  g.innerHTML = (installEvent ? '아래 <b>📲 지금 설치하기</b>를 누르거나, 크롬 메뉴로 설치하세요.' : '크롬 메뉴로 설치하세요.')
+    + '<ol><li>주소창 오른쪽 <b>⋮</b>(점 세 개)</li><li><b>홈 화면에 추가</b> (또는 <b>앱 설치</b>)</li>'
+    + '<li>뜨는 창에서 <b>설치</b> 선택 (바로가기 만들기 ✕)</li></ol>'
+    + '설치 뒤에는 홈 화면의 파란 <b>수리이력</b> 아이콘으로 여세요.';
+}
+
+// 앱으로 설치되지 않은 상태면 홈 위쪽에 설치 안내 띠 (닫기 없이 항상, 설치하면 사라짐)
+if (!isStandalone() && !isInApp) $('#installBanner').hidden = false;
+$('#appVersion').textContent = `앱 버전 ${APP_VERSION}`;
+renderInstallGuide();
 
 // 카카오톡·네이버 등 앱 안의 브라우저는 저장 공간이 크롬과 따로라서 기록이 안 보이거나 사라질 수 있음
 (function checkEnv() {
-  const ua = navigator.userAgent;
-  const inApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(ua);
   const n = $('#envNotice');
-  if (inApp) {
+  if (isInApp) {
     n.textContent = '⚠ 카카오톡·네이버 같은 앱 안에서 열려 있어요.\n여기서 저장한 기록은 크롬에서 안 보여요. 오른쪽 위 메뉴에서 "다른 브라우저로 열기 → Chrome"을 눌러주세요.';
     n.hidden = false;
   }
@@ -537,4 +578,14 @@ window.addEventListener('appinstalled', () => { $('#btnInstall').hidden = true; 
 history.replaceState({ view: 'viewHome' }, '');
 refreshHome();
 navigator.storage?.persist?.(); // 브라우저가 저장 데이터를 임의로 지우지 않도록 요청
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // 예전 버전이 돌던 중에 새 버전이 깔리면 한 번만 새로고침해서 바로 새 화면으로
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then(reg => reg.update())
+    .catch(() => {});
+}

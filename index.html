@@ -20,6 +20,10 @@
     </div>
   </header>
   <div id="envNotice" class="env-notice" hidden></div>
+  <div id="installBanner" class="install-banner" hidden>
+    <span>📲 홈 화면에 앱으로 설치하면 아이콘으로 바로 열려요</span>
+    <button id="btnInstallBanner">설치하기</button>
+  </div>
 
   <main>
     <!-- 홈: 검색 + 결과 -->
@@ -88,6 +92,10 @@
       <p class="muted">API 키는 이 폰 안에만 저장됩니다. 촬영·캡처 사진은 인식에만 쓰고 저장하지 않습니다.</p>
       <button id="btnSaveSettings" class="big primary">설정 저장</button>
 
+      <h2 class="section" id="installSection">앱 설치</h2>
+      <div id="installGuide" class="guide"></div>
+      <button id="btnInstallSettings" class="big primary" hidden>📲 지금 설치하기</button>
+
       <h2 class="section">백업 / 복원</h2>
       <p id="backupInfo" class="muted"></p>
       <label>백업 받을 이메일<input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
@@ -96,6 +104,7 @@
         받는 사람 칸을 길게 눌러 붙여넣기 하세요. (이메일 주소가 복사되어 있어요)</p>
       <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
       <input id="fileRestore" type="file" accept=".json,application/json" hidden>
+      <p id="appVersion" class="muted version"></p>
     </section>
   </main>
 

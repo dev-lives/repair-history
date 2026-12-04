@@ -18,6 +18,14 @@ header h1 { font-size: 20px; margin: 0; }
 .head-right { display: flex; align-items: center; gap: 6px; }
 button.install { font-size: 15px; font-weight: 700; padding: 8px 12px; border-radius: 99px;
   border: 0; background: var(--primary); color: #fff; }
+.install-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: var(--primary); color: #fff; padding: 10px 14px; font-size: 14px; }
+.install-banner button { flex: none; font-size: 15px; font-weight: 700; padding: 8px 14px; border-radius: 99px;
+  border: 0; background: #fff; color: var(--primary); }
+.guide { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; font-size: 15px; }
+.guide ol { margin: 6px 0; padding-left: 22px; } .guide li { margin: 6px 0; }
+.guide b { color: var(--primary); }
+.version { text-align: center; margin-top: 24px; }
 .env-notice { background: #ffe1e1; color: #8a1c1c; padding: 10px 14px; font-size: 14px; white-space: pre-line; }
 button.icon { font-size: 24px; background: none; border: 0; color: var(--text); padding: 6px 10px; }
 
@@ -111,3 +119,4 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
 .bgrid label { margin: 6px 0 0; font-size: 12px; }
 .bgrid input, .bgrid select { padding: 8px; font-size: 16px; }
 .bhead label.check input.bno { width: 8.5em; height: auto; margin: 0; display: inline-block; }
+#installSection { scroll-margin-top: 70px; }
