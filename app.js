@@ -505,7 +505,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.04-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.04-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -573,6 +573,16 @@ renderInstallGuide();
     n.hidden = false;
   }
 })();
+
+/* ---------- 인터넷 필수: 끊기면 화면을 막고, 다시 연결되면 풀어줌 ---------- */
+function updateOnline() {
+  const off = !navigator.onLine;
+  $('#offline').hidden = !off;
+  if (off) busy(false);
+}
+window.addEventListener('online', updateOnline);
+window.addEventListener('offline', updateOnline);
+updateOnline();
 
 /* ---------- 시작 ---------- */
 history.replaceState({ view: 'viewHome' }, '');

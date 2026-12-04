@@ -120,3 +120,6 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
 .bgrid input, .bgrid select { padding: 8px; font-size: 16px; }
 .bhead label.check input.bno { width: 8.5em; height: auto; margin: 0; display: inline-block; }
 #installSection { scroll-margin-top: 70px; }
+.offline { position: fixed; inset: 0; z-index: 50; background: rgba(15,17,21,.96); color: #e6e8eb;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+.offline b { font-size: 22px; } .offline-icon { font-size: 56px; }

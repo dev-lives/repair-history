@@ -1,20 +1,24 @@
-// 서비스워커: 인터넷이 되면 항상 최신 앱 파일, 안 되면 저장해 둔 파일로 동작.
-// (예전 방식은 저장본을 먼저 보여줘서 폰에 옛 버전이 남는 문제가 있었음)
-const CACHE = 'rh-v14';
-const OCR_CACHE = 'rh-ocr-v1'; // OCR 엔진(약 5.5MB)은 앱 버전과 따로 보관 → 앱을 고쳐도 다시 받지 않음
-const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'db.js', 'ai.js', 'image.js', 'voice.js',
-                'backup.js', 'ocr.js', 'ocr-parse.js', 'manifest.json', 'icon.svg',
-                'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'];
+// 서비스워커: 앱 화면 파일은 저장하지 않고 항상 인터넷에서 최신 파일을 받음.
+// 인터넷이 안 되면 "연결 필요" 안내만 보여주고 앱은 열리지 않음.
+// (OCR 엔진만 예외로 폰에 저장 — 앱 버전과 상관없는 5.5MB 부품이라 매번 받으면 느려지기만 함)
+const OCR_CACHE = 'rh-ocr-v1';
 
-self.addEventListener('install', e => {
-  // cache: 'reload' → GitHub Pages의 10분짜리 브라우저 캐시를 건너뛰고 서버의 최신 파일을 받음
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))));
-  self.skipWaiting();
-});
+const OFFLINE_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>수리이력</title>
+<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
+font:18px/1.5 -apple-system,"Noto Sans KR",sans-serif;background:#0f1115;color:#e6e8eb;text-align:center;padding:24px}
+b{font-size:22px}button{margin-top:24px;font-size:18px;font-weight:700;padding:14px 28px;border:0;border-radius:14px;
+background:#1f6feb;color:#fff}</style></head><body>
+<div style="font-size:56px">📶</div><b>인터넷 연결이 필요해요</b>
+<p>수리이력 앱은 인터넷이 연결된 상태에서만 열려요.<br>와이파이나 데이터를 켠 뒤 다시 시도해 주세요.</p>
+<button onclick="location.reload()">다시 시도</button></body></html>`;
+
+self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('activate', e => {
+  // 예전 버전이 저장해 둔 앱 화면 파일(rh-v1 ~ rh-v14)을 모두 지움
   e.waitUntil(caches.keys().then(keys =>
-    Promise.all(keys.filter(k => k !== CACHE && k !== OCR_CACHE).map(k => caches.delete(k))))
+    Promise.all(keys.filter(k => k !== OCR_CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
@@ -22,7 +26,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
 
-  // OCR 엔진: 한 번 받으면 캐시만 사용
+  // OCR 엔진: 한 번 받으면 폰에 저장된 것 사용
   if (url.pathname.includes('/vendor/')) {
     e.respondWith(caches.open(OCR_CACHE).then(async cache => {
       const hit = await cache.match(e.request);
@@ -34,16 +38,11 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // 앱 파일: 네트워크 먼저(최신), 실패하면(오프라인) 저장본
-  e.respondWith((async () => {
-    const cache = await caches.open(CACHE);
-    try {
-      const res = await fetch(e.request, { cache: 'no-cache' });
-      if (res.ok) cache.put(e.request, res.clone());
-      return res;
-    } catch {
-      return (await cache.match(e.request, { ignoreSearch: true }))
-          || (e.request.mode === 'navigate' ? cache.match('./') : Response.error());
-    }
-  })());
+  // 앱 파일: 매번 서버에서 최신본 (브라우저 캐시도 건너뜀). 실패하면 연결 필요 안내
+  e.respondWith(
+    fetch(e.request, { cache: 'no-store' }).catch(() =>
+      e.request.mode === 'navigate'
+        ? new Response(OFFLINE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+        : Response.error())
+  );
 });
