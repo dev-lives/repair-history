@@ -60,6 +60,8 @@ export function findSymptom(lines) {
     s = s.replace(/[^\p{L}\p{N})]+$/u, '');
     s = s.replace(/(\p{Script=Hangul})\s*\(?[0Oi①ⓘ!][)）!]?$/u, '$1');
     s = s.replace(/[^\p{L}\p{N})]+$/u, '').trim();
+    // 업무폰 증상은 "모니터단자손상/주변기기"처럼 띄어쓰기 없는 분류명 → OCR이 끼운 공백 제거
+    s = s.replace(/\s+/g, '');
     return s || null;
   }
   return null;
@@ -112,7 +114,7 @@ export function addressRect(lines, width, height) {
 
   const r = {
     x0: Math.max(0, Math.round(left)), y0: Math.max(0, Math.round(top)),
-    x1: Math.min(width, Math.round(right)), y1: Math.min(height, Math.round(bottom)),
+    x1: Math.min(width, Math.round(right)), y1: Math.min(height, Math.round(bottom)), h: lineH,
   };
   return r.x1 - r.x0 > 50 && r.y1 - r.y0 > 10 ? r : null;
 }
@@ -131,7 +133,7 @@ export function phoneRect(lines, addrRect, width, height) {
     x0: Math.max(0, Math.round(label.bbox.x0 - 40)),
     y0: Math.max(0, Math.round(head.bbox.y1 + lineH * 1.5)),
     x1: Math.min(width, Math.round(right)),
-    y1: Math.min(height, Math.round(head.bbox.y1 + lineH * 9)),
+    y1: Math.min(height, Math.round(head.bbox.y1 + lineH * 9)), h: lineH,
   };
   return r.x1 - r.x0 > 50 && r.y1 - r.y0 > 10 ? r : null;
 }
@@ -147,8 +149,21 @@ export function cleanAddress(text) {
   const lines = String(text || '').split('\n')
     .map(s => s.replace(/^[\s|ㅣ'"`_:：』」]+|[\s|ㅣ'"`_』」]+$/g, '').replace(/\s{2,}/g, ' '))
     .filter(Boolean);
-  const s = lines.join('');
+  const s = fixBrands(lines.join(''));
   return s || null;
+}
+
+// 한글 OCR이 영어가 섞인 아파트 이름을 잘못 읽는 경우 바로잡기 (예: "6편한세상" → "e편한세상")
+const BRAND_FIX = [
+  [/(^|[\s\d])[6eEoO으@]\s*편한세상/g, '$1e편한세상'],
+  [/(^|\s)[S5$][KXk]\s*[VvY][I1l|][E£][WVv]+/g, '$1SK VIEW'],
+  [/(^|\s)[S5$][KXk]\s*뷰/g, '$1SK뷰'],
+  [/(^|\s)[L|1I]H(?=\s*\S)/g, '$1LH'],
+];
+export function fixBrands(s) {
+  let out = String(s || '');
+  for (const [re, to] of BRAND_FIX) out = out.replace(re, to);
+  return out;
 }
 
 // 크롭 재인식이 실패했을 때 쓰는 예비값: "접수 주소 :" 줄에서 라벨 뒤 텍스트
@@ -382,7 +397,7 @@ export function actionRect(lines, width, height) {
   }
   const r = {
     x0: Math.round(end.bbox.x1 + h * 1.5), y0: Math.max(0, Math.round(end.bbox.y0 - h * 0.5)),
-    x1: Math.min(width, Math.round(right)), y1: Math.min(height, Math.round(end.bbox.y1 + h * 0.5)),
+    x1: Math.min(width, Math.round(right)), y1: Math.min(height, Math.round(end.bbox.y1 + h * 0.5)), h,
   };
   return r.x1 - r.x0 > 50 ? r : null;
 }
@@ -422,6 +437,30 @@ export function parseCompleteScreen(lines) {
   };
 }
 
+// 접수 화면 하단 오더내역 표: "2_4749 00:00산청로…" 처럼 '숫자_4자리' 코드의 4자리가
+// 위쪽 오더 정보(594749)의 뒤 4자리와 같으면 같은 오더. 그 행의 총매출액+부가세가 0보다 크면 완료된 오더.
+// (표의 주소는 줄인 사본이라 쓰지 않고, 금액만 씀)
+export function orderTableAmount(lines, orderNo) {
+  if (!orderNo) return null;
+  const last4 = orderNo.slice(-4);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].text.match(/(?:^|\D)\d\s?[_\s.。]{0,3}\s?(\d{4})\s*[0-9Oo]{2}\s*[:：]\s*[0-9Oo]{2}/);
+    if (!m || m[1] !== last4) continue;
+    const y = lines[i].bbox.y0, h = Math.max(lines[i].bbox.y1 - lines[i].bbox.y0, 20);
+    // 같은 행(코드 줄 ~ 아래 두 줄)에서 ₩ 금액 찾기. 위쪽 실적(목표금액 등) 숫자는 범위 밖이라 안 걸림
+    for (const l of lines.slice(i, i + 3)) {
+      if (l.bbox.y0 > y + h * 4) break;
+      const mm = l.text.replace(/\s+(?=[\d,])/g, '').match(/[\\₩W#]\s*(\d{1,3}(?:[,.]\d{3})+)/);
+      if (mm) {
+        const v = Number(mm[1].replace(/[,.]/g, ''));
+        return v > 0 ? v : null;
+      }
+    }
+    return null; // ₩0 이거나 금액이 안 읽힘 → 아직 접수 상태
+  }
+  return null;
+}
+
 export function parseOrderScreen(lines) {
   const r = {
     screen_type: 'unknown',
@@ -433,5 +472,6 @@ export function parseOrderScreen(lines) {
     amount: null,
   };
   if (r.order_no && lines.some(l => RE_ADDR_LABEL.test(l.text))) r.screen_type = 'order';
+  r.amount = orderTableAmount(lines, r.order_no);
   return r;
 }

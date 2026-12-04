@@ -91,7 +91,9 @@ function pickEngine() {
 // OCR 진행 상태를 로딩 화면 문구로
 function ocrStatus(m) {
   if (/loading|initializ/.test(m.status)) busy(true, 'OCR 준비 중…\n(처음 한 번 약 5MB 받아요)');
-  else if (m.status === 'recognizing text') busy(true, `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%`);
+  else if (m.status === 'detail') busy(true, '글자가 작아서 더 자세히 읽는 중…\n(몇 초 더 걸려요)');
+  else if (m.status === 'recognizing text' && !/자세히/.test($('#busyText').textContent))
+    busy(true, `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%`);
 }
 
 async function runOcr(file) {
@@ -100,6 +102,7 @@ async function runOcr(file) {
 }
 
 async function handleImage(file) {
+  $('#busyText').textContent = '';
   const engine = pickEngine();
   if (engine === 'claude' && !settings.apiKey) {
     toast('Claude 인식은 API 키가 필요해요. 설정에서 키를 넣거나 무료 OCR을 고르세요.', 4000);
@@ -167,6 +170,8 @@ function updateNotice(error) {
     } else if (st === 'complete' || st === 'payment')
       msgs.push('이 접수번호의 접수 기록이 없어서 새 기록으로 저장해요. 전화 뒤 4자리를 넣어두면 검색돼요.');
     else if (pending.extracted.screen_type === 'unknown') msgs.push('오더 화면인지 확인이 안 됐어요. 값을 확인해 주세요.');
+    if (st === 'order' && pending.extracted.amount != null)
+      msgs.push(`아래 오더내역에 ${won(pending.extracted.amount)}이 있어서 완료된 오더로 저장해요.`);
   }
   n.textContent = msgs.join('\n');
   n.hidden = !n.textContent;
@@ -505,7 +510,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.04-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.04-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

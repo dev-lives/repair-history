@@ -35,18 +35,13 @@ function getWorker() {
 }
 
 // 원본(카메라 사진은 EXIF 회전 반영)을 흑백 캔버스로.
-// 폰 카메라 원본(3000~4000px)은 긴 변 2200px로 줄임. 2600px 이하는 그대로 둠
-// (2212→2200처럼 아주 조금 줄이면 글자가 번져서 인식률이 크게 떨어지는 것을 시험으로 확인함)
-async function fileToGrayCanvas(file, maxEdge = 2200, keepBelow = 2600) {
-  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-  const long = Math.max(bmp.width, bmp.height);
-  const scale = long > keepBelow ? maxEdge / long : 1;
+// 사진(비트맵)을 정한 배율로 흑백 캔버스로 만듦
+function grayCanvas(bmp, scale) {
   const c = document.createElement('canvas');
   c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(bmp, 0, 0, c.width, c.height);
-  bmp.close?.();
   const img = ctx.getImageData(0, 0, c.width, c.height);
   const d = img.data;
   for (let i = 0; i < d.length; i += 4) {
@@ -56,6 +51,72 @@ async function fileToGrayCanvas(file, maxEdge = 2200, keepBelow = 2600) {
   ctx.putImageData(img, 0, 0);
   return c;
 }
+
+// 1차로 읽을 배율: 폰 카메라 원본(3000~4000px)은 긴 변 2200px, 2600px 이하는 그대로
+// (2212→2200처럼 아주 조금 줄이면 글자가 번져서 인식률이 크게 떨어지는 것을 시험으로 확인함)
+function baseScale(bmp) {
+  const long = Math.max(bmp.width, bmp.height);
+  return long > 2600 ? 2200 / long : 1;
+}
+// 다시 읽을 때(글자가 작아 화면을 못 알아봤을 때)의 배율: 원본 해상도 그대로, 작은 사진은 1.7배 확대
+function detailScale(bmp) {
+  const long = Math.max(bmp.width, bmp.height);
+  return long > 2600 ? Math.min(1, 4200 / long) : Math.min(1.7, 4200 / long);
+}
+
+// 사진 속 업무폰 화면(밝은 사각형)의 위치. 다시 읽기(2차 시도)에서만 씀.
+// 작은 미리보기에서 밝은 칸이 많은 행·열 범위를 구하고, 손가락·상단바에 잘리지 않게 넉넉히(6%) 넓힘
+export function findScreen(bmp) {
+  const pw = 240, ph = Math.max(1, Math.round(bmp.height * pw / bmp.width));
+  const c = document.createElement('canvas'); c.width = pw; c.height = ph;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0, pw, ph);
+  const d = ctx.getImageData(0, 0, pw, ph).data;
+  const bright = (x, y) => { const i = (y * pw + x) * 4; return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] > 160; };
+  const rows = [];
+  for (let y = 0; y < ph; y++) { let n = 0; for (let x = 0; x < pw; x++) if (bright(x, y)) n++; rows.push(n / pw); }
+  let best = null, start = -1, gap = 0;
+  for (let y = 0; y <= ph; y++) {
+    const on = y < ph && rows[y] > 0.15;
+    if (on) { if (start < 0) start = y; gap = 0; continue; }
+    if (start >= 0 && (y === ph || ++gap > ph * 0.04)) {
+      const end = y === ph ? ph - 1 : y - gap;
+      if (!best || end - start > best[1] - best[0]) best = [start, end];
+      start = -1; gap = 0;
+    }
+  }
+  if (!best) return null;
+  const [y0, y1] = best;
+  const cols = [];
+  for (let x = 0; x < pw; x++) { let n = 0; for (let y = y0; y <= y1; y++) if (bright(x, y)) n++; cols.push(n / (y1 - y0 + 1)); }
+  const x0 = cols.findIndex(f => f > 0.15), x1 = pw - 1 - [...cols].reverse().findIndex(f => f > 0.15);
+  if (x0 < 0 || x1 <= x0) return null;
+  const area = ((x1 - x0) * (y1 - y0)) / (pw * ph);
+  if (area < 0.03 || area > 0.8) return null; // 화면이 거의 꽉 차면(캡처 등) 자를 필요 없음
+  const k = bmp.width / pw, px = (x1 - x0) * 0.06, py = (y1 - y0) * 0.06;
+  const x = Math.max(0, Math.round((x0 - px) * k)), y = Math.max(0, Math.round((y0 - py) * k));
+  return { x, y, w: Math.min(bmp.width - x, Math.round((x1 - x0 + px * 2) * k)),
+           h: Math.min(bmp.height - y, Math.round((y1 - y0 + py * 2) * k)) };
+}
+
+// 다시 읽기용 캔버스: 화면 부분만 원본 해상도로 잘라 폭 1300px로 맞춤 (작게 찍힌 화면은 확대)
+export function detailCanvas(bmp) {
+  const scr = findScreen(bmp);
+  if (!scr) return grayCanvas(bmp, detailScale(bmp));
+  const scale = Math.max(0.6, Math.min(2.5, 1300 / scr.w));
+  const c = document.createElement('canvas');
+  c.width = Math.round(scr.w * scale); c.height = Math.round(scr.h * scale);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, scr.x, scr.y, scr.w, scr.h, 0, 0, c.width, c.height);
+  const img = ctx.getImageData(0, 0, c.width, c.height), dd = img.data;
+  for (let i = 0; i < dd.length; i += 4) { const v = 0.299 * dd[i] + 0.587 * dd[i + 1] + 0.114 * dd[i + 2]; dd[i] = dd[i + 1] = dd[i + 2] = v; }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+// 잘라 읽을 때 글자 높이가 target px 정도가 되도록 확대 배율을 정함
+const scaleFor = (h, target, min = 1.2, max = 3.5) => Math.max(min, Math.min(max, target / Math.max(h || 28, 8)));
 
 // 주소 영역만 잘라 1.5배 확대 + 명암 늘리기 (사진 2장 비교 시험에서 가장 정확했던 조합)
 function cropEnhance(src, r, scale = 1.5) {
@@ -84,72 +145,113 @@ function cropEnhance(src, r, scale = 1.5) {
   return c;
 }
 
+// 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
+async function readCanvas(worker, canvas, onStatus) {
+  // 1차: 화면 전체를 읽어 각 항목의 위치를 찾음
+  await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0' });
+  const { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
+  const lines = flattenLines(data.blocks);
+  const crop = async (r, target, psm = '6', blocks = false) => {
+    const scale = scaleFor(r.h, target);
+    await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
+    const { data: d } = await worker.recognize(cropEnhance(canvas, r, scale), {}, blocks ? { blocks: true } : {});
+    return { d, scale };
+  };
+
+  // 정산 표 화면(지난정산·처리실적): 칸별로 잘라 크게 다시 읽고 행으로 묶음
+  if (isSettlementScreen(lines)) {
+    const lay = settlementLayout(lines, canvas.width, canvas.height);
+    if (!lay) return { screen_type: 'settlement', rows: [] };
+    const readCol = async r => {
+      const { d, scale } = await crop({ ...r, h: lay.lineH }, 62, '6', true);
+      return flattenLines(d.blocks).map(l => ({ text: l.text, y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0 }));
+    };
+    onStatus?.({ status: 'recognizing text', progress: 0.4 });
+    const col = { left: await readCol(lay.left), amt: await readCol(lay.amt) };
+    onStatus?.({ status: 'recognizing text', progress: 0.8 });
+    col.pay = await readCol(lay.pay);
+    if (window.__ocrDebug !== undefined) window.__ocrDebug = { lay, col }; // 테스트용
+    return { screen_type: 'settlement', rows: buildSettlementRows(col, lay.lineH) };
+  }
+
+  // 결제 화면: 접수번호 + 최종 결제 금액(처리금액)만 읽음
+  if (isPaymentScreen(lines)) return parsePaymentScreen(lines);
+
+  // 완료 입력 화면: 접수번호 + 조치내용(처리결과)만 읽음
+  if (isCompleteScreen(lines)) {
+    const done = parseCompleteScreen(lines);
+    const ar = actionRect(lines, canvas.width, canvas.height);
+    if (ar) {
+      const { d } = await crop(ar, 42, '7' /* 한 줄 */);
+      done.result = cleanAction(d.text) || done.result;
+    }
+    return done;
+  }
+
+  const result = parseOrderScreen(lines);
+
+  // 2차: 주소 영역만 잘라서 다시 읽음. 글자 높이 42px·58px 두 배율로 읽고 더 확신이 높은 쪽을 씀
+  // (길찾기 버튼, 빛 반사, 작게 찍힌 사진 대응)
+  const rect = addressRect(lines, canvas.width, canvas.height);
+  if (rect) {
+    const tries = [];
+    for (const target of [42, 58]) {
+      const { d } = await crop(rect, target);
+      const text = cleanAddress(d.text);
+      if (text) tries.push({ text, conf: d.confidence });
+    }
+    tries.sort((x, y) => y.conf - x.conf);
+    result.address = tries[0]?.text || null;
+  }
+  if (!result.address) result.address = addressFromLine(lines);
+
+  // 3차(필요할 때만): 검색 열쇠인 전화 뒤 4자리를 못 찾았으면 그 영역만 다시 읽음
+  if (!result.phone_last4) {
+    const pr = phoneRect(lines, rect, canvas.width, canvas.height);
+    if (pr) {
+      const { d } = await crop(pr, 56);
+      result.phone_last4 = phoneFromText(d.text);
+    }
+  }
+  return result;
+}
+
+// 읽은 결과가 얼마나 채워졌는지 (다시 읽을지, 어느 쪽을 쓸지 판단용)
+function score(r) {
+  if (!r) return 0;
+  if (r.screen_type === 'settlement') return (r.rows || []).filter(x => x.order_no && x.amount != null).length * 2 + 1;
+  const keys = { order: ['order_no', 'address', 'phone_last4', 'symptom'], complete: ['order_no', 'result'],
+                 payment: ['order_no', 'amount'] }[r.screen_type] || [];
+  return (r.screen_type === 'unknown' ? 0 : 1) + keys.filter(k => r[k] != null && r[k] !== '').length;
+}
+function isFull(r) {
+  if (!r || r.screen_type === 'unknown') return false;
+  if (r.screen_type === 'settlement') return (r.rows || []).length > 0;
+  return score(r) >= { order: 5, complete: 3, payment: 3 }[r.screen_type];
+}
+
 export async function extractOcr(file, onStatus) {
   statusCb = onStatus;
   try {
     const worker = await getWorker();
     onStatus?.({ status: 'recognizing text', progress: 0 });
-    const canvas = await fileToGrayCanvas(file);
-
-    // 1차: 화면 전체를 읽어 각 항목의 위치를 찾음
-    await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0' });
-    const { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
-    const lines = flattenLines(data.blocks);
-
-    // 정산 표 화면(지난정산·처리실적): 칸별로 잘라 2배 확대해서 다시 읽고 행으로 묶음
-    if (isSettlementScreen(lines)) {
-      const lay = settlementLayout(lines, canvas.width, canvas.height);
-      if (!lay) return { screen_type: 'settlement', rows: [] };
-      await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
-      const readCol = async r => {
-        const scale = 2;
-        const { data: d } = await worker.recognize(cropEnhance(canvas, r, scale), {}, { blocks: true });
-        return flattenLines(d.blocks).map(l => ({ text: l.text, y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0 }));
-      };
-      onStatus?.({ status: 'recognizing text', progress: 0.4 });
-      const col = { left: await readCol(lay.left), amt: await readCol(lay.amt) };
-      onStatus?.({ status: 'recognizing text', progress: 0.8 });
-      col.pay = await readCol(lay.pay);
-      if (window.__ocrDebug !== undefined) window.__ocrDebug = { lay, col }; // 테스트용
-      return { screen_type: 'settlement', rows: buildSettlementRows(col, lay.lineH) };
-    }
-
-    // 결제 화면: 접수번호 + 최종 결제 금액(처리금액)만 읽음
-    if (isPaymentScreen(lines)) return parsePaymentScreen(lines);
-
-    // 완료 입력 화면: 접수번호 + 조치내용(처리결과)만 읽음
-    if (isCompleteScreen(lines)) {
-      const done = parseCompleteScreen(lines);
-      const ar = actionRect(lines, canvas.width, canvas.height);
-      if (ar) {
-        await worker.setParameters({ tessedit_pageseg_mode: '7' /* 한 줄 */, preserve_interword_spaces: '1' });
-        const { data: d2 } = await worker.recognize(cropEnhance(canvas, ar));
-        done.result = cleanAction(d2.text) || done.result;
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    try {
+      const s1 = baseScale(bmp);
+      let best = await readCanvas(worker, grayCanvas(bmp, s1), onStatus);
+      // 화면을 못 알아봤거나 빠진 항목이 있으면, 더 높은 해상도로 한 번 더 (멀리서 찍어 글자가 작은 사진)
+      if (!isFull(best)) {
+        onStatus?.({ status: 'detail', progress: 0 });
+        const again = await readCanvas(worker, detailCanvas(bmp), onStatus);
+        if (score(again) > score(best)) best = again;
+        else if (best.screen_type === 'order' && again.screen_type === 'order') {
+          for (const k of ['order_no', 'address', 'phone_last4', 'symptom']) best[k] ??= again[k]; // 빈 칸만 보충
+        }
       }
-      return done;
+      return best;
+    } finally {
+      bmp.close?.();
     }
-
-    const result = parseOrderScreen(lines);
-
-    // 2차: 주소 영역만 잘라서 다시 읽음 (길찾기 버튼, 빛 반사 영향 줄이기)
-    const rect = addressRect(lines, canvas.width, canvas.height);
-    if (rect) {
-      await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
-      const { data: d2 } = await worker.recognize(cropEnhance(canvas, rect));
-      result.address = cleanAddress(d2.text);
-    }
-    if (!result.address) result.address = addressFromLine(lines);
-
-    // 3차(필요할 때만): 검색 열쇠인 전화 뒤 4자리를 못 찾았으면 그 영역만 다시 읽음
-    if (!result.phone_last4) {
-      const pr = phoneRect(lines, rect, canvas.width, canvas.height);
-      if (pr) {
-        await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
-        const { data: d3 } = await worker.recognize(cropEnhance(canvas, pr, 2));
-        result.phone_last4 = phoneFromText(d3.text);
-      }
-    }
-    return result;
   } finally {
     statusCb = null;
   }
