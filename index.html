@@ -6,14 +6,20 @@
   <meta name="theme-color" content="#1f6feb">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
   <title>수리이력</title>
 </head>
 <body>
   <header>
     <h1>수리이력</h1>
-    <button id="btnSettings" class="icon" aria-label="설정">⚙</button>
+    <div class="head-right">
+      <button id="btnInstall" class="install" hidden>📲 앱 설치</button>
+      <button id="btnSettings" class="icon" aria-label="설정">⚙</button>
+    </div>
   </header>
+  <div id="envNotice" class="env-notice" hidden></div>
 
   <main>
     <!-- 홈: 검색 + 결과 -->

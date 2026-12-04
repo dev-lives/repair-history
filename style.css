@@ -15,6 +15,10 @@ header { position: sticky; top: 0; z-index: 5; display: flex; align-items: cente
   justify-content: space-between; padding: 10px 16px; background: var(--card);
   border-bottom: 1px solid var(--line); }
 header h1 { font-size: 20px; margin: 0; }
+.head-right { display: flex; align-items: center; gap: 6px; }
+button.install { font-size: 15px; font-weight: 700; padding: 8px 12px; border-radius: 99px;
+  border: 0; background: var(--primary); color: #fff; }
+.env-notice { background: #ffe1e1; color: #8a1c1c; padding: 10px 14px; font-size: 14px; white-space: pre-line; }
 button.icon { font-size: 24px; background: none; border: 0; color: var(--text); padding: 6px 10px; }
 
 main { padding: 14px 14px calc(var(--bar-h) + 24px + env(safe-area-inset-bottom)); }

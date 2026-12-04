@@ -504,6 +504,35 @@ $('#btnSaveSettings').onclick = () => {
 
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
+/* ---------- 설치 / 실행 환경 안내 ---------- */
+// 크롬이 "설치 가능"이라고 판단하면 상단에 📲 앱 설치 버튼을 보여줌 (메뉴를 찾을 필요 없음)
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installEvent = e;
+  $('#btnInstall').hidden = false;
+});
+$('#btnInstall').onclick = async () => {
+  if (!installEvent) return;
+  installEvent.prompt();
+  const { outcome } = await installEvent.userChoice;
+  installEvent = null;
+  $('#btnInstall').hidden = true;
+  if (outcome === 'accepted') toast('홈 화면에 설치했어요');
+};
+window.addEventListener('appinstalled', () => { $('#btnInstall').hidden = true; });
+
+// 카카오톡·네이버 등 앱 안의 브라우저는 저장 공간이 크롬과 따로라서 기록이 안 보이거나 사라질 수 있음
+(function checkEnv() {
+  const ua = navigator.userAgent;
+  const inApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(ua);
+  const n = $('#envNotice');
+  if (inApp) {
+    n.textContent = '⚠ 카카오톡·네이버 같은 앱 안에서 열려 있어요.\n여기서 저장한 기록은 크롬에서 안 보여요. 오른쪽 위 메뉴에서 "다른 브라우저로 열기 → Chrome"을 눌러주세요.';
+    n.hidden = false;
+  }
+})();
+
 /* ---------- 시작 ---------- */
 history.replaceState({ view: 'viewHome' }, '');
 refreshHome();
