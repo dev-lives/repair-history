@@ -3,7 +3,8 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         isSettlementScreen, settlementLayout, buildSettlementRows } from './ocr-parse.js';
+         isSettlementScreen, settlementLayout, buildSettlementRows,
+         orderAmountRect, moneyFromText } from './ocr-parse.js';
 
 const BASE = new URL('./vendor/tesseract/', import.meta.url).href;
 let workerPromise = null;
@@ -148,12 +149,12 @@ function cropEnhance(src, r, scale = 1.5) {
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
 async function readCanvas(worker, canvas, onStatus) {
   // 1차: 화면 전체를 읽어 각 항목의 위치를 찾음
-  await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0' });
+  await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
   const { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
   const lines = flattenLines(data.blocks);
-  const crop = async (r, target, psm = '6', blocks = false) => {
+  const crop = async (r, target, psm = '6', blocks = false, whitelist = '') => {
     const scale = scaleFor(r.h, target);
-    await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
+    await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1', tessedit_char_whitelist: whitelist });
     const { data: d } = await worker.recognize(cropEnhance(canvas, r, scale), {}, blocks ? { blocks: true } : {});
     return { d, scale };
   };
@@ -189,6 +190,22 @@ async function readCanvas(worker, canvas, onStatus) {
   }
 
   const result = parseOrderScreen(lines);
+  if (window.__ocrDebug !== undefined) (window.__ocrDebug ||= {}).passes = [...(window.__ocrDebug?.passes || []),
+    { w: canvas.width, h: canvas.height, result: { ...result }, code: lines.filter(l => /4749|00\s*[:：]\s*00/.test(l.text)).map(l => l.text) }];
+
+  // 오더내역 금액: 이 오더 행(뒤 4자리 일치)을 찾았는데 금액을 못 읽었으면 그 칸만 크게 다시 읽음
+  if (result.amount == null) {
+    const ar = orderAmountRect(lines, result.order_no, canvas.width, canvas.height);
+    if (ar) {
+      for (const target of [44, 62]) {
+        const { d } = await crop(ar, target, '6', false, '0123456789,.\\₩W');
+        if (window.__ocrDebug !== undefined) ((window.__ocrDebug ||= {}).amt ||= []).push({ ar, target, w: canvas.width, text: d.text });
+        const v = moneyFromText(d.text);
+        if (v != null) { result.amount = v; break; }
+        if (/[\\₩W#]\s*[0Oo]\b/.test(d.text)) break; // ₩0 이면 그만
+      }
+    }
+  }
 
   // 2차: 주소 영역만 잘라서 다시 읽음. 글자 높이 42·58px 두 배율로 읽고 더 확신이 높은 쪽을 씀
   // (길찾기 버튼, 빛 반사, 작게 찍힌 사진 대응)
@@ -233,6 +250,19 @@ function isFull(r) {
   return score(r) >= { order: 5, complete: 3, payment: 3 }[r.screen_type];
 }
 
+// 두 번 읽은 결과 합치기: 더 많이 채운 쪽을 기준으로, 빈 칸은 다른 쪽 값으로 채움
+// (예: 1차는 금액만, 2차는 전화·증상만 읽은 경우 둘 다 살림)
+function combine(a, b) {
+  const [main, other] = score(b) > score(a) ? [b, a] : [a, b];
+  if (main.screen_type === 'settlement' || main.screen_type !== other.screen_type) return main;
+  if (main.order_no && other.order_no && main.order_no !== other.order_no) return main;
+  const out = { ...main };
+  for (const k of ['order_no', 'address', 'phone_last4', 'symptom', 'result', 'amount']) {
+    if (out[k] == null || out[k] === '') out[k] = other[k] ?? out[k];
+  }
+  return out;
+}
+
 export async function extractOcr(file, onStatus) {
   statusCb = onStatus;
   try {
@@ -246,10 +276,7 @@ export async function extractOcr(file, onStatus) {
       if (!isFull(best)) {
         onStatus?.({ status: 'detail', progress: 0 });
         const again = await readCanvas(worker, detailCanvas(bmp), onStatus);
-        if (score(again) > score(best)) best = again;
-        else if (best.screen_type === 'order' && again.screen_type === 'order') {
-          for (const k of ['order_no', 'address', 'phone_last4', 'symptom']) best[k] ??= again[k]; // 빈 칸만 보충
-        }
+        best = combine(best, again);
       }
       return best;
     } finally {

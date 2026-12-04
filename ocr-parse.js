@@ -467,13 +467,47 @@ export function orderTableAmount(lines, orderNo) {
       const mm = l.text.replace(/\s+(?=[\d,])/g, '').match(/[\\₩W#]\s*(\d{1,3}(?:[,.]\d{3})+)/);
       if (mm) {
         const v = Number(mm[1].replace(/[,.]/g, ''));
-        return v > 0 ? v : null;
+        return plausibleAmount(v) ? v : null;
       }
     }
     return null; // ₩0 이거나 금액이 안 읽힘 → 아직 접수 상태
   }
   return null;
 }
+
+// 오더내역 표에서 이 오더(뒤 4자리 일치) 행의 줄 번호
+const RE_ORDER_CODE = /(?:^|\D)\d\s?[_\s.。]{0,3}\s?(\d{4})\s*[0-9Oo]{2}\s*[:：]\s*[0-9Oo]{2}/;
+function orderCodeLine(lines, orderNo) {
+  if (!orderNo) return -1;
+  return lines.findIndex(l => (l.text.match(RE_ORDER_CODE) || [])[1] === orderNo.slice(-4));
+}
+
+// 그 행의 "총매출액+부가세" 칸만 잘라 다시 읽을 영역 (전체 읽기에서 ₩220,000이 ")() (00"처럼 깨지는 경우 대비)
+export function orderAmountRect(lines, orderNo, width, height) {
+  const i = orderCodeLine(lines, orderNo);
+  if (i < 0) return null;
+  const code = lines[i];
+  const h = Math.max(...code.words.map(w => w.bbox.y1 - w.bbox.y0).filter(x => x > 5), 20);
+  // 열 위치: 헤더 "총매출액"의 시작 x, 없으면 화면 폭의 68% 지점부터
+  const head = lines.slice(Math.max(0, i - 4), i).flatMap(l => l.words).find(w => /총|매\s*출/.test(w.text));
+  // ("고객" 같은 본문 글자가 섞이면 숫자를 "()"로 잘못 읽음 → 본문과 겹치지 않게 넉넉히 오른쪽에서 시작)
+  const x0 = Math.max(head ? head.bbox.x0 - h * 0.5 : 0, width * 0.72);
+  const r = { x0: Math.max(0, Math.round(x0)), x1: width, h,
+              y0: Math.max(0, Math.round(code.bbox.y0 - h * 0.5)), y1: Math.min(height, Math.round(code.bbox.y0 + h * 4)) };
+  return r.x1 - r.x0 > 40 ? r : null;
+}
+
+// "₩220,000" → 220000, "₩0"·안 읽힘 → null
+export function moneyFromText(text) {
+  const t = String(text || '').replace(/\s+(?=[\d,])/g, '');
+  const m = t.match(/[\\₩W#]?\s*(\d{1,3}(?:[,.]\d{3})+)/);
+  if (!m) return null;
+  const v = Number(m[1].replace(/[,.]/g, ''));
+  return plausibleAmount(v) ? v : null;
+}
+
+// 수리 금액은 천 원 단위(220,000, 88,000 …). 잘못 읽은 숫자(255,290 등)로 '완료' 처리되는 것을 막음
+export const plausibleAmount = v => Number.isFinite(v) && v >= 1000 && v <= 20000000 && v % 1000 === 0;
 
 export function parseOrderScreen(lines) {
   const r = {
@@ -515,7 +549,8 @@ export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
   if (!symptom) return symptom;
   const parts = String(symptom).replace(/^[^\p{L}\p{N}]+/u, '').split('/').map(t => t.trim()).filter(Boolean);
   const fixed = parts.map(t => {
-    const clean = t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})]+$/gu, '');
+    let clean = t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})]+$/gu, '');
+    if (!clean.includes('(')) clean = clean.replace(/\)+$/, ''); // "데탑)" → "데탑" (ⓘ 아이콘 잔상)
     if (!clean || vocab.includes(clean)) return clean || t;
     // 앞·뒤 한 글자가 빠졌거나, 한 글자가 틀린 경우만 고침 (확실할 때만: 후보가 하나일 때)
     const cands = vocab.filter(v =>
