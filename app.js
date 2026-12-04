@@ -3,6 +3,7 @@ import { saveRecord, getRecord, findByOrderNo, searchByLast4, recentRecords,
 import { prepareImage } from './image.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
+import { correctSymptom, symptomVocab } from './ocr-parse.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
 
 const $ = s => document.querySelector(s);
@@ -129,6 +130,11 @@ async function handleImage(file) {
     if (engine === 'claude' && settings.engine === 'auto') {
       try { extracted = await runOcr(file); used = 'ocr-fallback'; error = null; } catch {}
     }
+  }
+  // 증상 단어장 보정: 저장해 둔 기록의 증상으로 만든 단어장에서 가장 가까운 분류명으로 고침
+  if (extracted?.symptom) {
+    const saved = (await allRecords()).map(r => r.symptom).filter(Boolean);
+    extracted.symptom = correctSymptom(extracted.symptom, symptomVocab(saved));
   }
   busy(false);
   if (!error && extracted.screen_type === 'settlement') {
@@ -517,7 +523,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.04-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.04-9'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

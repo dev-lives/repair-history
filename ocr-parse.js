@@ -146,11 +146,25 @@ export function phoneFromText(text) {
 
 // 업무폰 화면은 글자 단위로 줄바꿈하므로 줄은 공백 없이 이어붙임 ("정" + "육점" → "정육점")
 export function cleanAddress(text) {
-  const lines = String(text || '').split('\n')
-    .map(s => s.replace(/^[\s|ㅣ'"`_:：』」]+|[\s|ㅣ'"`_』」]+$/g, '').replace(/\s{2,}/g, ' '))
-    .filter(Boolean);
-  const s = fixBrands(lines.join(''));
+  const lines = String(text || '').split('\n').map(cleanAddrLine).filter(Boolean);
+  const s = fixBrands(lines.join('')).replace(/\s{2,}/g, ' ').trim();
   return s || null;
+}
+
+// 줄 앞뒤에 끼는 잡음 제거: 길찾기 버튼 테두리·화면 가장자리가 "}", "]", "|", "\\" 등으로 읽힘.
+// "(부평동)"처럼 짝이 맞는 괄호는 남기고, 짝 없는 괄호만 지움
+function cleanAddrLine(line) {
+  let s = String(line).replace(/\s{2,}/g, ' ').trim();
+  const JUNK = /^[\s|ㅣ'"`_:：』」{}\[\]\\~^<>·•.,;]+|[\s|ㅣ'"`_:：』」{}\[\]\\~^<>·•,;]+$/g;
+  for (let i = 0; i < 3; i++) {
+    const before = s;
+    s = s.replace(JUNK, '');
+    const opens = (s.match(/\(/g) || []).length, closes = (s.match(/\)/g) || []).length;
+    if (closes > opens) s = s.replace(/^\)+\s*/, '');
+    if (opens > closes) s = s.replace(/\s*\(+$/, '');
+    if (s === before) break;
+  }
+  return s;
 }
 
 // 한글 OCR이 영어가 섞인 아파트 이름을 잘못 읽는 경우 바로잡기 (예: "6편한세상" → "e편한세상")
@@ -474,4 +488,41 @@ export function parseOrderScreen(lines) {
   if (r.order_no && lines.some(l => RE_ADDR_LABEL.test(l.text))) r.screen_type = 'order';
   r.amount = orderTableAmount(lines, r.order_no);
   return r;
+}
+
+/* ---------- 증상 단어장 보정 ----------
+   업무폰 증상은 "전원불/출점안내/데탑"처럼 정해진 분류명을 "/"로 이은 것.
+   OCR이 한 글자를 빠뜨리거나 틀려도(예: "|원불" → "원불") 단어장에서 가장 가까운 이름으로 고침.
+   단어장 = 처음 넣어둔 이름 + 지금까지 저장한 기록의 증상(쓸수록 늘어남) */
+export const SYMPTOM_SEED = ['전원불', '출점안내', '데탑', '노트북', '모니터단자손상', '주변기기', '프로그램설치'];
+
+function editDist(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+export function symptomVocab(savedSymptoms = []) {
+  const v = new Set(SYMPTOM_SEED);
+  for (const s of savedSymptoms) for (const t of String(s || '').split('/')) if (t.trim().length >= 2) v.add(t.trim());
+  return [...v];
+}
+
+export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
+  if (!symptom) return symptom;
+  const parts = String(symptom).replace(/^[^\p{L}\p{N}]+/u, '').split('/').map(t => t.trim()).filter(Boolean);
+  const fixed = parts.map(t => {
+    const clean = t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})]+$/gu, '');
+    if (!clean || vocab.includes(clean)) return clean || t;
+    // 앞·뒤 한 글자가 빠졌거나, 한 글자가 틀린 경우만 고침 (확실할 때만: 후보가 하나일 때)
+    const cands = vocab.filter(v =>
+      (Math.abs(v.length - clean.length) <= 1 && editDist(v, clean) === 1 && Math.max(v.length, clean.length) >= 3) ||
+      (v.length - clean.length === 1 && (v.endsWith(clean) || v.startsWith(clean)) && clean.length >= 2));
+    return cands.length === 1 ? cands[0] : clean;
+  });
+  // 글자·숫자가 없는 조각(ⓘ 아이콘 잔상 "/)" 등)은 버림
+  return fixed.filter(t => /[\p{L}\p{N}]/u.test(t) && !/^[\p{N}]?\)?$/u.test(t)).join('/') || null;
 }

@@ -190,7 +190,7 @@ async function readCanvas(worker, canvas, onStatus) {
 
   const result = parseOrderScreen(lines);
 
-  // 2차: 주소 영역만 잘라서 다시 읽음. 글자 높이 42px·58px 두 배율로 읽고 더 확신이 높은 쪽을 씀
+  // 2차: 주소 영역만 잘라서 다시 읽음. 글자 높이 42·58px 두 배율로 읽고 더 확신이 높은 쪽을 씀
   // (길찾기 버튼, 빛 반사, 작게 찍힌 사진 대응)
   const rect = addressRect(lines, canvas.width, canvas.height);
   if (rect) {
@@ -209,8 +209,11 @@ async function readCanvas(worker, canvas, onStatus) {
   if (!result.phone_last4) {
     const pr = phoneRect(lines, rect, canvas.width, canvas.height);
     if (pr) {
-      const { d } = await crop(pr, 56);
-      result.phone_last4 = phoneFromText(d.text);
+      for (const target of [56, 80]) {
+        const { d } = await crop(pr, target);
+        result.phone_last4 = phoneFromText(d.text);
+        if (result.phone_last4) break;
+      }
     }
   }
   return result;
