@@ -124,3 +124,6 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
 .offline b { font-size: 22px; } .offline-icon { font-size: 56px; }
 
+
+/* 확신이 낮은 칸 (저장 전에 확인) */
+#form .unsure { border-color: #e3b341; background: color-mix(in srgb, var(--card) 80%, #e3b341); }

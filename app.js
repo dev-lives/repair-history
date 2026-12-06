@@ -1,6 +1,7 @@
 import { saveRecord, getRecord, findByOrderNo, searchByLast4, recentRecords,
          deleteRecord, allRecords, searchByOrderNo } from './db.js';
 import { prepareImage } from './image.js';
+import { verifyAddress } from './juso.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab } from './ocr-parse.js';
@@ -136,6 +137,14 @@ async function handleImage(file) {
     const saved = (await allRecords()).map(r => r.symptom).filter(Boolean);
     extracted.symptom = correctSymptom(extracted.symptom, symptomVocab(saved));
   }
+  // 주소 확인: 정부 도로명주소 데이터로 "도로명 + 건물번호"가 실제로 있는지 확인, 도로명 오독은 고침
+  if (!error && extracted?.address) {
+    $('#busyText').textContent = '주소 확인 중…';
+    const v = await verifyAddress(extracted.address);
+    extracted.address_read = extracted.address;
+    extracted.address = v.address;
+    extracted.address_status = v.status;
+  }
   busy(false);
   if (!error && extracted.screen_type === 'settlement') {
     await openBatch(extracted.rows || [], used);
@@ -156,13 +165,31 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
 
   // 같은 접수번호를 다시 찍으면 새로 읽은 값으로 덮어씀 (못 읽은 칸·메모 등 화면에 없는 값만 기존 유지)
   fillForm(pending.target ? (mode === 'capture' ? overwrite(pending.target, extracted) : merge(pending.target, extracted)) : extracted);
+  // 확신이 낮은 칸 표시 (노란 칸): 교차 확인에 걸린 칸 + 실제 주소로 확인 안 된 새 주소
+  const f = $('#form');
+  pending.filledAddress = f.address.value;
+  const newAddr = mode === 'capture' && !empty(extracted.address) && f.address.value === extracted.address;
+  pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) : !!pending.target?.address_ok;
+  const unsure = new Set(mode === 'capture' ? (extracted.unsure || []).filter(k => f[k].value === String(extracted[k] ?? '')) : []);
+  if (newAddr && !pending.addrOk) unsure.add('address');
+  pending.unsure = unsure;
+  for (const k of FIELDS) f[k].classList.toggle('unsure', unsure.has(k));
   updateNotice(error);
   go('viewConfirm');
 }
 
+const ADDR_OK = new Set(['verified', 'corrected']);
+// 다시 찍으면 새 값으로 덮어씀. 단, 새 값이 의심스러운(노란) 칸이면 기존 값을 지킴:
+// - 기존 주소가 실제 주소로 확인된 것이면, 확인 안 된 새 주소로 바꾸지 않음
+// - 교차 확인에 걸린 칸(접수번호·금액)은 기존 값이 있으면 그대로 둠
 function overwrite(existing, incoming) {
   const out = { ...existing };
-  for (const k of FIELDS) if (!empty(incoming[k])) out[k] = incoming[k];
+  for (const k of FIELDS) {
+    if (empty(incoming[k])) continue;
+    if (k === 'address' && !empty(existing.address) && existing.address_ok && !ADDR_OK.has(incoming.address_status)) continue;
+    if ((incoming.unsure || []).includes(k) && !empty(existing[k])) continue;
+    out[k] = incoming[k];
+  }
   return out;
 }
 
@@ -183,12 +210,23 @@ function updateNotice(error) {
     } else if (st === 'complete' || st === 'payment')
       msgs.push('이 접수번호의 접수 기록이 없어서 새 기록으로 저장해요. 전화 뒤 4자리를 넣어두면 검색돼요.');
     else if (pending.extracted.screen_type === 'unknown') msgs.push('오더 화면인지 확인이 안 됐어요. 값을 확인해 주세요.');
+    const ex = pending.extracted, f = $('#form');
+    if (ex.address_status === 'corrected' && f.address.value === ex.address)
+      msgs.push(`주소의 도로명을 실제 주소에 맞게 고쳤어요. (읽은 글자: ${ex.address_read})`);
+    if (pending.target?.address_ok && f.address.value === pending.target.address && !empty(ex.address) && ex.address !== pending.target.address)
+      msgs.push('새로 읽은 주소가 확인되지 않아서 기존 주소를 그대로 뒀어요.');
+    const names = { order_no: '접수번호', address: '주소', amount: '처리금액' };
+    const u = [...(pending.unsure || [])].map(k => names[k] || k);
+    if (u.length) msgs.push(`노란 칸(${u.join(', ')})은 확인이 필요해요.` +
+      (pending.unsure.has('address') ? (ex.address_status === 'error' ? ' 주소 확인 서버에 연결하지 못했어요.' : ' 주소가 실제 주소로 확인되지 않았어요.') : ''));
     if (st === 'order' && pending.extracted.amount != null)
       msgs.push(`아래 오더내역에 ${won(pending.extracted.amount)}이 있어서 완료된 오더로 저장해요.`);
   }
   n.textContent = msgs.join('\n');
   n.hidden = !n.textContent;
 }
+
+$('#form').addEventListener('input', e => e.target.classList.remove('unsure'));
 
 // 접수번호를 손으로 고치면 기존 기록을 다시 찾아 합치기 대상 변경
 $('#form').order_no.addEventListener('change', async e => {
@@ -245,16 +283,24 @@ $('#btnSave').onclick = async () => {
   const now = Date.now();
   // 원본 사진은 저장하지 않음 (인식·확인 화면에서만 메모리로 사용)
   const rec = pending.target ? { ...pending.target, ...v } : { ...v, created_at: now };
+  // 주소 확인 여부: 확인된 주소 그대로이거나, 사람이 직접 고쳐 쓴 주소면 확인된 것으로 봄
+  rec.address_ok = !v.address ? false : v.address !== pending.filledAddress ? true : !!pending.addrOk;
   rec.status = computeStatus(rec);
   rec.updated_at = now;
   rec.id = await saveRecord(rec);
   toast(pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
   pending = null;
-  // 확인 화면 기록을 상세 화면으로 교체 → 뒤로가기 시 홈으로
-  history.replaceState({ view: 'viewDetail', id: rec.id }, '');
-  await renderDetail(rec.id);
-  show('viewDetail');
+  // 저장 후에는 첫 화면(검색)으로. 방금 저장한 기록이 최근 기록 맨 위에 보임
+  $('#q').value = '';
+  backToHome();
 };
+
+// 확인 화면 → 첫 화면. (상세에서 수정으로 들어온 경우에도 첫 화면까지 돌아감)
+function backToHome() {
+  history.replaceState({ view: 'viewHome' }, '');
+  refreshHome();
+  show('viewHome');
+}
 
 /* ---------- 홈: 검색 ---------- */
 const q = $('#q');
@@ -523,7 +569,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.04-11'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.05-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

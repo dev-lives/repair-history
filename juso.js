@@ -1,0 +1,86 @@
+// 주소 확인: 행정안전부 도로명주소 검색 API로 "도로명 + 건물번호"가 실제로 있는 주소인지 확인하고,
+// OCR이 도로명을 조금 틀리게 읽었으면 실제 도로명으로 고침.
+// 저장되는 주소는 업무폰 표기(구 이름 없음, 상세 문구 포함)를 그대로 두고 도로명·번호 부분만 바꿈.
+
+const KEY = 'U01TX0FVVEgyMDI2MTIwNTIzMTMyMzEyMTQ5NTc='; // 승인키 (dev-lives.github.io 등록, 운영용)
+const API = 'https://business.juso.go.kr/addrlink/addrLinkApi.do';
+const API_JSONP = 'https://business.juso.go.kr/addrlink/addrLinkApiJsonp.do';
+
+// "…상이로39번길 8-15 …" → { city, road, bno, start, end }
+// city: 도로명 앞의 시·군·구 단어들(검색어로 씀), start/end: 원문에서 "도로명 건물번호"가 차지하는 위치
+const RE_ROAD = /([가-힣A-Za-z0-9.]{1,20}?(?:대로|로|길)(?:\s?\d{1,4}(?:번)?(?:안)?길)?)\s?(\d{1,5}(?:-\d{1,4})?)(?![\dA-Za-z-]|번|길|로)/;
+export function splitAddress(addr) {
+  const s = (addr || '').trim();
+  const m = RE_ROAD.exec(s);
+  if (!m) return null;
+  const before = s.slice(0, m.index).trim().split(/\s+/).filter(Boolean);
+  const city = before.filter(w => /[시군구]$/.test(w) && !/^(서울|부산|대구|인천|광주|대전|울산|세종)?특별|광역/.test(w)).slice(-2).join(' ');
+  return { city, road: m[1].replace(/\s+/g, ''), bno: m[2], start: m.index, end: m.index + m[0].length };
+}
+
+export function editDist(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0]; d[0] = i;
+    for (let j = 1; j <= b.length; j++) { const cur = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] !== b[j - 1])); prev = d[j]; d[j] = cur; }
+  }
+  return d[b.length];
+}
+
+// 검색 결과(juso 배열) 중 읽은 도로명·번호와 맞는 것 고르기
+export function pickMatch(parts, list) {
+  let best = null;
+  for (const j of list || []) {
+    const bno = j.buldSlno && j.buldSlno !== '0' ? `${j.buldMnnm}-${j.buldSlno}` : `${j.buldMnnm}`;
+    if (bno !== parts.bno) continue;
+    const rn = (j.rn || '').replace(/\s+/g, '');
+    const dist = editDist(parts.road, rn);
+    // 도로명 글자 수의 1/4까지(최소 1자) 틀린 것만 같은 도로로 인정
+    if (dist > Math.max(1, Math.floor(rn.length / 4))) continue;
+    if (!best || dist < best.dist) best = { dist, rn, bno, roadAddr: j.roadAddr };
+  }
+  return best;
+}
+
+async function call(keyword) {
+  const q = new URLSearchParams({ confmKey: KEY, currentPage: '1', countPerPage: '50', keyword, resultType: 'json' });
+  try {
+    const r = await fetch(`${API}?${q}`, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    return (await r.json()).results;
+  } catch {
+    // 브라우저가 막으면(CORS) JSONP 방식으로 한 번 더
+    return new Promise((resolve, reject) => {
+      const cb = '__juso' + Date.now() + Math.floor(Math.random() * 1e6);
+      const s = document.createElement('script');
+      const done = () => { delete window[cb]; s.remove(); };
+      window[cb] = data => { done(); resolve(data.results); };
+      s.onerror = () => { done(); reject(new Error('주소 확인 서버에 연결하지 못했어요')); };
+      s.src = `${API_JSONP}?${q}&callback=${cb}`;
+      document.head.appendChild(s);
+      setTimeout(() => { if (window[cb]) { done(); reject(new Error('주소 확인 시간 초과')); } }, 8000);
+    });
+  }
+}
+
+// 결과: { status: 'verified' | 'corrected' | 'unverified' | 'error', address, official }
+export async function verifyAddress(addr) {
+  const parts = splitAddress(addr);
+  if (!parts) return { status: 'unverified', address: addr };
+  try {
+    // 1) 읽은 그대로 검색
+    let res = await call(`${parts.city} ${parts.road} ${parts.bno}`.trim());
+    if (res?.common?.errorCode && res.common.errorCode !== '0') return { status: 'error', address: addr, message: res.common.errorMessage };
+    let hit = pickMatch(parts, res?.juso);
+    // 2) 없으면 도로명 앞 2글자 + 건물번호로 넓혀서 비슷한 도로명 찾기 (OCR이 도로명 일부를 틀린 경우)
+    if (!hit && parts.road.length >= 3) {
+      res = await call(`${parts.city} ${parts.road.slice(0, 2)} ${parts.bno}`.trim());
+      hit = pickMatch(parts, res?.juso);
+    }
+    if (!hit) return { status: 'unverified', address: addr };
+    const s = addr.trim();
+    const fixed = hit.rn === parts.road ? s : s.slice(0, parts.start) + `${hit.rn} ${hit.bno}` + s.slice(parts.end);
+    return { status: hit.rn === parts.road ? 'verified' : 'corrected', address: fixed, official: hit.roadAddr };
+  } catch (e) {
+    return { status: 'error', address: addr, message: e.message };
+  }
+}

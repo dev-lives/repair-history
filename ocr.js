@@ -4,9 +4,16 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
          isSettlementScreen, settlementLayout, buildSettlementRows,
-         orderAmountRect, moneyFromText } from './ocr-parse.js';
+         orderAmountRect, moneyFromText, addressNeedsLatin, mergeLatin,
+         validSymptom, symptomRect } from './ocr-parse.js';
+
+import { rectifyScreen } from './rectify.js';
 
 const BASE = new URL('./vendor/tesseract/', import.meta.url).href;
+// 기본은 한글 전용 (전체를 한글+영어로 읽으면 시험에서 더 틀리고 2~3배 느렸음).
+// 주소에 영어가 섞인 흔적이 있을 때만 그 칸을 한글+영어로 한 번 더 읽음
+const LANGS = (typeof window !== 'undefined' && window.__ocrLangs) || 'kor';
+let latinWorkerPromise = null;
 let workerPromise = null;
 let statusCb = null;
 
@@ -22,7 +29,7 @@ function getWorker() {
   if (!workerPromise) {
     workerPromise = (async () => {
       if (!window.Tesseract) await loadScript(BASE + 'tesseract.min.js');
-      return window.Tesseract.createWorker('kor', 1 /* LSTM */, {
+      return window.Tesseract.createWorker(LANGS, 1 /* LSTM */, {
         workerPath: BASE + 'worker.min.js',
         corePath: BASE + 'core',
         langPath: BASE + 'lang',
@@ -36,6 +43,16 @@ function getWorker() {
 }
 
 // 원본(카메라 사진은 EXIF 회전 반영)을 흑백 캔버스로.
+function getLatinWorker() {
+  if (!latinWorkerPromise) {
+    latinWorkerPromise = getWorker().then(() => window.Tesseract.createWorker('kor+eng', 1, {
+      workerPath: BASE + 'worker.min.js', corePath: BASE + 'core', langPath: BASE + 'lang',
+      workerBlobURL: false, gzip: true,
+    })).catch(err => { latinWorkerPromise = null; throw err; });
+  }
+  return latinWorkerPromise;
+}
+
 // 사진(비트맵)을 정한 배율로 흑백 캔버스로 만듦
 function grayCanvas(bmp, scale) {
   const c = document.createElement('canvas');
@@ -209,7 +226,7 @@ async function readCanvas(worker, canvas, onStatus) {
 
   // 2차: 주소 영역만 잘라서 다시 읽음. 글자 높이 42·58px 두 배율로 읽고 더 확신이 높은 쪽을 씀
   // (길찾기 버튼, 빛 반사, 작게 찍힌 사진 대응)
-  const rect = addressRect(lines, canvas.width, canvas.height);
+  const rect = addressRect(lines, canvas.width, canvas.height, canvas.fullWidth ? canvas.width * 0.85 : null);
   if (rect) {
     const tries = [];
     for (const target of [42, 58]) {
@@ -221,6 +238,28 @@ async function readCanvas(worker, canvas, onStatus) {
     result.address = tries[0]?.text || null;
   }
   if (!result.address) result.address = addressFromLine(lines);
+
+  // 주소에 영어가 깨진 흔적("(/", "((" 등)이 있으면 그 칸만 한글+영어로 다시 읽어 영어 부분을 가져옴
+  if (rect && addressNeedsLatin(result.address)) {
+    try {
+      const lw = await getLatinWorker();
+      await lw.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+      const { data: dl } = await lw.recognize(cropEnhance(canvas, rect, scaleFor(rect.h, 42)));
+      const merged = mergeLatin(result.address, cleanAddress(dl.text));
+      if (merged) result.address = merged;
+    } catch { /* 영어 데이터를 못 받으면 한글 결과 그대로 */ }
+  }
+
+  // 증상이 깨졌으면(숫자투성이·한글 없음) 증상 칸만 잘라서 다시 읽음
+  if (!validSymptom(result.symptom)) {
+    result.symptom = null;
+    const sr = symptomRect(lines, canvas.width, canvas.height);
+    if (sr) {
+      const { d } = await crop(sr, 46, '7');
+      const t = String(d.text || '').replace(/\s+/g, '').replace(/^[^\p{L}]+/u, '');
+      if (validSymptom(t)) result.symptom = t;
+    }
+  }
 
   // 3차(필요할 때만): 검색 열쇠인 전화 뒤 4자리를 못 찾았으면 그 영역만 다시 읽음
   if (!result.phone_last4) {
@@ -256,9 +295,12 @@ function combine(a, b) {
   const [main, other] = score(b) > score(a) ? [b, a] : [a, b];
   if (main.screen_type === 'settlement' || main.screen_type !== other.screen_type) return main;
   if (main.order_no && other.order_no && main.order_no !== other.order_no) return main;
-  const out = { ...main };
+  const out = { ...main, unsure: [...(main.unsure || [])] };
   for (const k of ['order_no', 'address', 'phone_last4', 'symptom', 'result', 'amount']) {
-    if (out[k] == null || out[k] === '') out[k] = other[k] ?? out[k];
+    if (out[k] == null || out[k] === '') {
+      out[k] = other[k] ?? out[k];
+      if ((other.unsure || []).includes(k)) out.unsure.push(k);
+    }
   }
   return out;
 }
@@ -270,9 +312,14 @@ export async function extractOcr(file, onStatus) {
     onStatus?.({ status: 'recognizing text', progress: 0 });
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     try {
-      const s1 = baseScale(bmp);
-      let best = await readCanvas(worker, grayCanvas(bmp, s1), onStatus);
-      // 화면을 못 알아봤거나 빠진 항목이 있으면, 더 높은 해상도로 한 번 더 (멀리서 찍어 글자가 작은 사진)
+      // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
+      const flat = window.__noRectify ? null : rectifyScreen(bmp);
+      let best = flat ? await readCanvas(worker, flat, onStatus) : null;
+      if (best && isFull(best)) return best;
+      // 2) 못 폈거나 빠진 항목이 있으면 사진 그대로 읽어서 합침
+      const plain = await readCanvas(worker, grayCanvas(bmp, baseScale(bmp)), onStatus);
+      best = best ? combine(best, plain) : plain;
+      // 3) 그래도 빠지면 화면 부분만 더 높은 해상도로 (멀리서 찍어 글자가 작은 사진)
       if (!isFull(best)) {
         onStatus?.({ status: 'detail', progress: 0 });
         const again = await readCanvas(worker, detailCanvas(bmp), onStatus);
