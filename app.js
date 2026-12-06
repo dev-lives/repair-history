@@ -1,4 +1,4 @@
-import { saveRecord, getRecord, findByOrderNo, searchByLast4, recentRecords,
+import { saveRecord, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo } from './db.js';
 import { prepareImage } from './image.js';
 import { verifyAddress } from './juso.js';
@@ -268,7 +268,7 @@ function merge(existing, incoming) {
   return out;
 }
 
-$('#btnCancel').onclick = () => history.back();
+$('#btnCancel').onclick = () => backToHome();
 
 $('#btnSave').onclick = async () => {
   const v = readForm();
@@ -296,7 +296,10 @@ $('#btnSave').onclick = async () => {
 };
 
 // 확인 화면 → 첫 화면. (상세에서 수정으로 들어온 경우에도 첫 화면까지 돌아감)
+// 어떤 작업(저장·취소·삭제·메모·설정 등)을 마쳐도 첫 화면으로
 function backToHome() {
+  pending = null;
+  $('#q').value = '';
   history.replaceState({ view: 'viewHome' }, '');
   refreshHome();
   show('viewHome');
@@ -321,12 +324,34 @@ async function refreshHome() {
     title = list.length ? `접수번호 ${v}` : `접수번호 ${v} 기록 없음`;
     if (list.length) q.blur();
   } else {
-    list = await recentRecords(20);
-    title = list.length ? '최근 기록' : '아직 기록이 없어요. 아래 버튼으로 오더 화면을 넣어주세요.';
+    // 최근 기록: 이번 달 1일부터 지금까지. 기본은 미완료(접수)만, 체크하면 완료·취소도
+    const now = new Date(), from = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const month = (await allRecords()).filter(r => recordTime(r) >= from);
+    const done = $('#showDone').checked, canceled = $('#showCanceled').checked;
+    list = month.filter(r => r.status === 'canceled' ? canceled : r.status === 'complete' ? done : true);
+    const hidden = month.length - list.length;
+    title = month.length
+      ? `${now.getMonth() + 1}월 1일부터 · ${list.length}건` + (hidden ? ` (완료·취소 ${hidden}건 숨김)` : '')
+      : '이번 달 기록이 아직 없어요. 아래 버튼으로 오더 화면을 넣어주세요.';
   }
+  $('#homeFilter').hidden = v.length === 4 || v.length === 6;
   $('#resultTitle').textContent = title;
-  $('#results').innerHTML = list.map(itemHTML).join('');
+  $('#results').innerHTML = byOrderNo(list).map(itemHTML).join('');
 }
+
+// 기록 날짜: 방문일이 있으면 방문일, 없으면 저장한 때
+function recordTime(r) {
+  const t = r.visit_date ? new Date(r.visit_date + 'T00:00:00').getTime() : NaN;
+  return Number.isFinite(t) ? t : (r.created_at || 0);
+}
+// 접수번호 오름차순(오래된 오더가 위). 접수번호가 없는 기록은 맨 아래, 저장한 순서대로
+function byOrderNo(list) {
+  return [...list].sort((a, b) => {
+    const x = a.order_no ? Number(a.order_no) : Infinity, y = b.order_no ? Number(b.order_no) : Infinity;
+    return x !== y ? x - y : (a.created_at || 0) - (b.created_at || 0);
+  });
+}
+$('#showDone').onchange = $('#showCanceled').onchange = () => refreshHome();
 
 const STATUS_BADGE = {
   complete: '<span class="badge complete">완료</span>',
@@ -389,9 +414,8 @@ async function renderDetail(id) {
     r.memo = memoBox.value.trim() || null;
     r.updated_at = Date.now();
     await saveRecord(r);
-    $('#btnMemo').hidden = true;
-    memoBox.blur();
     toast('메모를 저장했어요');
+    backToHome();
   };
 
   $('#btnEdit').onclick = () => openConfirm({ mode: 'edit', target: r });
@@ -401,13 +425,13 @@ async function renderDetail(id) {
     r.updated_at = Date.now();
     await saveRecord(r);
     toast(r.canceled ? '취소로 표시했어요' : '취소 표시를 풀었어요');
-    await renderDetail(r.id);
+    backToHome();
   };
   $('#btnDelete').onclick = async () => {
     if (!confirm('이 기록을 삭제할까요? 되돌릴 수 없어요.')) return;
     await deleteRecord(r);
     toast('삭제했어요');
-    history.back();
+    backToHome();
   };
 }
 
@@ -483,7 +507,7 @@ $('#batchList').addEventListener('input', async e => {
 });
 $('#batchList').addEventListener('change', e => { if (e.target.dataset.k === 'use') updateBatchCount(); });
 
-$('#btnBatchCancel').onclick = () => history.back();
+$('#btnBatchCancel').onclick = () => backToHome();
 $('#btnBatchSave').onclick = async () => {
   const boxes = [...$('#batchList').querySelectorAll('.brow')];
   let merged = 0, created = 0, skipped = 0;
@@ -504,7 +528,7 @@ $('#btnBatchSave').onclick = async () => {
   }
   batch = null;
   toast(`기존 기록 반영 ${merged}건 · 새 기록 ${created}건` + (skipped ? ` · 제외 ${skipped}건` : ''), 4000);
-  history.back();
+  backToHome();
 };
 
 /* ---------- 설정 ---------- */
@@ -552,7 +576,7 @@ $('#fileRestore').addEventListener('change', async e => {
   try {
     const r = await restoreFromFile(file);
     toast(`복원 완료: 추가 ${r.added} · 갱신 ${r.updated} · 유지 ${r.skipped}`, 4000);
-    updateBackupInfo();
+    backToHome();
   } catch (err) {
     toast('복원 실패: ' + err.message, 4000);
   }
@@ -563,13 +587,13 @@ $('#btnSaveSettings').onclick = () => {
   localStorage.setItem('engine', $('#setEngine').value);
   localStorage.setItem('backupEmail', $('#setEmail').value.trim());
   toast('설정을 저장했어요');
-  history.back();
+  backToHome();
 };
 
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.05-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.06-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

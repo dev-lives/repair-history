@@ -127,3 +127,7 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
 
 /* 확신이 낮은 칸 (저장 전에 확인) */
 #form .unsure { border-color: #e3b341; background: color-mix(in srgb, var(--card) 80%, #e3b341); }
+
+/* 첫 화면 보기 선택 (기본: 미완료만) */
+.filters { display: flex; gap: 18px; justify-content: center; margin: 10px 0 2px; }
+.filters label.check { font-size: 15px; }
