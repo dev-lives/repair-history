@@ -441,8 +441,32 @@ const PAYS = ['', '카드', '통장', '현금', '미수'];
 
 async function openBatch(rows, engine, missing = 0) {
   batch = { rows: rows.map(r => ({ ...r })), engine, missing };
+  await matchExisting(batch.rows);
   await renderBatch();
   go('viewBatch');
+}
+
+// 정산 표의 접번을 이미 저장된 기록과 맞춤. 접번을 잘못 읽어 기록과 안 맞는 줄은
+// 문자 칸 코드(접번 뒤 4자리) 또는 한 자리만 다른 접번으로 기존 기록을 찾아, 딱 하나면 그 접번으로 고침
+async function matchExisting(rows) {
+  const all = await allRecords();
+  const known = new Set(all.map(r => r.order_no).filter(Boolean));
+  const used = new Set(rows.map(r => r.order_no).filter(n => n && known.has(n)));
+  const oneOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length === 1;
+  for (const r of rows) {
+    if (r.order_no && known.has(r.order_no)) continue; // 이미 맞는 기록이 있으면 그대로 (코드와 어긋나면 읽을 때 이미 표시됨)
+    let cand = [];
+    if (r.code4) cand = [...known].filter(n => n.endsWith(r.code4) && !used.has(n));
+    if (!cand.length && r.order_no) cand = [...known].filter(n => oneOff(n, r.order_no) && !used.has(n));
+    // 코드와 한 자리 차이를 둘 다 만족하면 더 확실함
+    if (cand.length > 1 && r.order_no) cand = cand.filter(n => oneOff(n, r.order_no));
+    if (cand.length === 1) {
+      const read = r.order_no || '못 읽음';
+      r.order_no = cand[0]; used.add(cand[0]);
+      // 표시 문구에 '접번'을 넣지 않음(넣으면 체크가 꺼짐). 기존 기록과 두 가지가 맞아서 고친 것이라 체크 유지
+      r.flags = (r.flags || []).filter(f => f !== '접번 확인').concat(`기존 기록과 맞춤 (읽은 번호 ${read})`);
+    }
+  }
 }
 
 async function rowState(r) {
@@ -466,7 +490,10 @@ async function renderBatch() {
   for (const [i, r] of rows.entries()) {
     const st = await rowState(r);
     // 접번·금액·자재가 의심스러운 줄은 체크를 꺼 둠 → 값을 보고 직접 체크해야 저장 (결제·방문일 빈칸은 저장해도 기존 값 유지라 체크 유지)
-    const risky = (r.flags || []).some(f => /접번|금액|자재|매출|부가/.test(f));
+    // 글자를 고쳐 읽은 줄은, 기존 기록과 맞았을 때만 체크해 둠. 기존 기록이 없으면(새 기록) 접번까지 같이 잘못 읽었을 수 있어서 체크를 끔
+    // (예: ₩750,000의 7과 접번 596716의 7을 둘 다 1로 읽은 경우 → 596116이라는 엉뚱한 새 기록이 생길 뻔함)
+    const risky = (r.flags || []).some(f => /접번|금액|자재|매출|부가/.test(f))
+               || (st.text === '새 기록' && (r.flags || []).some(f => /보정/.test(f)));
     html.push(`<div class="brow ${r.flags?.length ? 'flagged' : ''}" data-i="${i}">
       <div class="bhead">
         <label class="check"><input type="checkbox" data-k="use" ${r.order_no && !risky ? 'checked' : ''}> 
@@ -596,7 +623,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.12-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.12-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

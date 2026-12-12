@@ -272,6 +272,8 @@ export function settlementLayout(lines, width, height) {
                         y0: Math.max(0, Math.round(r.y0)), y1: Math.min(height, Math.round(r.y1)) });
   return {
     left: clamp({ x0: lx0, x1: lx1, y0, y1 }),
+    // 문자 칸 맨 앞의 오더 코드("3_6716", "6075ⓟ") — 접번 뒤 4자리와 같아서 접번 확인에 씀
+    code: clamp({ x0: lx1 + 2, x1: lx1 + (ax0 - lx1) * 0.32, y0, y1 }),
     amt: clamp({ x0: ax0, x1: ax1, y0, y1 }),
     pay: clamp({ x0: px0, x1: px1, y0, y1 }),
     lineH: h,
@@ -310,7 +312,9 @@ function parseMoney(t, expectLen = null) {
   // "00,000", "0,000" 처럼 0으로 시작하는 큰 숫자는 앞자리를 못 읽은 것.
   // "\/50,000" 처럼 ₩와 숫자 사이에 숫자 아닌 글자가 끼어 있으면 그 글자가 숫자를 잘못 읽은 것(₩750,000)
   const bad = (raw.length > 1 && raw[0] === '0') || /[\\₩W#][^\d,]+\d/.test(s);
-  return { raw, value, bad };
+  // "/" 한 글자만 숫자 자리에 낀 경우는 보정 후보로 남겨 둠 (예: "/50,000" → slash: "/50000")
+  const sl = s.match(/[\\₩W#](\/[\d,]+)$/);
+  return { raw, value, bad, slash: sl ? sl[1].replace(/,/g, '') : null };
 }
 
 // 결제 칸은 사실상 "카드"/"통장" 둘 중 하나. 정확히 읽힌 경우만 바로 정하고,
@@ -362,6 +366,11 @@ export function buildSettlementRows(col, lineH = 30) {
     const flags = [];
 
     const date = inBand(dates)[0]?.date || null;
+    // 문자 칸 코드: "N_XXXX" 또는 "XXXXⓟ" 꼴에서 뒤 4자리 (줄 첫머리만)
+    const code4 = (col.code || []).filter(l => l.y >= top && l.y < bottom)
+      // 코드 바로 뒤에 접수 시각 "00:00"이 붙는 모양으로만 찾음 (주소 번지 "1574" 같은 숫자를 코드로 오해하지 않게)
+      .map(l => (l.text.match(/(\d{4})(?:0{0,2}[)ⓟ])?\s*0{2,3}[:;.,(]/) || [])[1])
+      .find(Boolean) || null;
     const money = inBand(col.amt).map(l => {
       const m = parseMoney(l.text, charW && l.w ? Math.round(l.w / charW) : null);
       if (m && tooWide(l)) m.bad = true; return m;
@@ -370,6 +379,16 @@ export function buildSettlementRows(col, lineH = 30) {
     let [s, v, m] = money;
     let sales = s?.value ?? null, vat = v?.value ?? null, material = m?.value ?? null;
 
+    // "/"는 숫자 1이나 7을 잘못 읽은 것(₩750,000 → "\/50,000"). 두 경우를 다 넣어 보고
+    // 부가세 10%·천 원 단위·자재 ≤ 매출을 모두 만족하는 경우가 딱 하나면 그 값으로 고침
+    if (s?.bad && v?.bad && s.slash && v.slash) {
+      const ok = [];
+      for (const ds of ['1', '7']) for (const dv of ['1', '7']) {
+        const S = Number(s.slash.replace('/', ds)), V = Number(v.slash.replace('/', dv));
+        if (Math.abs(V - Math.round(S / 10)) <= 1 && (S + V) % 1000 === 0 && (material == null || material <= S)) ok.push([S, V]);
+      }
+      if (ok.length === 1) { [sales, vat] = ok[0]; s.bad = v.bad = false; flags.push('글자 보정'); }
+    }
     // 금액 검사: 부가세 = 매출의 10%, 합계는 천 원 단위. 안 맞으면 처리금액을 비움(틀린 금액이 들어가지 않게)
     let amount = null;
     if (s && v && !s.bad && !v.bad) {
@@ -395,8 +414,10 @@ export function buildSettlementRows(col, lineH = 30) {
     const pay = inBand(col.pay).map(l => parsePay(l.text)).find(Boolean) || null;
     if (!pay) flags.push('결제 확인'); // 비슷하게 읽힌 경우(토지→통장 등)는 시험 248줄 중 1줄만 틀려서 표시하지 않음
 
+    // 접번과 문자 코드가 어긋나면 접번을 잘못 읽은 것
+    if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
-      band: { y0: top, y1: bottom },
+      band: { y0: top, y1: bottom }, code4,
       order_no: a.order_no, visit_date: date, amount,
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],

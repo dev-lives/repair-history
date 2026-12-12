@@ -188,7 +188,7 @@ async function readCanvas(worker, canvas, onStatus) {
                                                  w: (l.bbox.x1 - l.bbox.x0) / scale }));
     };
     onStatus?.({ status: 'recognizing text', progress: 0.4 });
-    const col = { left: await readCol(lay.left), amt: await readCol(lay.amt) };
+    const col = { left: await readCol(lay.left), amt: await readCol(lay.amt), code: await readCol(lay.code) };
     onStatus?.({ status: 'recognizing text', progress: 0.8 });
     col.pay = await readCol(lay.pay);
     if (window.__ocrDebug !== undefined) { window.__ocrDebug = { lay, col }; (window.__lays ||= []).push([canvas.width, canvas.height, lay.pay, lay.amt]); } // 테스트용
