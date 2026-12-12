@@ -3,7 +3,7 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         isSettlementScreen, settlementLayout, buildSettlementRows,
+         isSettlementScreen, settlementLayout, buildSettlementRows, parsePay,
          orderAmountRect, moneyFromText, addressNeedsLatin, mergeLatin,
          validSymptom, symptomRect } from './ocr-parse.js';
 
@@ -172,7 +172,9 @@ async function readCanvas(worker, canvas, onStatus) {
   const crop = async (r, target, psm = '6', blocks = false, whitelist = '') => {
     const scale = scaleFor(r.h, target);
     await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1', tessedit_char_whitelist: whitelist });
-    const { data: d } = await worker.recognize(cropEnhance(canvas, r, scale), {}, blocks ? { blocks: true } : {});
+    const img = cropEnhance(canvas, r, scale);
+    if (window.__cropDbg) window.__cropDbg.push(img.toDataURL('image/png'));
+    const { data: d } = await worker.recognize(img, {}, blocks ? { blocks: true } : {});
     return { d, scale };
   };
 
@@ -182,14 +184,29 @@ async function readCanvas(worker, canvas, onStatus) {
     if (!lay) return { screen_type: 'settlement', rows: [] };
     const readCol = async r => {
       const { d, scale } = await crop({ ...r, h: lay.lineH }, 62, '6', true);
-      return flattenLines(d.blocks).map(l => ({ text: l.text, y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0 }));
+      return flattenLines(d.blocks).map(l => ({ text: l.text, y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0,
+                                                 w: (l.bbox.x1 - l.bbox.x0) / scale }));
     };
     onStatus?.({ status: 'recognizing text', progress: 0.4 });
     const col = { left: await readCol(lay.left), amt: await readCol(lay.amt) };
     onStatus?.({ status: 'recognizing text', progress: 0.8 });
     col.pay = await readCol(lay.pay);
-    if (window.__ocrDebug !== undefined) window.__ocrDebug = { lay, col }; // 테스트용
-    return { screen_type: 'settlement', rows: buildSettlementRows(col, lay.lineH) };
+    if (window.__ocrDebug !== undefined) { window.__ocrDebug = { lay, col }; (window.__lays ||= []).push([canvas.width, canvas.height, lay.pay, lay.amt]); } // 테스트용
+    const { rows, missing } = buildSettlementRows(col, lay.lineH);
+    // 결제 칸은 글자가 드문드문이라 칸 전체를 한 번에 읽으면 줄을 빠뜨림 → 못 읽은 줄만 그 칸 한 줄씩 다시 읽음
+    for (const r of rows) {
+      if (r.pay_method) continue;
+      const mid = (r.band.y0 + r.band.y1) / 2;
+      // 금액 칸 끝자락이 섞이지 않게 결제 칸 왼쪽 일부는 빼고, 결제 글자만 나오도록 글자 제한
+      const x0 = lay.pay.x0 + (lay.pay.x1 - lay.pay.x0) * 0.2;
+      const { d } = await crop({ x0, x1: lay.pay.x1, y0: mid - lay.lineH * 1.6, y1: mid + lay.lineH * 1.6, h: lay.lineH }, 62, '6', false, '카드통장현금미수');
+      const p = parsePay(d.text || '');
+      if (window.__ocrDebug !== undefined) (window.__payDbg ||= []).push([Math.round(mid), d.text]);
+      // 글자를 결제 단어로만 제한해서 읽으므로 잡음도 '드' 같은 한 글자로 나옴 → 두 글자 이상 읽혔을 때만 씀
+      if (p && (p.sure || (d.text || '').replace(/[^\p{L}]/gu, '').length >= 2)) { r.pay_method = p.v; r.flags = r.flags.filter(f => f !== '결제 확인'); }
+    }
+    rows.forEach(r => delete r.band);
+    return { screen_type: 'settlement', rows, missing };
   }
 
   // 결제 화면: 접수번호 + 최종 결제 금액(처리금액)만 읽음
@@ -278,21 +295,52 @@ async function readCanvas(worker, canvas, onStatus) {
 // 읽은 결과가 얼마나 채워졌는지 (다시 읽을지, 어느 쪽을 쓸지 판단용)
 function score(r) {
   if (!r) return 0;
-  if (r.screen_type === 'settlement') return (r.rows || []).filter(x => x.order_no && x.amount != null).length * 2 + 1;
+  // 정산 표: 접번·금액이 다 맞는 줄이 많고, 못 읽은 줄(missing)이 적을수록 좋음
+  if (r.screen_type === 'settlement') return (r.rows || []).filter(x => x.order_no && x.amount != null).length * 2 + 1 - (r.missing || 0) * 2;
   const keys = { order: ['order_no', 'address', 'phone_last4', 'symptom'], complete: ['order_no', 'result'],
                  payment: ['order_no', 'amount'] }[r.screen_type] || [];
   return (r.screen_type === 'unknown' ? 0 : 1) + keys.filter(k => r[k] != null && r[k] !== '').length;
 }
 function isFull(r) {
   if (!r || r.screen_type === 'unknown') return false;
-  if (r.screen_type === 'settlement') return (r.rows || []).length > 0;
+  if (r.screen_type === 'settlement') {
+    const rows = r.rows || [];
+    return rows.length > 0 && !r.missing && rows.filter(x => x.order_no && x.amount != null).length >= rows.length * 0.8;
+  }
   return score(r) >= { order: 5, complete: 3, payment: 3 }[r.screen_type];
 }
 
 // 두 번 읽은 결과 합치기: 더 많이 채운 쪽을 기준으로, 빈 칸은 다른 쪽 값으로 채움
 // (예: 1차는 금액만, 2차는 전화·증상만 읽은 경우 둘 다 살림)
+// 정산 표: 여러 번 읽은 결과를 접번으로 맞춰서, 한쪽에서 못 읽은 칸을 다른 쪽의 (확인 표시 없는) 값으로 채움
+const SETTLE_FLAG = { amount: '금액 확인', material: '자재 확인', pay_method: '결제 확인', visit_date: '방문일 확인' };
+function combineSettlement(main, other) {
+  const rows = main.rows.map(r => ({ ...r, flags: [...(r.flags || [])] }));
+  const have = new Set(rows.map(r => r.order_no).filter(Boolean));
+  for (const r of rows) {
+    const o = r.order_no && other.rows.find(x => x.order_no === r.order_no);
+    if (!o) continue;
+    for (const [k, flag] of Object.entries(SETTLE_FLAG)) {
+      if (r[k] == null && o[k] != null && !(o.flags || []).includes(flag)) {
+        r[k] = o[k]; r.flags = r.flags.filter(f => f !== flag);
+      }
+    }
+  }
+  // 이쪽에서 접번을 못 읽은 줄: 저쪽에 방문일·처리금액이 같은 줄이 딱 하나 있으면 그 접번을 씀
+  for (const r of rows) {
+    if (r.order_no || !r.visit_date || r.amount == null) continue;
+    const c = other.rows.filter(o => o.order_no && !have.has(o.order_no) && o.visit_date === r.visit_date && o.amount === r.amount);
+    if (c.length === 1) { r.order_no = c[0].order_no; have.add(r.order_no); r.flags = r.flags.filter(f => f !== '접번 확인'); }
+  }
+  // 이쪽이 줄 수가 더 적을 때만(줄을 빠뜨린 경우) 저쪽에만 있는 줄을 더함
+  if (rows.length < other.rows.length)
+    for (const o of other.rows) if (o.order_no && !have.has(o.order_no)) { rows.push({ ...o }); have.add(o.order_no); }
+  return { ...main, rows, missing: Math.max(0, Math.min(main.missing || 0, other.missing || 0)) };
+}
+
 function combine(a, b) {
   const [main, other] = score(b) > score(a) ? [b, a] : [a, b];
+  if (main.screen_type === 'settlement' && other.screen_type === 'settlement') return combineSettlement(main, other);
   if (main.screen_type === 'settlement' || main.screen_type !== other.screen_type) return main;
   if (main.order_no && other.order_no && main.order_no !== other.order_no) return main;
   const out = { ...main, unsure: [...(main.unsure || [])] };
@@ -314,6 +362,7 @@ export async function extractOcr(file, onStatus) {
     try {
       // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
       const flat = window.__noRectify ? null : rectifyScreen(bmp);
+      if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
       let best = flat ? await readCanvas(worker, flat, onStatus) : null;
       if (best && isFull(best)) return best;
       // 2) 못 폈거나 빠진 항목이 있으면 사진 그대로 읽어서 합침

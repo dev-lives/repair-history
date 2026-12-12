@@ -210,10 +210,14 @@ export function addressFromLine(lines) {
    쓰는 칸: 접번, 방문일, 매출+부가(=처리금액), 자재, 결제. 문자·조치·실적·합산결과는 버림 */
 const RE_SETTLE = /지\s*난\s*정\s*산\s*조\s*회|처\s*리\s*실\s*적/;
 
+// 제목("지난 정산 조회")이 사진 위로 잘려 나가도 알아보도록, 표 모양으로도 판단:
+// 머리줄(접번·방문·매출·부가·결재 중 2개 이상) 또는 방문일(26.12.10 꼴)이 3줄 이상
 export function isSettlementScreen(lines) {
-  const hasTitle = lines.some(l => RE_SETTLE.test(l.text));
-  const hasHeader = lines.some(l => l.words.some(w => /매\s*출/.test(w.text)));
-  return hasTitle && hasHeader;
+  const hasTitle = lines.some(l => RE_SETTLE.test(l.text) || /정\s*산\s*결\s*과/.test(l.text));
+  const heads = new Set(lines.flatMap(l => l.words.map(w => (w.text.match(/접\s*번|방\s*문|매\s*출|부\s*가|결\s*[재제]/) || [])[0]?.replace(/\s/g, '')).filter(Boolean)));
+  const dateLines = lines.filter(l => /(?<!\d)\d{2}[.,]\d{2}[.,]\d{2}(?!\d)/.test(l.text)).length;
+  const hasHeader = heads.has('매출') || heads.has('부가');
+  return hasHeader && (hasTitle || heads.size >= 3 || dateLines >= 3);
 }
 
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
@@ -228,9 +232,9 @@ export function settlementLayout(lines, width, height) {
 
   // 표 아래 끝: 페이지 번호 줄 또는 합산결과 / 매출액계
   const y0 = sales.bbox.y1 + 5;
-  const endLine = lines.find(l => l.bbox.y0 > y0 + h * 3 &&
-    (/합\s*산|결\s*과\s*[:：]?$|매\s*출\s*액\s*계/.test(l.text) ||
-     l.words.filter(w => /^\d\.?$/.test(w.text)).length >= 3));
+  // (예전의 "한 글자 숫자 3개 = 페이지 번호 줄" 규칙은 반사·손가락 잡음에 속아 표를 1줄로 잘랐음 → 뺌.
+  //  행은 접번·방문일이 있는 곳에만 생기므로 표 끝을 정확히 몰라도 됨)
+  const endLine = lines.find(l => l.bbox.y0 > y0 + h * 3 && /합\s*산\s*결|매\s*출\s*액\s*계/.test(l.text));
   // 페이지 번호가 들어 있는 파란 띠의 위쪽 테두리를 숫자로 읽지 않도록 한 줄 높이만큼 더 위에서 자름
   const y1 = endLine ? endLine.bbox.y0 - h * 0.9 : height;
 
@@ -244,8 +248,9 @@ export function settlementLayout(lines, width, height) {
   const payHdr = words.find(w => /결\s*[제재]/.test(w.text) && w.bbox.x0 > cx && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
   const resetHdr = words.find(w => /리\s*셋/.test(w.text) && w.bbox.x0 > cx && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
   let px0 = ax1 + 5, px1 = ax1 + 5 + (ax1 - ax0) * 0.75;
-  if (payHdr) { px0 = Math.max(px0, payHdr.bbox.x0 - 25); px1 = payHdr.bbox.x1 + 25; }
-  if (resetHdr) px1 = Math.min(px1, resetHdr.bbox.x0 - 5);
+  if (payHdr) px0 = Math.max(px0, payHdr.bbox.x0 - 25);
+  // 결제는 마지막 칸(지난정산) → 화면 오른쪽 끝까지. "리셋" 칸이 있으면(처리실적) 그 앞까지
+  px1 = resetHdr ? resetHdr.bbox.x0 - 5 : width;
 
   // 접번·방문 칸: 헤더 "접번"/"방문" 글자 위치 기준
   // 접번·방문 칸: 표 안의 6자리 접번·날짜 글자 위치 우선, 없으면 헤더 "접번"/"방문" 기준
@@ -281,8 +286,18 @@ function parseDate(t) {
   return `20${String(yy).padStart(2, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
 }
 
-function parseMoney(t) {
-  const s = String(t).replace(/\s+/g, '');
+// expectLen: 글자 폭으로 짐작한 실제 글자 수(₩ 포함). "]" 같은 글자가 숫자 1인지 잡티인지 가릴 때 씀
+function parseMoney(t, expectLen = null) {
+  // "]", "|", "l", "I", "!" 는 숫자 1이기도 하고(₩]60,000 = ₩160,000) 잡티이기도 함(₩]18,000 = ₩18,000).
+  // 글자 폭으로 짐작한 글자 수에 더 가까운 쪽을 고르고, 폭을 모르거나 똑같이 가까우면 잘못 읽은 것으로 둠
+  const s0 = String(t).replace(/\s+/g, '');
+  const RE_ONE = /(?<=[\\₩W#\d,])[\][|lI!](?=[\d,])/g;
+  let s = s0;
+  if (RE_ONE.test(s0)) {
+    const asOne = s0.replace(RE_ONE, '1'), asJunk = s0.replace(RE_ONE, '');
+    const dOne = expectLen ? Math.abs(asOne.length - expectLen) : 0, dJunk = expectLen ? Math.abs(asJunk.length - expectLen) : 0;
+    if (dOne < dJunk) s = asOne; else if (dJunk < dOne) s = asJunk;
+  }
   // ₩0 이 "\()", "\)", "빌0", "\O" 처럼 읽히는 경우
   if (/^[^\d]{0,2}[\\₩W#][()0Oo]{1,2}$|^[^\d]{0,2}[()]{1,2}$|^\S?[0Oo]$/.test(s)) return { raw: '0', value: 0, bad: false };
   // "₩" 글자만 남은 줄 = ₩0 의 0이 지워진 경우로 보고 0 (확인 표시는 붙임)
@@ -292,22 +307,27 @@ function parseMoney(t) {
   const raw = runs.sort((a, b) => b.length - a.length)[0].replace(/,+$/, '');
   const value = Number(raw.replace(/,/g, ''));
   if (value > 10000000) return null; // 1천만 원 넘는 값은 잘못 읽은 숫자로 봄
-  // "00,000", "0,000" 처럼 0으로 시작하는 큰 숫자는 앞자리를 못 읽은 것
-  const bad = raw.length > 1 && raw[0] === '0';
+  // "00,000", "0,000" 처럼 0으로 시작하는 큰 숫자는 앞자리를 못 읽은 것.
+  // "\/50,000" 처럼 ₩와 숫자 사이에 숫자 아닌 글자가 끼어 있으면 그 글자가 숫자를 잘못 읽은 것(₩750,000)
+  const bad = (raw.length > 1 && raw[0] === '0') || /[\\₩W#][^\d,]+\d/.test(s);
   return { raw, value, bad };
 }
 
-function parsePay(t) {
+// 결제 칸은 사실상 "카드"/"통장" 둘 중 하나. 정확히 읽힌 경우만 바로 정하고,
+// 비슷하게 읽힌 경우(토지·토즈 → 통장, 가드·기존 → 카드)는 값을 넣되 확인 표시
+export function parsePay(t) {
   const s = String(t).replace(/[^\p{L}]/gu, ''); // "토,자" → "토자"
-  if (/가[드느두]/.test(s)) return '카드';
-  if (/현금/.test(s)) return '현금';
-  if (/미수/.test(s)) return '미수';
-  if (/[카캬][드트]|카|드/.test(s)) return '카드';
-  if (/[통토롱][장자]|통|장/.test(s)) return '통장';
+  if (/^(카드|통장|현금|미수)$/.test(s)) return { v: s, sure: true };
+  if (/현금/.test(s)) return { v: '현금', sure: true };
+  if (/미수/.test(s)) return { v: '미수', sure: true };
+  const tong = /[통토톤롱]|장/.test(s), card = /[카캬가]|드/.test(s);
+  if (tong && !card) return { v: '통장', sure: false };
+  if (card && !tong) return { v: '카드', sure: false };
   return null;
 }
 
 // col: { left:[{text,y}], amt:[{text,y}], pay:[{text,y}] } (y = 원본 이미지 기준 줄 중심)
+// 반환: { rows, missing } — missing: 행 간격이 평소의 1.5배를 넘는 곳에서 못 읽은 것으로 보이는 줄 수
 export function buildSettlementRows(col, lineH = 30) {
   const orders = col.left.map(l => ({ y: l.y, no: (l.text.replace(/\s+/g, '').match(/(?<![\d.,])(\d{6})(?![\d.,])/) || [])[1] }))
                          .filter(o => o.no);
@@ -325,43 +345,87 @@ export function buildSettlementRows(col, lineH = 30) {
     if (!orders.some(o => Math.abs(d.y - off - o.y) < lineH)) anchors.push({ y: d.y - off, order_no: null });
   }
   anchors.sort((a, b) => a.y - b.y);
-  const pitch = median(anchors.slice(1).map((a, i) => a.y - anchors[i].y)) ?? lineH * 5;
+  const gaps = anchors.slice(1).map((a, i) => a.y - anchors[i].y);
+  const pitch = median(gaps) ?? lineH * 5;
+  const missing = gaps.reduce((n, g) => n + (g > pitch * 1.5 ? Math.round(g / pitch) - 1 : 0), 0);
 
-  return anchors.map((a, i) => {
+  // 금액 칸은 오른쪽 정렬이라 글자 수와 폭이 비례함. 읽은 글자 수에 비해 폭이 넓으면 앞자리를 빠뜨린 것
+  // (예: "₩750,000"을 "50,000"으로 읽으면 부가세 검사도 통과해 버림 → 폭으로 잡음)
+  const charW = median(col.amt.filter(l => l.w && l.text.replace(/\s/g, '').length >= 5)
+                              .map(l => l.w / l.text.replace(/\s/g, '').length));
+  const tooWide = l => charW && l.w && l.w > charW * (l.text.replace(/\s/g, '').length + 1.2);
+
+  const rows = anchors.map((a, i) => {
     const top = a.y - pitch * 0.35;
     const bottom = anchors[i + 1] ? anchors[i + 1].y - pitch * 0.35 : a.y + pitch * 0.75;
     const inBand = arr => arr.filter(l => l.y >= top && l.y < bottom);
     const flags = [];
 
     const date = inBand(dates)[0]?.date || null;
-    const money = inBand(col.amt).map(l => parseMoney(l.text)).filter(Boolean).slice(0, 3);
+    const money = inBand(col.amt).map(l => {
+      const m = parseMoney(l.text, charW && l.w ? Math.round(l.w / charW) : null);
+      if (m && tooWide(l)) m.bad = true; return m;
+    })
+                                 .filter(Boolean).slice(0, 3);
     let [s, v, m] = money;
     let sales = s?.value ?? null, vat = v?.value ?? null, material = m?.value ?? null;
 
-    // 부가세 10%로 못 읽은 쪽 고치기
-    if (s && v) {
-      if (s.bad && !v.bad && vat > 0) { sales = vat * 10; flags.push('매출 보정'); }
-      else if (v.bad && !s.bad) { vat = Math.round(sales / 10); flags.push('부가 보정'); }
-      else if (s.bad && v.bad) flags.push('금액 확인');
-      else if (vat !== Math.round(sales / 10)) flags.push('부가세 10% 아님');
+    // 금액 검사: 부가세 = 매출의 10%, 합계는 천 원 단위. 안 맞으면 처리금액을 비움(틀린 금액이 들어가지 않게)
+    let amount = null;
+    if (s && v && !s.bad && !v.bad) {
+      if (Math.abs(vat - Math.round(sales / 10)) <= 1 && (sales + vat) % 1000 === 0) amount = sales + vat;
+      else flags.push('금액 확인');
+    } else if (s && v && s.bad !== v.bad) {
+      // 한쪽 앞자리를 못 읽은 경우(0으로 시작): 다른 쪽으로 계산한 값이 천 원 단위일 때만
+      const ss = s.bad ? vat * 10 : sales, vv = s.bad ? vat : Math.round(sales / 10);
+      if ((ss + vv) % 1000 === 0 && ss > 0) amount = ss + vv;
+      flags.push('금액 확인');
     } else flags.push('금액 확인');
-    if (m?.bad) { material = null; flags.push('자재 확인'); }
-    if (money.length < 3) flags.push('자재 확인');
+    if (amount != null && (amount < 1000 || amount > 20000000)) { amount = null; flags.push('금액 확인'); }
+    // 자재비는 매출 안에서 나가는 돈이라 매출보다 클 수 없음 (₩를 1로 읽어 1,155,000이 되는 경우 등)
+    const cap = sales != null && !s?.bad ? sales : 1000000;
+    if (material != null && material > cap) { material = null; flags.push('자재 확인'); }
+    if (m?.bad || m?.guess || money.length < 3 || (material != null && material % 1000 !== 0)) {
+      if (m?.bad || (material != null && material % 1000 !== 0)) material = null;
+      flags.push('자재 확인');
+    }
     if (!a.order_no) flags.push('접번 확인');
     if (!date) flags.push('방문일 확인');
-    if (m?.guess) flags.push('자재 확인');
 
     const pay = inBand(col.pay).map(l => parsePay(l.text)).find(Boolean) || null;
-    if (!pay) flags.push('결제 확인');
+    if (!pay) flags.push('결제 확인'); // 비슷하게 읽힌 경우(토지→통장 등)는 시험 248줄 중 1줄만 틀려서 표시하지 않음
 
     return {
-      order_no: a.order_no, visit_date: date,
-      amount: sales != null && vat != null ? sales + vat : null,
-      sales, vat, material, pay_method: pay,
+      band: { y0: top, y1: bottom },
+      order_no: a.order_no, visit_date: date, amount,
+      sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],
     };
   });
+  // 접번은 15일 안의 오더라 서로 가까움. 다른 줄들의 가운데 값에서 3000 넘게 떨어지면 한 자리를 잘못 읽은 것
+  const nos = rows.map(r => Number(r.order_no)).filter(Boolean);
+  const midNo = median(nos);
+  // 방문일은 위에서 아래로 같거나 이전 날짜(최근순). 앞뒤 줄과 순서가 안 맞으면 잘못 읽은 것
+  const visit = rows.map(r => r.visit_date);
+  // 지난정산은 최근순, 처리실적은 오래된순 → 이웃한 날짜 쌍의 다수 방향을 기준으로 봄
+  const vs = visit.filter(Boolean);
+  const up = vs.slice(1).filter((d, i) => d > vs[i]).length, down = vs.slice(1).filter((d, i) => d < vs[i]).length;
+  const asc = up > down;
+  rows.forEach((r, i) => {
+    if (r.order_no && nos.length >= 3 && Math.abs(Number(r.order_no) - midNo) > 3000) r.flags.push('접번 확인');
+    const prev = visit.slice(0, i).reverse().find(Boolean), next = visit.slice(i + 1).find(Boolean);
+    const before = (a, b) => asc ? a < b : a > b; // 표 순서상 a가 b보다 앞서야 하는 관계
+    // 미래 날짜나 두 달보다 오래된 날짜는 잘못 읽은 것 (정산 화면은 최근 15일)
+    const t = r.visit_date ? Date.parse(r.visit_date + 'T00:00:00') : NaN, now = globalThis.__today ? Date.parse(globalThis.__today) : Date.now(); // __today: 시험용 고정 날짜
+    if (r.visit_date && (!(t <= now + 86400000) || t < now - 62 * 86400000)) { r.visit_date = null; r.flags.push('방문일 확인'); }
+    if (r.visit_date && ((prev && before(r.visit_date, prev)) || (next && before(next, r.visit_date)))) {
+      r.visit_date = null; r.flags.push('방문일 확인');
+    }
+    r.flags = [...new Set(r.flags)];
+  });
+  return { rows, missing };
 }
+
 
 /* ---------- 결제 화면 ("Step 3. 결제 방법") ---------- */
 const RE_PAYMENT = /결\s*제\s*방\s*법|최\s*종\s*결\s*제/;

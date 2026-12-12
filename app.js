@@ -147,7 +147,7 @@ async function handleImage(file) {
   }
   busy(false);
   if (!error && extracted.screen_type === 'settlement') {
-    await openBatch(extracted.rows || [], used);
+    await openBatch(extracted.rows || [], used, extracted.missing || 0);
     return;
   }
   await openConfirm({ mode: 'capture', blob, extracted, error, engine: used });
@@ -439,8 +439,8 @@ async function renderDetail(id) {
 let batch = null; // { rows, engine }
 const PAYS = ['', '카드', '통장', '현금', '미수'];
 
-async function openBatch(rows, engine) {
-  batch = { rows: rows.map(r => ({ ...r })), engine };
+async function openBatch(rows, engine, missing = 0) {
+  batch = { rows: rows.map(r => ({ ...r })), engine, missing };
   await renderBatch();
   go('viewBatch');
 }
@@ -456,7 +456,8 @@ async function renderBatch() {
   const rows = batch.rows;
   const flagged = rows.filter(r => r.flags?.length).length;
   n.textContent = rows.length
-    ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 표시 ${flagged}건은 값을 한 번 확인해 주세요.` : '')
+    ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 줄 ${flagged}건은 값을 확인해 주세요. 접번·금액이 의심스러운 줄은 체크를 꺼 뒀어요.` : '')
+      + (batch.missing ? `\n⚠ 사이에 ${batch.missing}줄을 못 읽은 것 같아요. 빠진 오더는 다시 찍어 주세요.` : '')
       + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
     : '표에서 행을 찾지 못했어요. 표 전체가 나오게 다시 찍어 주세요.';
   n.classList.toggle('error', !rows.length);
@@ -464,9 +465,11 @@ async function renderBatch() {
   const html = [];
   for (const [i, r] of rows.entries()) {
     const st = await rowState(r);
+    // 접번·금액·자재가 의심스러운 줄은 체크를 꺼 둠 → 값을 보고 직접 체크해야 저장 (결제·방문일 빈칸은 저장해도 기존 값 유지라 체크 유지)
+    const risky = (r.flags || []).some(f => /접번|금액|자재|매출|부가/.test(f));
     html.push(`<div class="brow ${r.flags?.length ? 'flagged' : ''}" data-i="${i}">
       <div class="bhead">
-        <label class="check"><input type="checkbox" data-k="use" ${r.order_no ? 'checked' : ''}> 
+        <label class="check"><input type="checkbox" data-k="use" ${r.order_no && !risky ? 'checked' : ''}> 
           <input class="bno" data-k="order_no" inputmode="numeric" maxlength="6" value="${esc(r.order_no || '')}" placeholder="접번"></label>
         <span class="bstate ${st.cls}">${st.text}</span>
       </div>
@@ -593,7 +596,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.06-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.12-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
