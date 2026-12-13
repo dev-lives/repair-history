@@ -2,7 +2,7 @@ import { saveRecord, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo } from './db.js';
 import { prepareImage } from './image.js';
 import { verifyAddress } from './juso.js';
-import { openCamera } from './capture.js';
+import { checkPhoto, MIN_PX, MIN_SHARP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab } from './ocr-parse.js';
@@ -78,20 +78,41 @@ const fmtDate = ms => {
 };
 
 /* ---------- 입력: 촬영 / 캡처 불러오기 ---------- */
-// 촬영: 앱 안 카메라(틀 안내 + 크기·초점 검사 후 자동 촬영). 카메라를 못 쓰면 기본 카메라 앱으로
-$('#btnCamera').onclick = async () => {
-  const r = await openCamera();
-  if (r === 'native') return $('#fileCamera').click();
-  if (r === 'gallery') return $('#fileGallery').click();
-  if (r === 'closed') return;
-  await handleImage(new File([r], 'camera.jpg', { type: r.type || 'image/jpeg' }));
-};
+// 촬영: 폰 기본 카메라 앱. (앱 안 카메라는 브라우저가 렌즈 전환·가까운 거리 초점을 못 해서 기본 카메라보다
+// 사진이 나빴음 → 2026.12.13 되돌림. 대신 찍힌 사진을 검사해서 글자가 작거나 흐리면 다시 찍게 안내)
+$('#btnCamera').onclick = () => $('#fileCamera').click();
 $('#btnGallery').onclick = () => $('#fileGallery').click();
-for (const input of [$('#fileCamera'), $('#fileGallery')]) {
-  input.addEventListener('change', async e => {
-    const file = e.target.files?.[0];
-    e.target.value = ''; // 같은 파일 다시 선택 가능하게
-    if (file) await handleImage(file);
+$('#fileCamera').addEventListener('change', async e => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  busy(true, '사진 확인 중…');
+  const m = await checkPhoto(file).catch(() => null);
+  busy(false);
+  // 업무폰 화면을 못 찾았거나, 폭이 900px 안 되거나, 흐리면 다시 찍기를 권함 (그래도 읽기 가능)
+  const why = !m ? null
+    : !m.found ? '사진에서 업무폰 화면을 찾지 못했어요.'
+    : m.px < MIN_PX ? '업무폰 화면이 작게 찍혔어요. 글자를 못 읽을 수 있어요.'
+    : m.sharp < MIN_SHARP ? '사진이 흐려요(초점·흔들림). 글자를 못 읽을 수 있어요.' : null;
+  if (why && await askRetake(why, m)) return $('#fileCamera').click();
+  await handleImage(file);
+});
+$('#fileGallery').addEventListener('change', async e => {
+  const file = e.target.files?.[0];
+  e.target.value = ''; // 같은 파일 다시 선택 가능하게
+  if (file) await handleImage(file);
+});
+
+// 다시 찍기 안내: true = 다시 찍기, false = 그래도 읽기
+function askRetake(why, m) {
+  const box = $('#retake');
+  box.querySelector('.rtWhy').textContent = why;
+  box.querySelector('.rtTip').textContent = '업무폰을 화면 가득 차게, 초점이 맞을 때 찍어 주세요. (화면을 눌러 초점을 맞추면 좋아요)';
+  box.querySelector('.rtNum').textContent = m?.found ? `업무폰 화면 폭 ${Math.round(m.px)}px (필요 ${MIN_PX}px) · 선명도 ${Math.round(m.sharp)} (필요 ${MIN_SHARP})` : '';
+  box.hidden = false;
+  return new Promise(resolve => {
+    box.querySelector('.rtAgain').onclick = () => { box.hidden = true; resolve(true); };
+    box.querySelector('.rtAnyway').onclick = () => { box.hidden = true; resolve(false); };
   });
 }
 
@@ -635,7 +656,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.13-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.13-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
