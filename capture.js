@@ -9,9 +9,12 @@
 import { findQuad } from './rectify.js';
 
 const PW = 360;
-// MIN_WIDTH: 틀을 거의 채운 정도(화면 폭 ≥ 사진 폭의 70%). 처음엔 42%였는데 실제 폰에서 업무폰이 사진의 절반도 안 될 때
-//            찍혀서 글자를 하나도 못 읽음(2026.12.13). MIN_PX: 찍힌 사진에서 업무폰 화면 폭이 최소 750px(글자 높이 확보)
-export const MIN_WIDTH = 0.7, MIN_PX = 750, MIN_SHARP = 30, TICK_MS = 250;
+// 크기 기준은 "찍힐 사진에서 업무폰 화면 폭이 MIN_PX(900px) 이상"을 카메라 화면 비율로 바꿔서 씀.
+//  - 최대 해상도 사진(ImageCapture)을 찍을 수 있는 폰: 사진이 크니까 멀리서(15~25cm) 찍어도 됨 → 폰 카메라가 초점을 잡을 수 있는 거리
+//  - 못 찍는 폰(영상 화면 저장): 틀을 거의 채워야 함(최대 80%)
+//  처음엔 크기를 "틀을 꽉 채움(70%)"으로 고정했는데, 그러려면 10cm 안쪽까지 붙여야 해서 폰 카메라 초점이 안 맞았음(2026.12.13)
+export const MIN_PX = 900, MIN_SHARP = 30, TICK_MS = 250;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // 축소 흑백 배열에서 업무폰 화면을 찾고 사진 폭 대비 화면 폭 비율 (순수 계산 — 시험에서도 씀)
 export function measure(g, w, h) {
@@ -100,7 +103,7 @@ export async function openCamera() {
     const ask = navigator.mediaDevices.getUserMedia({
       audio: false,
       // 너무 높은 해상도를 요구하면 못 여는 폰이 있어 1920×1080을 바라되 강제하지 않음. 찍을 때는 가능하면 최대 해상도(ImageCapture)
-      video: window.__camVideo || { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, // __camVideo: 시험용
+      video: window.__camVideo || { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, // __camVideo: 시험용
     });
     // 권한 창이 안 뜨거나 응답이 없으면 15초 뒤 포기
     stream = await Promise.race([ask, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { name: 'Timeout' })), 15000))]);
@@ -117,11 +120,41 @@ export async function openCamera() {
 
   video.srcObject = stream;
   try { await Promise.race([video.play(), new Promise(r => setTimeout(r, 3000))]); } catch {}
-  hint.textContent = '업무폰 화면을 틀에 꽉 맞춰 주세요';
+  hint.textContent = '업무폰 화면을 틀에 맞춰 주세요';
 
   const track = stream.getVideoTracks()[0];
+  const caps = track.getCapabilities?.() || {};
   // 연속 초점이 되는 폰이면 켬 (안 되면 무시)
-  try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
+  if ((caps.focusMode || []).includes('continuous'))
+    try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
+
+  // 찍힐 사진 크기(짧은 변) → 카메라 화면에서 업무폰이 차지해야 할 폭 비율
+  let imageCapture = null, photoShort = 0;
+  try {
+    if ('ImageCapture' in window) {
+      imageCapture = new ImageCapture(track);
+      const pc = await Promise.race([imageCapture.getPhotoCapabilities(), new Promise((_, r) => setTimeout(r, 2000))]);
+      photoShort = Math.min(pc.imageWidth?.max || 0, pc.imageHeight?.max || 0);
+    }
+  } catch { photoShort = 0; }
+  const videoShort = Math.min(video.videoWidth, video.videoHeight) || 1080;
+  // 사진(4:3)은 영상(16:9)보다 옆으로 더 넓게 찍혀서, 같은 업무폰이 사진에서는 약 3/4 비율로 작아짐
+  const needWidth = photoShort > videoShort
+    ? clamp(MIN_PX / (photoShort * 0.75), 0.3, 0.8)
+    : clamp(MIN_PX / videoShort, 0.3, 0.8);
+  el.style.setProperty('--fw', String(clamp(needWidth + 0.08, 0.4, 0.92)));
+
+  // 화면을 톡 누르면 그 자리에 초점 (되는 폰만)
+  const canPoint = (caps.focusMode || []).includes('single-shot');
+  video.onclick = async e => {
+    if (!canPoint) return;
+    const r = video.getBoundingClientRect();
+    try {
+      await track.applyConstraints({ advanced: [{ focusMode: 'single-shot', pointsOfInterest: [{ x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }] }] });
+      setTimeout(() => track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}), 2500);
+    } catch {}
+  };
+  const info = el.querySelector('.camInfo');
 
   return new Promise(resolve => {
     let busy = false, done = false, timer = null;
@@ -139,7 +172,7 @@ export async function openCamera() {
       hint.textContent = '찍는 중…';
       let blob = null;
       // 최대 해상도 사진 (지원하는 폰) → 안 되면 영상 화면을 그대로 저장
-      try { if ('ImageCapture' in window) blob = await new ImageCapture(track).takePhoto(); } catch {}
+      try { if (imageCapture) blob = await imageCapture.takePhoto(); } catch {}
       if (!blob) {
         const c = document.createElement('canvas');
         c.width = video.videoWidth; c.height = video.videoHeight;
@@ -148,9 +181,10 @@ export async function openCamera() {
       }
       // 찍힌 사진으로 한 번 더 검사: 흔들렸거나 화면이 작으면 다시 찍게 함
       const m = await checkPhoto(blob).catch(() => ({ found: false }));
-      if (!m.found || m.px < MIN_PX || m.sharp < MIN_SHARP) {
+      if (!m.found || m.px < MIN_PX * 0.85 || m.sharp < MIN_SHARP) {
         hint.textContent = !m.found ? '업무폰 화면을 못 찾았어요. 다시 찍어 주세요.'
-          : m.px < MIN_PX ? '화면이 작게 찍혔어요. 더 가까이 대고 다시 찍어 주세요.' : '흔들렸어요. 멈춘 채로 다시 찍어 주세요.';
+          : m.px < MIN_PX * 0.85 ? '화면이 작게 찍혔어요. 조금 더 가까이 대고 다시 찍어 주세요.' : '초점이 안 맞았어요. 화면을 톡 누르고 다시 찍어 주세요.';
+        info.textContent = `찍힌 사진: 화면 ${Math.round(m.px || 0)}px · 선명도 ${Math.round(m.sharp || 0)}`;
         busy = false;
         return;
       }
@@ -164,12 +198,14 @@ export async function openCamera() {
       if (busy || done || !video.videoWidth) return;
       const { g, w, h } = grayOf(video, video.videoWidth, video.videoHeight);
       const m = { ...measure(g, w, h), sharp: sharpness(video, video.videoWidth, video.videoHeight) };
-      const sizeOk = m.found && m.width >= MIN_WIDTH, sharpOk = m.found && m.sharp >= MIN_SHARP;
+      const sizeOk = m.found && m.width >= needWidth, sharpOk = m.found && m.sharp >= MIN_SHARP;
+      // 기준을 실제 폰에 맞게 조정하려고 숫자를 작게 보여 줌
+      info.textContent = `크기 ${Math.round(m.width * 100)}% (필요 ${Math.round(needWidth * 100)}%) · 선명도 ${Math.round(m.sharp)} (필요 ${MIN_SHARP}) · 사진 ${photoShort || videoShort}px`;
       chips.size.classList.toggle('ok', sizeOk);
       chips.sharp.classList.toggle('ok', sharpOk);
-      if (!m.found) hint.textContent = '업무폰 화면을 틀에 꽉 맞춰 주세요';
+      if (!m.found) hint.textContent = '업무폰 화면을 틀에 맞춰 주세요';
       else if (!sizeOk) hint.textContent = '조금 더 가까이 대 주세요';
-      else if (!sharpOk) hint.textContent = '움직이지 말고 잠깐 멈춰 주세요';
+      else if (!sharpOk) hint.textContent = canPoint ? '초점이 안 맞아요. 화면을 톡 눌러 주세요' : '초점이 안 맞아요. 조금 떨어뜨리거나 멈춰 주세요';
       else hint.textContent = '좋아요. 아래 버튼을 눌러 찍으세요';
       shot.classList.toggle('ready', sizeOk && sharpOk);
     }, TICK_MS);
