@@ -486,11 +486,17 @@ async function matchExisting(rows) {
   const known = new Set(all.map(r => r.order_no).filter(Boolean));
   const used = new Set(rows.map(r => r.order_no).filter(n => n && known.has(n)));
   const oneOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length === 1;
+  // 같은 표의 접번들은 15일 안의 오더라 서로 가까움 → 가운데 값에서 3000 넘게 떨어진 기존 기록은 후보에서 뺌
+  // (예전에 잘못 읽혀 저장된 엉뚱한 기록 996741에 596741이 끌려가던 문제, 2026.12.13)
+  const nos = rows.map(r => Number(r.order_no)).filter(Boolean).sort((x, y) => x - y);
+  const mid = nos.length ? nos[Math.floor(nos.length / 2)] : null;
+  const near = n => mid == null || Math.abs(Number(n) - mid) <= 3000;
   for (const r of rows) {
     if (r.order_no && known.has(r.order_no)) continue; // 이미 맞는 기록이 있으면 그대로 (코드와 어긋나면 읽을 때 이미 표시됨)
+    // 주의: 문자 칸 코드도 같은 글꼴이라 접번과 같은 자리를 똑같이 잘못 읽음(596116/6116) → 일치해도 독립 근거가 아님
     let cand = [];
-    if (r.code4) cand = [...known].filter(n => n.endsWith(r.code4) && !used.has(n));
-    if (!cand.length && r.order_no) cand = [...known].filter(n => oneOff(n, r.order_no) && !used.has(n));
+    if (r.code4) cand = [...known].filter(n => n.endsWith(r.code4) && !used.has(n) && near(n));
+    if (!cand.length && r.order_no) cand = [...known].filter(n => oneOff(n, r.order_no) && !used.has(n) && near(n));
     // 코드와 한 자리 차이를 둘 다 만족하면 더 확실함
     if (cand.length > 1 && r.order_no) cand = cand.filter(n => oneOff(n, r.order_no));
     if (cand.length === 1) {
@@ -656,7 +662,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.13-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.13-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
