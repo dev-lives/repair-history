@@ -1,15 +1,17 @@
 // 앱 안 촬영 화면: 카메라 화면 위에 업무폰 화면 틀을 띄우고, 화면이 충분히 크고 선명할 때만 찍음.
 // 인식 오류의 대부분이 "멀리서·흔들려 찍은 사진"이라 찍는 순간을 앱이 잡아 줌.
-// - 크기: 사진에서 업무폰 화면(밝은 사각형)의 폭이 사진 폭의 42% 이상 (이보다 작으면 글자가 너무 작음)
+// - 크기: 사진에서 업무폰 화면(밝은 사각형)의 폭이 사진 폭의 70% 이상(틀을 거의 채움), 찍힌 사진에서 750px 이상
 // - 초점: 사진 폭을 1080px로 맞춘 크기에서 화면 가운데 세 곳(위·가운데·아래 400px 조각)의 선명도(라플라시안 분산) 중 가장 큰 값이 30 이상
 //   (시험 사진: 선명 96~2200, 심하게 흔들림 6~13. 폭 360px로 줄여서 재면 흔들림이 가려져서 실제 크기 가까이에서 잼)
-// 두 조건이 0.75초 이어지면 자동으로 찍음. 찍기 버튼으로 언제든 직접 찍을 수도 있음.
+// 찍는 건 기사가 버튼으로 직접 함(자동 촬영은 준비 중에 멋대로 찍혀서 뺌). 조건이 맞으면 찍기 버튼이 초록색으로 바뀜.
 // 카메라를 못 쓰는 경우(권한 거절·미지원) null을 돌려주면 기존 방식(기본 카메라 앱)으로 넘어감.
 
 import { findQuad } from './rectify.js';
 
 const PW = 360;
-export const MIN_WIDTH = 0.42, MIN_SHARP = 30, HOLD_TICKS = 3, TICK_MS = 250;
+// MIN_WIDTH: 틀을 거의 채운 정도(화면 폭 ≥ 사진 폭의 70%). 처음엔 42%였는데 실제 폰에서 업무폰이 사진의 절반도 안 될 때
+//            찍혀서 글자를 하나도 못 읽음(2026.12.13). MIN_PX: 찍힌 사진에서 업무폰 화면 폭이 최소 750px(글자 높이 확보)
+export const MIN_WIDTH = 0.7, MIN_PX = 750, MIN_SHARP = 30, TICK_MS = 250;
 
 // 축소 흑백 배열에서 업무폰 화면을 찾고 사진 폭 대비 화면 폭 비율 (순수 계산 — 시험에서도 씀)
 export function measure(g, w, h) {
@@ -59,7 +61,10 @@ function grayOf(src, sw, sh) {
 // 찍은 사진(파일)의 크기·선명도 검사 — 앱 안 촬영이 아니어도 씀
 export async function checkPhoto(blob) {
   const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
-  try { const { g, w, h } = grayOf(bmp, bmp.width, bmp.height); return { ...measure(g, w, h), sharp: sharpness(bmp, bmp.width, bmp.height) }; }
+  try {
+    const { g, w, h } = grayOf(bmp, bmp.width, bmp.height), m = measure(g, w, h);
+    return { ...m, px: m.width * bmp.width, sharp: sharpness(bmp, bmp.width, bmp.height) };
+  }
   finally { bmp.close?.(); }
 }
 
@@ -119,7 +124,8 @@ export async function openCamera() {
   try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch {}
 
   return new Promise(resolve => {
-    let good = 0, busy = false, done = false, timer = null;
+    let busy = false, done = false, timer = null;
+    const shot = el.querySelector('.camShot');
     const finish = v => {
       if (done) return; done = true;
       clearInterval(timer);
@@ -142,10 +148,10 @@ export async function openCamera() {
       }
       // 찍힌 사진으로 한 번 더 검사: 흔들렸거나 화면이 작으면 다시 찍게 함
       const m = await checkPhoto(blob).catch(() => ({ found: false }));
-      if (!m.found || m.width < MIN_WIDTH || m.sharp < MIN_SHARP) {
-        hint.textContent = !m.found ? '업무폰 화면을 못 찾았어요. 다시 찍을게요.'
-          : m.width < MIN_WIDTH ? '화면이 작아요. 더 가까이 대 주세요.' : '흔들렸어요. 잠깐 멈춰 주세요.';
-        good = 0; busy = false;
+      if (!m.found || m.px < MIN_PX || m.sharp < MIN_SHARP) {
+        hint.textContent = !m.found ? '업무폰 화면을 못 찾았어요. 다시 찍어 주세요.'
+          : m.px < MIN_PX ? '화면이 작게 찍혔어요. 더 가까이 대고 다시 찍어 주세요.' : '흔들렸어요. 멈춘 채로 다시 찍어 주세요.';
+        busy = false;
         return;
       }
       finish(blob);
@@ -164,9 +170,8 @@ export async function openCamera() {
       if (!m.found) hint.textContent = '업무폰 화면을 틀에 꽉 맞춰 주세요';
       else if (!sizeOk) hint.textContent = '조금 더 가까이 대 주세요';
       else if (!sharpOk) hint.textContent = '움직이지 말고 잠깐 멈춰 주세요';
-      else hint.textContent = '좋아요, 그대로…';
-      good = sizeOk && sharpOk ? good + 1 : 0;
-      if (good >= HOLD_TICKS) shoot();
+      else hint.textContent = '좋아요. 아래 버튼을 눌러 찍으세요';
+      shot.classList.toggle('ready', sizeOk && sharpOk);
     }, TICK_MS);
   });
 }

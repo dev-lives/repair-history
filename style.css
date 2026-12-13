@@ -156,3 +156,4 @@ body.camOpen { overflow: hidden; }
 .cam .camFail button { width: 100%; }
 
 #toast { z-index: 70; }
+.cam .camBar .camShot.ready { background: #2e9e5b; border-color: rgba(46,158,91,.5); }
