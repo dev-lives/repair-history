@@ -9,9 +9,11 @@ const API_JSONP = 'https://business.juso.go.kr/addrlink/addrLinkApiJsonp.do';
 // "…상이로39번길 8-15 …" → { city, road, bno, start, end }
 // city: 도로명 앞의 시·군·구 단어들(검색어로 씀), start/end: 원문에서 "도로명 건물번호"가 차지하는 위치
 const RE_ROAD = /([가-힣A-Za-z0-9.]{1,20}?(?:대로|로|길)(?:\s?\d{1,4}(?:번)?(?:안)?길)?)\s?(\d{1,5}(?:-\d{1,4})?)(?![\dA-Za-z-]|번|길|로)/;
+const RE_ROAD_LOOSE = /([가-힣][가-힣0-9]{1,11})\s(\d{1,5}(?:-\d{1,4})?)(?![\dA-Za-z-]|번|길|로|동|호|층|차)/;
 export function splitAddress(addr) {
   const s = (addr || '').trim();
-  const m = RE_ROAD.exec(s);
+  // 도로명 끝 글자(로·길)까지 잘못 읽은 경우("안남로"→"민르도")를 위해, 못 찾으면 "한글 낱말 + 건물번호" 꼴로 한 번 더
+  const m = RE_ROAD.exec(s) || RE_ROAD_LOOSE.exec(s);
   if (!m) return null;
   const before = s.slice(0, m.index).trim().split(/\s+/).filter(Boolean);
   const city = before.filter(w => /[시군구]$/.test(w) && !/^(서울|부산|대구|인천|광주|대전|울산|세종)?특별|광역/.test(w)).slice(-2).join(' ');
@@ -40,6 +42,19 @@ export function pickMatch(parts, list) {
     if (!best || dist < best.dist) best = { dist, rn, bno, roadAddr: j.roadAddr };
   }
   return best;
+}
+
+const bnoOf = j => (j.buldSlno && j.buldSlno !== '0' ? `${j.buldMnnm}-${j.buldSlno}` : `${j.buldMnnm}`);
+// 건물번호가 같거나 숫자 한 자리만 다름 (212 ↔ 272)
+function bnoClose(a, j) {
+  const b = bnoOf(j);
+  return a.length === b.length && [...a].filter((c, i) => c !== b[i]).length <= 1;
+}
+// 건물번호 뒤에 오는 건물 이름: 한글 3글자 이상 이어진 첫 덩어리 (앞쪽 잡티 "구ㅎ4"는 버림, 동·호·층으로 끝나는 건 제외)
+export function buildingName(rest) {
+  const m = (rest || '').replace(/\s+/g, ' ').match(/[가-힣]{3,}/g) || [];
+  const w = m.find(x => !/^\d|[동호층]$/.test(x) && !/^(오늘|남음)/.test(x));
+  return w ? w.slice(-8) : null;
 }
 
 async function call(keyword) {
@@ -75,6 +90,17 @@ export async function verifyAddress(addr) {
     if (!hit && parts.road.length >= 3) {
       res = await call(`${parts.city} ${parts.road.slice(0, 2)} ${parts.bno}`.trim());
       hit = pickMatch(parts, res?.juso);
+    }
+    // 3) 도로명을 많이 틀린 경우: 건물 이름(예: "금호타운")으로 찾아서, 건물번호가 같거나 한 자리만 다르고
+    //    도로명도 비슷한 후보가 딱 하나면 그 주소로 봄 (예: "민르도 212 …금호타운" → "안남로 272")
+    if (!hit) {
+      const bld = buildingName(addr.slice(parts.end));
+      if (bld) {
+        res = await call(`${parts.city} ${bld}`.trim());
+        const near = (res?.juso || []).filter(j => (j.bdNm || '').replace(/\s/g, '').includes(bld) && bnoClose(parts.bno, j));
+        const names = new Set(near.map(j => `${j.rn} ${bnoOf(j)}`));
+        if (names.size === 1) { const j = near[0]; hit = { dist: 99, rn: j.rn.replace(/\s+/g, ''), bno: bnoOf(j), roadAddr: j.roadAddr }; }
+      }
     }
     if (!hit) return { status: 'unverified', address: addr };
     const s = addr.trim();

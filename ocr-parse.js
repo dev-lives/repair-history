@@ -671,7 +671,8 @@ export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
     let clean = t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})]+$/gu, '');
     // 분류명 바로 뒤의 ⓘ 아이콘은 ")", "(1)", "()", "(1", "0)", "ㅇ7" 처럼 읽힘 → 한글 바로 뒤의 그런 꼬리 제거
     clean = clean.replace(/[ㄱ-ㅣ][ㄱ-ㅣ\p{N}]*$/u, '')
-                 .replace(/(?<=[가-힣])\([\p{N}iIl|]?\)?$/u, '');
+                 .replace(/(?<=[가-힣])\([\p{N}iIl|]?\)?$/u, '')
+                 .replace(/(?<=[가-힣])\([가-힣]?$/u, ''); // 닫히지 않은 "(또" 같은 아이콘 잔상
     if (!clean.includes('(')) clean = clean.replace(/(?<=[가-힣])[\p{N}iIl|]?\)+$/u, '');
     if (!clean || vocab.includes(clean)) return clean || t;
     // 앞·뒤 한 글자가 빠졌거나, 한 글자가 틀린 경우만 고침 (확실할 때만: 후보가 하나일 때)

@@ -140,7 +140,8 @@ export function quadOk(q, W, H) {
     const ang = Math.acos(Math.max(-1, Math.min(1, (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2))))) * 180 / Math.PI;
     if (ang < 65 || ang > 115) return false;
   }
-  return q.every(([x, y]) => x > -0.05 * W && x < 1.05 * W && y > -0.05 * H && y < 1.05 * H);
+  // 화면 끝이 사진 밖으로 조금 나간 경우(가까이 찍음)도 받아 줌. 밖은 흰색으로 채워짐
+  return q.every(([x, y]) => x > -0.15 * W && x < 1.15 * W && y > -0.15 * H && y < 1.15 * H);
 }
 
 // 출력 좌표 → 입력 좌표 변환행렬 (8원 연립방정식)

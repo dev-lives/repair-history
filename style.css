@@ -131,3 +131,23 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
 /* 첫 화면 보기 선택 (기본: 미완료만) */
 .filters { display: flex; gap: 18px; justify-content: center; margin: 10px 0 2px; }
 .filters label.check { font-size: 15px; }
+
+/* 앱 안 촬영 화면 */
+body.camOpen { overflow: hidden; }
+.cam { position: fixed; inset: 0; z-index: 50; background: #000; }
+.cam video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* 업무폰 화면 비율(약 9:16) 틀. 바깥은 어둡게 */
+.cam .camFrame { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%);
+  height: min(78vh, 160vw); aspect-ratio: 0.56; border: 3px solid #fff; border-radius: 14px;
+  box-shadow: 0 0 0 100vmax rgba(0,0,0,.45); pointer-events: none; }
+.cam .camTop { position: absolute; top: 0; left: 0; right: 0; padding: 14px 16px; text-align: center; color: #fff; }
+.cam .camHint { font-size: 20px; font-weight: 700; text-shadow: 0 1px 3px #000; }
+.cam .camChecks { margin-top: 8px; display: flex; gap: 10px; justify-content: center; }
+.cam .camChecks span { padding: 4px 12px; border-radius: 999px; background: rgba(255,255,255,.18); font-size: 15px; }
+.cam .camChecks span::before { content: '✕ '; }
+.cam .camChecks span.ok { background: #2e9e5b; }
+.cam .camChecks span.ok::before { content: '✓ '; }
+.cam .camBar { position: absolute; bottom: 0; left: 0; right: 0; padding: 18px 28px calc(18px + env(safe-area-inset-bottom));
+  display: flex; align-items: center; justify-content: space-between; }
+.cam .camBar button { background: rgba(255,255,255,.18); color: #fff; border: 0; border-radius: 50%; width: 60px; height: 60px; font-size: 24px; }
+.cam .camBar .camShot { width: 78px; height: 78px; background: #fff; border: 5px solid rgba(255,255,255,.5); background-clip: padding-box; }

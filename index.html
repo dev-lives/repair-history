@@ -119,6 +119,20 @@
   </nav>
 
   <!-- 촬영: 후면 카메라 바로 실행 / 불러오기: 갤러리(스크린샷) 선택 -->
+  <!-- 앱 안 촬영 화면 -->
+  <div id="cam" class="cam" hidden>
+    <video playsinline muted autoplay></video>
+    <div class="camFrame"></div>
+    <div class="camTop">
+      <div class="camHint">업무폰 화면을 틀에 꽉 맞춰 주세요</div>
+      <div class="camChecks"><span data-c="size">크기</span><span data-c="sharp">초점</span></div>
+    </div>
+    <div class="camBar">
+      <button class="camClose" aria-label="닫기">✕</button>
+      <button class="camShot" aria-label="찍기"></button>
+      <button class="camGallery" aria-label="캡처 불러오기">🖼</button>
+    </div>
+  </div>
   <input id="fileCamera" type="file" accept="image/*" capture="environment" hidden>
   <input id="fileGallery" type="file" accept="image/*" hidden>
 

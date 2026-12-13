@@ -2,6 +2,7 @@ import { saveRecord, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo } from './db.js';
 import { prepareImage } from './image.js';
 import { verifyAddress } from './juso.js';
+import { openCamera } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab } from './ocr-parse.js';
@@ -73,7 +74,14 @@ const fmtDate = ms => {
 };
 
 /* ---------- 입력: 촬영 / 캡처 불러오기 ---------- */
-$('#btnCamera').onclick = () => $('#fileCamera').click();
+// 촬영: 앱 안 카메라(틀 안내 + 크기·초점 검사 후 자동 촬영). 카메라를 못 쓰면 기본 카메라 앱으로
+$('#btnCamera').onclick = async () => {
+  const r = await openCamera();
+  if (r === null) return $('#fileCamera').click();
+  if (r === 'gallery') return $('#fileGallery').click();
+  if (r === 'closed') return;
+  await handleImage(new File([r], 'camera.jpg', { type: r.type || 'image/jpeg' }));
+};
 $('#btnGallery').onclick = () => $('#fileGallery').click();
 for (const input of [$('#fileCamera'), $('#fileGallery')]) {
   input.addEventListener('change', async e => {
@@ -623,7 +631,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.12-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.12-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
