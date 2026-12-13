@@ -52,6 +52,10 @@ window.addEventListener('popstate', e => {
 
 /* ---------- 공통 UI ---------- */
 let toastTimer;
+// 처리 안 된 오류는 화면 아래에 이유를 띄움 (버튼이 아무 반응 없이 멈춘 것처럼 보이지 않게)
+window.addEventListener('error', e => toast(`오류: ${e.message}`, 6000));
+window.addEventListener('unhandledrejection', e => toast(`오류: ${e.reason?.message || e.reason}`, 6000));
+
 function toast(msg, ms = 2500) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
@@ -77,7 +81,7 @@ const fmtDate = ms => {
 // 촬영: 앱 안 카메라(틀 안내 + 크기·초점 검사 후 자동 촬영). 카메라를 못 쓰면 기본 카메라 앱으로
 $('#btnCamera').onclick = async () => {
   const r = await openCamera();
-  if (r === null) return $('#fileCamera').click();
+  if (r === 'native') return $('#fileCamera').click();
   if (r === 'gallery') return $('#fileGallery').click();
   if (r === 'closed') return;
   await handleImage(new File([r], 'camera.jpg', { type: r.type || 'image/jpeg' }));
@@ -631,7 +635,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.12-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.13-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

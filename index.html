@@ -127,6 +127,9 @@
       <div class="camHint">업무폰 화면을 틀에 꽉 맞춰 주세요</div>
       <div class="camChecks"><span data-c="size">크기</span><span data-c="sharp">초점</span></div>
     </div>
+    <div class="camFail" hidden>
+      <button class="camNative big primary">📷 기본 카메라로 찍기</button>
+    </div>
     <div class="camBar">
       <button class="camClose" aria-label="닫기">✕</button>
       <button class="camShot" aria-label="찍기"></button>
@@ -146,6 +149,15 @@
   <div id="busy" hidden><div class="spinner"></div><p id="busyText">인식 중…</p></div>
   <div id="toast" hidden></div>
 
+  <script>
+    // 앱 파일을 못 불러오는 경우(업로드 빠짐 등)에도 이유가 화면에 보이게
+    addEventListener('error', e => {
+      if (!e.target || e.target === window) return; // 실행 중 오류는 app.js가 따로 보여 줌
+      const t = document.getElementById('toast'); if (!t) return;
+      t.textContent = '앱 파일을 불러오지 못했어요: ' + (e.target.src || e.target.href || '') + '\nGitHub에 파일이 다 올라갔는지 확인해 주세요.';
+      t.hidden = false;
+    }, true);
+  </script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

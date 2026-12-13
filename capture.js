@@ -63,25 +63,56 @@ export async function checkPhoto(blob) {
   finally { bmp.close?.(); }
 }
 
-// 카메라를 열고, 찍은 사진(Blob)을 돌려줌. 닫으면 'closed', 카메라를 못 쓰면 null
+// 카메라를 열고, 찍은 사진(Blob)을 돌려줌. 닫으면 'closed', 캡처 불러오기는 'gallery', 기본 카메라 앱으로는 'native'
+// 누르자마자 촬영 화면을 먼저 띄우고("카메라 여는 중…") 카메라를 켬 → 권한 창이 늦거나 실패해도 반응이 보임.
+// 카메라를 못 켜면 이유를 보여 주고 "기본 카메라로 찍기" 버튼을 띄움(버튼을 직접 눌러야 파일 선택창이 막히지 않음).
 export async function openCamera() {
-  if (!navigator.mediaDevices?.getUserMedia) return null;
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: window.__camVideo || { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, // __camVideo: 시험용
-    });
-  } catch { return null; }
-
   const el = document.getElementById('cam');
   const video = el.querySelector('video');
   const hint = el.querySelector('.camHint');
+  const fail = el.querySelector('.camFail');
   const chips = { size: el.querySelector('[data-c=size]'), sharp: el.querySelector('[data-c=sharp]') };
-  video.srcObject = stream;
+  chips.size.classList.remove('ok'); chips.sharp.classList.remove('ok');
+  fail.hidden = true;
+  hint.textContent = '카메라 여는 중…';
   el.hidden = false;
   document.body.classList.add('camOpen');
-  try { await video.play(); } catch {}
+
+  const close = () => { el.hidden = true; document.body.classList.remove('camOpen'); };
+  // 카메라를 못 켤 때: 이유 + 기본 카메라/캡처 불러오기/닫기 버튼
+  const showFail = msg => new Promise(resolve => {
+    hint.textContent = msg;
+    fail.hidden = false;
+    fail.querySelector('.camNative').onclick = () => { close(); resolve('native'); };
+    el.querySelector('.camGallery').onclick = () => { close(); resolve('gallery'); };
+    el.querySelector('.camClose').onclick = () => { close(); resolve('closed'); };
+    el.querySelector('.camShot').onclick = () => {};
+  });
+
+  if (!navigator.mediaDevices?.getUserMedia) return showFail('이 브라우저는 앱 안 카메라를 못 써요.');
+  let stream;
+  try {
+    const ask = navigator.mediaDevices.getUserMedia({
+      audio: false,
+      // 너무 높은 해상도를 요구하면 못 여는 폰이 있어 1920×1080을 바라되 강제하지 않음. 찍을 때는 가능하면 최대 해상도(ImageCapture)
+      video: window.__camVideo || { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, // __camVideo: 시험용
+    });
+    // 권한 창이 안 뜨거나 응답이 없으면 15초 뒤 포기
+    stream = await Promise.race([ask, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { name: 'Timeout' })), 15000))]);
+  } catch (e) {
+    const why = {
+      NotAllowedError: '카메라 권한이 꺼져 있어요. 주소창 왼쪽 자물쇠(또는 앱 정보) → 권한 → 카메라를 허용해 주세요.',
+      NotFoundError: '카메라를 찾지 못했어요.',
+      NotReadableError: '다른 앱이 카메라를 쓰고 있어요. 그 앱을 닫고 다시 해 주세요.',
+      OverconstrainedError: '이 폰 카메라 설정을 맞추지 못했어요.',
+      Timeout: '카메라가 응답하지 않아요.',
+    }[e?.name] || `카메라를 열지 못했어요. (${e?.name || e})`;
+    return showFail(why);
+  }
+
+  video.srcObject = stream;
+  try { await Promise.race([video.play(), new Promise(r => setTimeout(r, 3000))]); } catch {}
+  hint.textContent = '업무폰 화면을 틀에 꽉 맞춰 주세요';
 
   const track = stream.getVideoTracks()[0];
   // 연속 초점이 되는 폰이면 켬 (안 되면 무시)
@@ -94,8 +125,7 @@ export async function openCamera() {
       clearInterval(timer);
       stream.getTracks().forEach(t => t.stop());
       video.srcObject = null;
-      el.hidden = true;
-      document.body.classList.remove('camOpen');
+      close();
       resolve(v);
     };
     const shoot = async () => {

@@ -151,3 +151,8 @@ body.camOpen { overflow: hidden; }
   display: flex; align-items: center; justify-content: space-between; }
 .cam .camBar button { background: rgba(255,255,255,.18); color: #fff; border: 0; border-radius: 50%; width: 60px; height: 60px; font-size: 24px; }
 .cam .camBar .camShot { width: 78px; height: 78px; background: #fff; border: 5px solid rgba(255,255,255,.5); background-clip: padding-box; }
+
+.cam .camFail { position: absolute; left: 0; right: 0; top: 40%; padding: 0 24px; text-align: center; }
+.cam .camFail button { width: 100%; }
+
+#toast { z-index: 70; }
