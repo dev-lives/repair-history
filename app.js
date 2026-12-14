@@ -178,6 +178,14 @@ async function handleImage(file) {
     extracted.address = v.address;
     extracted.address_status = v.status;
   }
+  // 정산 표: 줄마다 문자 칸에서 뽑은 주소를 확인 (동시에)
+  if (!error && extracted.screen_type === 'settlement' && (extracted.rows || []).some(r => r.address)) {
+    $('#busyText').textContent = '주소 확인 중…';
+    await Promise.all(extracted.rows.filter(r => r.address).map(async r => {
+      const v = await verifyAddress(r.address);
+      r.address = v.address; r.address_ok = ADDR_OK.has(v.status);
+    }));
+  }
   busy(false);
   if (!error && extracted.screen_type === 'settlement') {
     await openBatch(extracted.rows || [], used, extracted.missing || 0);
@@ -541,6 +549,7 @@ async function renderBatch() {
       </div>
       ${r.flags?.length ? `<div class="bflags">확인: ${esc(r.flags.join(', '))}</div>` : ''}
       <div class="bgrid">
+        <label class="wide">주소${r.address && !r.address_ok ? ' <span class="addrq">(확인 안 됨)</span>' : ''}<input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
         <label>방문일<input data-k="visit_date" value="${esc(r.visit_date || '')}" placeholder="2026-12-02"></label>
         <label>결제<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
         <label>처리금액(매출+부가)<input data-k="amount" inputmode="numeric" value="${r.amount ?? ''}"></label>
@@ -572,7 +581,10 @@ $('#batchList').addEventListener('input', async e => {
     if (r.order_no?.length === 6) box.querySelector('input[data-k=use]').checked = true;
     updateBatchCount();
   } else if (k === 'amount' || k === 'material') r[k] = parseAmount(e.target.value);
-  else r[k] = e.target.value.trim() || null;
+  else {
+    r[k] = e.target.value.trim() || null;
+    if (k === 'address') r.address_ok = !!r[k]; // 사람이 고친 주소는 확인된 것으로 봄
+  }
 });
 $('#batchList').addEventListener('change', e => { if (e.target.dataset.k === 'use') updateBatchCount(); });
 
@@ -590,6 +602,11 @@ $('#btnBatchSave').onclick = async () => {
     let rec;
     if (ex) { rec = merge(ex, incoming); merged++; }
     else { rec = { ...incoming, created_at: now }; created++; }
+    // 주소: 기존 주소가 없거나, 기존 주소는 확인 안 됐고 정산 표 주소는 확인됐을 때만 넣음
+    // (접수 화면에서 읽은 주소가 더 길고 정확해서, 확인된 기존 주소는 바꾸지 않음)
+    if (r.address && (empty(rec.address) || (!rec.address_ok && r.address_ok))) {
+      rec.address = r.address; rec.address_ok = !!r.address_ok;
+    }
     if (rec.amount != null) rec.canceled = false; // 정산에 금액이 있으면 실제로 처리된 오더
     rec.status = computeStatus(rec);
     rec.updated_at = now;
@@ -662,7 +679,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.13-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.14-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

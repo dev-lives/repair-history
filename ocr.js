@@ -187,10 +187,34 @@ async function readCanvas(worker, canvas, onStatus) {
       return flattenLines(d.blocks).map(l => ({ text: l.text, y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0,
                                                  w: (l.bbox.x1 - l.bbox.x0) / scale }));
     };
+    // 문자 칸: 조치 칸 앞부분까지 잘라 읽은 뒤, 줄마다 오른쪽 절반에서 큰 빈칸 뒤(= 조치 칸 글자)를 빼냄.
+    // 한 줄에서 경계를 못 찾으면 다른 줄들에서 찾은 경계의 가운데 값을 씀
+    const readMsg = async r => {
+      const { d, scale } = await crop({ ...r, h: lay.lineH }, 62, '6', true);
+      const H = lay.lineH, half = r.x0 + (r.x1 - r.x0) * 0.5;
+      const ls = flattenLines(d.blocks).map(l => ({ y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0,
+        words: l.words.map(w => ({ t: w.text, x0: w.bbox.x0 / scale + r.x0, x1: w.bbox.x1 / scale + r.x0 })) }));
+      for (const l of ls) {
+        const ws = [...l.words].sort((a, b) => a.x0 - b.x0);
+        const i = ws.findIndex((w, k) => k > 0 && w.x0 > half && w.x0 - ws[k - 1].x1 > H * 0.9);
+        l.edge = i > 0 ? ws[i].x0 - 2 : null;
+      }
+      const edges = ls.map(l => l.edge).filter(Boolean).sort((a, b) => a - b);
+      const mid = edges.length >= 3 ? edges[Math.floor(edges.length / 2)] : null;
+      if (window.__ocrDebug !== undefined) (window.__msgDbg ||= []).push({ edges, mid });
+      return ls.map(l => {
+        const edge = l.edge ?? mid ?? r.x1;
+        const ws = l.words.filter(w => (w.x0 + w.x1) / 2 < edge);
+        // 글자 사이가 좁으면 붙이고 넓으면 띄움 (한글은 글자마다 단어로 잡히는 경우가 있음)
+        const text = ws.map((w, k) => (k && w.x0 - ws[k - 1].x1 > H * 0.4 ? ' ' : '') + w.t).join('');
+        return { y: l.y, text };
+      });
+    };
     onStatus?.({ status: 'recognizing text', progress: 0.4 });
     const col = { left: await readCol(lay.left), amt: await readCol(lay.amt), code: await readCol(lay.code) };
     onStatus?.({ status: 'recognizing text', progress: 0.8 });
     col.pay = await readCol(lay.pay);
+    col.msg = await readMsg(lay.msg); // 문자 칸 → 주소
     if (window.__ocrDebug !== undefined) { window.__ocrDebug = { lay, col }; (window.__lays ||= []).push([canvas.width, canvas.height, lay.pay, lay.amt]); } // 테스트용
     const { rows, missing } = buildSettlementRows(col, lay.lineH);
     // 결제 칸은 글자가 드문드문이라 칸 전체를 한 번에 읽으면 줄을 빠뜨림 → 못 읽은 줄만 그 칸 한 줄씩 다시 읽음
@@ -325,6 +349,7 @@ function combineSettlement(main, other) {
         r[k] = o[k]; r.flags = r.flags.filter(f => f !== flag);
       }
     }
+    if (!r.address && o.address) r.address = o.address; // 주소는 더 길게 읽힌 쪽이 아니라 못 읽은 쪽만 채움
   }
   // 이쪽에서 접번을 못 읽은 줄: 저쪽에 방문일·처리금액이 같은 줄이 딱 하나 있으면 그 접번을 씀
   for (const r of rows) {

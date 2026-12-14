@@ -268,12 +268,18 @@ export function settlementLayout(lines, width, height) {
     lx1 = Math.max(...leftHdr.map(w => w.bbox.x1)) + 35;
   } else { lx0 = width * 0.17; lx1 = width * 0.28; }
 
+  // 문자 칸 오른쪽 끝: 헤더 "조치" 글자 끝. 못 찾으면 접번 칸 끝~금액 칸 시작의 75% 지점
+  const actHdr = words.find(w => /조\s*치/.test(w.text) && w.bbox.x0 > lx1 && w.bbox.x1 < ax0 && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
+  // 경계를 정확히 몰라도 되게 조치 칸 앞부분까지 넉넉히 자르고, 읽은 뒤 조치 칸 단어를 위치로 걸러냄(ocr.js readMsg)
+  const mx1 = actHdr ? actHdr.bbox.x1 : lx1 + (ax0 - lx1) * 0.75;
   const clamp = r => ({ x0: Math.max(0, Math.round(r.x0)), x1: Math.min(width, Math.round(r.x1)),
                         y0: Math.max(0, Math.round(r.y0)), y1: Math.min(height, Math.round(r.y1)) });
   return {
     left: clamp({ x0: lx0, x1: lx1, y0, y1 }),
     // 문자 칸 맨 앞의 오더 코드("3_6716", "6075ⓟ") — 접번 뒤 4자리와 같아서 접번 확인에 씀
     code: clamp({ x0: lx1 + 2, x1: lx1 + (ax0 - lx1) * 0.32, y0, y1 }),
+    // 문자 칸 전체("2_6691 00:00백범로456번길…") — 시각 뒤 주소를 뽑는 데 씀
+    msg: clamp({ x0: lx1 + 2, x1: mx1, y0, y1 }),
     amt: clamp({ x0: ax0, x1: ax1, y0, y1 }),
     pay: clamp({ x0: px0, x1: px1, y0, y1 }),
     lineH: h,
@@ -330,6 +336,24 @@ export function parsePay(t) {
   return null;
 }
 
+// 정산 표 문자 칸: "[표식·채널][순번_]접번4자리[표식] HH:MM 주소[♡메모]"
+//  예) "2_6691 00:00백범로…", "6075ⓟ00:00안남로…", "ⓝ내방2_4054 00:00큰우물로…", "1_4760 13:00비즈니스로…"(예약)
+// 표식(ⓟ P콜, ⓝ N콜 등)·순번·시각은 앞부분이라 첫 시각(HH:MM)을 기준으로 그 뒤를 주소로 봄. ♡ 뒤는 메모라 버림.
+// 주소 끝에 붙은 메모(…106호꺼짐현상)는 그대로 둠 — 도로명+건물번호만 확인에 쓰고, 뒷부분은 중요하지 않음.
+export function parseMsgAddress(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  // 시각은 항상 두 자리:두 자리. 앞 코드와 붙어 읽혀도("2_669100:00") 찾도록 앞 글자는 따지지 않음
+  const t = s.match(/([0-2O][\dO])\s*[:;：]\s*([0-5O][\dO])/);
+  if (!t) return { address: null };
+  let body = s.slice(t.index + t[0].length).split(/[♡♥❤]|<\?|\(\?|©|고\s*객\s*방\s*문|방\s*문\s*요\s*청/)[0];
+  body = body.replace(/_/g, ' ').replace(/[*,?\s]+$/, '').replace(/\s+/g, ' ').trim()
+    .replace(/^([가-힣\s]+?)(?=\d)/, a => a.replace(/\s/g, '')) // 도로명 안에 낀 띄어쓰기("국제 대 로237")
+    .replace(/번\s?걸(?=\d)/g, '번길'); // 흔한 오독
+  // 도로명+건물번호 꼴이 없으면 주소로 쓰지 않음 (잘못 읽은 잡티가 주소로 들어가지 않게)
+  if (body.length < 4 || !/[가-힣]{2,}\s?\d/.test(body)) return { address: null };
+  return { address: body };
+}
+
 // col: { left:[{text,y}], amt:[{text,y}], pay:[{text,y}] } (y = 원본 이미지 기준 줄 중심)
 // 반환: { rows, missing } — missing: 행 간격이 평소의 1.5배를 넘는 곳에서 못 읽은 것으로 보이는 줄 수
 export function buildSettlementRows(col, lineH = 30) {
@@ -366,10 +390,11 @@ export function buildSettlementRows(col, lineH = 30) {
     const flags = [];
 
     const date = inBand(dates)[0]?.date || null;
+    const msg = parseMsgAddress(inBand(col.msg || []).map(l => l.text.trim()).join(''));
     // 문자 칸 코드: "N_XXXX" 또는 "XXXXⓟ" 꼴에서 뒤 4자리 (줄 첫머리만)
     const code4 = (col.code || []).filter(l => l.y >= top && l.y < bottom)
       // 코드 바로 뒤에 접수 시각 "00:00"이 붙는 모양으로만 찾음 (주소 번지 "1574" 같은 숫자를 코드로 오해하지 않게)
-      .map(l => (l.text.match(/(\d{4})(?:0{0,2}[)ⓟ])?\s*0{2,3}[:;.,(]/) || [])[1])
+      .map(l => (l.text.match(/(\d{4})(?:0{0,2}[)ⓟⓝⓢⓒ©®])*\s*(?:0{2,3}[:;.,(]|[0-2]\d\s*[:;]\s*\d{2})/) || [])[1])
       .find(Boolean) || null;
     const money = inBand(col.amt).map(l => {
       const m = parseMoney(l.text, charW && l.w ? Math.round(l.w / charW) : null);
@@ -418,7 +443,7 @@ export function buildSettlementRows(col, lineH = 30) {
     if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
       band: { y0: top, y1: bottom }, code4,
-      order_no: a.order_no, visit_date: date, amount,
+      order_no: a.order_no, visit_date: date, amount, address: msg.address,
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],
     };

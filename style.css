@@ -166,3 +166,5 @@ body.camOpen { overflow: hidden; }
 .sheetBox .rtWhy { font-size: 19px; font-weight: 700; margin: 0; }
 .sheetBox p { margin: 0; }
 .sheetBox .rtNum { font-size: 12px; }
+.bgrid label.wide { grid-column: 1 / -1; }
+.addrq { color: #e3b341; font-weight: 400; }
