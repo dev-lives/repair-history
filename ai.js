@@ -10,17 +10,22 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 그 외 화면은 아래 [단건] 형식으로 출력한다.
 
 [정산 표] 형식:
-{"screen_type":"settlement","rows":[{"order_no":"594310","visit_date":"2026-12-02","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}]}
+{"screen_type":"settlement","rows":[{"order_no":"594310","code":"4310","visit_date":"2026-12-02","address":"범안로133 보람월드프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}]}
 - 표의 행마다 하나씩, 위에서 아래 순서로.
 - order_no: 첫 칸 위쪽 6자리 접번. visit_date: 그 아래 날짜(26.12.02 → 2026-12-02).
+- code: "문자" 칸 맨 앞 코드의 4자리 숫자 (예: "1_4310 00:00…" → "4310", "6075ⓟ00:00…" → "6075"). 접번과 따로, 보이는 그대로 읽는다.
+- 접번·날짜가 잘려 안 보이는 줄도 행으로 넣되 그 값은 null.
 - 금액 칸은 세 줄이다: 첫째 줄 매출, 둘째 줄 부가세, 셋째 줄 자재금액. 모두 원 단위 정수 (₩0 → 0).
 - pay_method: 결제 칸 글자 그대로 ("카드", "통장", "현금", "미수" 등).
-- "문자" 칸과 "조치" 칸은 읽지 않는다 (조치 칸은 잘린 사본이다).
+- address: "문자" 칸은 "[표식][순번_]접번4자리[표식] 시각(HH:MM) 주소[♡메모]" 꼴이다 (예: "1_4310 00:00범안로133 보람월드프라자 2층 영어학원♡고객방문요청*").
+  앞의 순번·4자리 코드·ⓟ/ⓝ/ⓢ/ⓒ 표식·숨고/내방 같은 채널·시각은 빼고, 시각 뒤부터 ♡ 앞까지를 그대로 쓴다. ♡가 없으면 "고객방문요청" 같은 요청 문구 앞까지.
+  칸 폭 때문에 글자 단위로 줄바꿈되므로 줄은 공백 없이 이어붙인다 ("백범로456번" + "길24-4" → "백범로456번길24-4").
+- action: "조치" 칸 글자를 입력된 그대로(끝 숫자 포함, 예: "윈설대행 17.6", "256ssd/29.7", "H310보드/리퍼파워/2대/57.2"). 줄바꿈은 위와 같이 이어붙인다.
 - 기사수입금, 단가, 합산결과(매출액계·카드계·통장입금계 등), "리셋" 버튼, 페이지 번호는 넣지 않는다.
 - 안 보이거나 흐린 값은 null.
 
 [단건] 형식:
-{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","phone_last4":"","symptom":"","result":null,"amount":null}
+{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","result":null,"amount":null}
 
 [단건] 규칙:
 - screen_type: 상단에 "오더 정보 : 숫자"가 있는 접수 화면이면 "order",
@@ -43,7 +48,8 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 [접수 화면일 때]
 - address: 화면 위쪽 "오더 정보" 바로 아래의 "접수 주소 :" 뒤 텍스트 전체만 쓴다. 여러 줄이면 화면 폭 때문에 글자 단위로 끊긴 것이므로 공백 없이 바로 이어붙인다 (예: "8-15 정" + "육점 옆" → "8-15 정육점 옆"). 생략하거나 가리지 않는다.
   그 아래 "기사 입력 주소" 칸의 "기사입력 주소.", "나머지 주소"는 빈 입력칸의 안내 문구이므로 주소로 쓰지 않는다.
-- phone_last4: "대표전화" 아래 010-****-XXXX 형식에서 마지막 4자리 숫자만.
+- phone_last4: "대표전화" 아래 번호의 마지막 4자리 숫자만. 번호가 여러 개면 010으로 시작하는 번호를 고르고, 010이 없으면 첫 번호. "기사추가전화" 칸의 번호는 쓰지 않는다.
+- tech_address: "기사 입력 주소 ▼" 아래 입력칸에 기사가 넣은 주소(첫 칸 + "나머지 주소" 칸에 글자가 있으면 공백으로 이어서). 칸이 회색 안내 문구("기사입력 주소", "나머지 주소")뿐이면 null.
 - symptom: "증상확인" 버튼 왼쪽 입력칸의 텍스트.
 - 화면 하단 "오더내역" 표의 주소·날짜·문구는 address 등에 쓰지 않는다 (본문 주소는 짧게 줄인 사본이다).
 - 단, 금액은 확인한다: 오더내역 본문 맨 앞 "2_4749 00:00…" 같은 코드에서 '_' 뒤 4자리가 order_no의 뒤 4자리와 같으면
@@ -101,7 +107,7 @@ export function normalize(o = {}) {
   r.order_no = clean(o.order_no)?.replace(/\D/g, '') || null;
   const p = clean(o.phone_last4)?.replace(/\D/g, '');
   r.phone_last4 = p && p.length >= 4 ? p.slice(-4) : null;
-  for (const f of ['address', 'symptom', 'result']) r[f] = clean(o[f]);
+  for (const f of ['address', 'tech_address', 'symptom', 'result']) r[f] = clean(o[f]);
   r.amount = parseAmount(o.amount);
   if (r.screen_type === 'order' && r.amount === 0) r.amount = null;
   return r;
@@ -124,10 +130,15 @@ function normalizeSettlement(o) {
     if (material == null) flags.push('자재 확인');
     if (!visit_date) flags.push('방문일 확인');
     if (!pay_method) flags.push('결제 확인');
-    return { order_no, visit_date, sales, vat, material, pay_method,
+    // 앞에 남은 표식·채널·코드·시각("ⓝ내방", "4_5747 00:00")은 지움
+    const address = clean(x.address)?.split(/[♡♥]/)[0]
+      .replace(/^[\sⓟⓝⓢⓒ]*(?:숨고|내방)?[\sⓟⓝⓢⓒ]*(?:\d_?)?(?:\d{4})?[\sⓟⓝⓢⓒ]*(?:\d{1,2}:\d{2})?[\sⓟⓝⓢⓒ]*/, '').trim() || null;
+    const code4 = (clean(x.code) || '').replace(/\D/g, '').slice(-4);
+    const action = clean(x.action);
+    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address, action,
              amount: sales != null && vat != null ? sales + vat : null, flags };
   });
-  return { screen_type: 'settlement', rows };
+  return { screen_type: 'settlement', rows, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };
 }
 
 export function parseAmount(v) {

@@ -10,12 +10,12 @@ import { sendBackupByMail, restoreFromFile } from './backup.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
-const FIELDS = ['order_no', 'phone_last4', 'address', 'symptom', 'result', 'action', 'sales', 'vat', 'amount', 'material',
+const FIELDS = ['order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'result', 'action', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
 const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
-  result: '처리결과', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모' };
+  tech_address: '기사 입력 주소', result: '처리결과', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모' };
 // 새로 읽은 값이 기존 값을 덮어쓰는 항목 (나머지는 빈 칸일 때만 채움)
-const OVERWRITE = new Set(['result', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
+const OVERWRITE = new Set(['tech_address', 'result', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
 const MONEY = new Set(['sales', 'vat', 'amount', 'material']);
 
 // 상태: 취소 표시가 우선, 그다음 처리결과·금액이 있으면 완료
@@ -189,7 +189,7 @@ async function handleImage(file) {
   }
   busy(false);
   if (!error && extracted.screen_type === 'settlement') {
-    await openBatch(extracted.rows || [], used, extracted.missing || 0);
+    await openBatch(extracted.rows || [], used, extracted.missing || 0, extracted.diag || '');
     return;
   }
   await openConfirm({ mode: 'capture', blob, extracted, error, engine: used });
@@ -420,6 +420,7 @@ function itemHTML(r) {
   return `<div class="item ${r.status === 'canceled' ? 'is-canceled' : ''}" data-id="${r.id}">
     <div class="top"><span>${shortDate(r)} · ${esc(r.phone_last4 || '----')} · #${esc(r.order_no || '')}</span>${STATUS_BADGE[r.status] || ''}</div>
     <div class="addr">${esc(r.address || '(주소 없음)')}</div>
+    ${r.tech_address ? `<div class="muted">기사 입력: ${esc(r.tech_address)}</div>` : ''}
     <div class="muted">${esc(r.symptom || '')}${r.result ? ' → ' + esc(r.result) : ''}${r.action ? ' · 조치 ' + esc(r.action) : ''}${money ? ' · ' + money : ''}</div>
   </div>`;
 }
@@ -492,8 +493,8 @@ async function renderDetail(id) {
 let batch = null; // { rows, engine }
 const PAYS = ['', '카드', '통장', '현금', '미수'];
 
-async function openBatch(rows, engine, missing = 0) {
-  batch = { rows: rows.map(r => ({ ...r })), engine, missing };
+async function openBatch(rows, engine, missing = 0, diag = '') {
+  batch = { rows: rows.map(r => ({ ...r })), engine, missing, diag };
   await matchExisting(batch.rows);
   await checkAddressConflict(batch.rows);
   await renderBatch();
@@ -517,6 +518,9 @@ async function matchExisting(rows) {
     // 6자리 접번과 문자 칸 코드가 서로 맞으면 그 접번은 그대로 둠 — 아직 기록이 없는 새 오더일 뿐
     // (검수 2026.12.15: 596691이 한 자리 차이 기존 기록 595691로 바뀌어 다른 고객 기록에 금액·주소가 들어가던 문제)
     if (r.order_no && r.code4 && r.order_no.endsWith(r.code4)) continue;
+    // 코드를 못 읽었거나(Claude 인식은 코드를 안 넘기던 때가 있음) 코드가 없으면, 6자리로 읽힌 접번은 바꾸지 않음.
+    // 접번이 틀렸다는 근거가 없는데 한 자리 차이 기존 기록으로 바꾸면 다른 오더에 금액·조치가 들어감 (검수 2026.12.15)
+    if (r.order_no?.length === 6 && !r.code4) continue;
     // 주의: 문자 칸 코드도 같은 글꼴이라 접번과 같은 자리를 똑같이 잘못 읽음(596116/6116) → 일치해도 독립 근거가 아님
     let cand = [];
     if (r.code4) cand = [...known].filter(n => n.endsWith(r.code4) && !used.has(n) && near(n));
@@ -562,6 +566,7 @@ async function renderBatch() {
     ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 줄 ${flagged}건은 값을 확인해 주세요. 접번·금액이 의심스러운 줄은 체크를 꺼 뒀어요.` : '')
       + (batch.missing ? `\n⚠ 사이에 ${batch.missing}줄을 못 읽은 것 같아요. 빠진 오더는 다시 찍어 주세요.` : '')
       + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
+      + (batch.diag ? `\n진단: ${batch.diag}` : '')
     : '표에서 행을 찾지 못했어요. 표 전체가 나오게 다시 찍어 주세요.';
   n.classList.toggle('error', !rows.length);
 
@@ -729,7 +734,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.15-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.15-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

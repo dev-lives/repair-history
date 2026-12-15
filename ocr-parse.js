@@ -37,11 +37,7 @@ export function findPhoneLast4(lines) {
   const idx = lines.findIndex(l => /대\s*표\s*전\s*화/.test(l.text));
   const extra = lines.findIndex((l, i) => i > idx && /기\s*사\s*추\s*가|추\s*가\s*전\s*화/.test(l.text));
   const order = lines.slice(Math.max(idx, 0), extra > idx ? extra : lines.length);
-  for (const l of order) {
-    const m = l.text.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/);
-    if (m) return m[1];
-  }
-  return null;
+  return phoneFromText(order.map(l => l.text).join('\n'));
 }
 
 // 단어 사이 간격이 글자 높이의 절반보다 좁으면 붙여 씀 (OCR이 한 글자씩 끊어 읽는 경우가 많음)
@@ -156,10 +152,43 @@ export function phoneRect(lines, addrRect, width, height) {
   return r.x1 - r.x0 > 50 && r.y1 - r.y0 > 10 ? r : null;
 }
 
+// 전화번호가 여러 개면 010으로 시작하는 번호를 먼저 씀(사용자 결정 2026.12.15).
+// 010이 없으면 다른 번호(070·02·032…, 가운데가 ****로 가려진 꼴)의 뒤 4자리
 export function phoneFromText(text) {
   const t = String(text || '');
-  const m = t.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/) || t.match(/[*＊※xX]{2,}[^\d]{0,4}(\d{4})(?!\d)/);
+  const m = t.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/)
+    || t.match(/(?<!\d)0[2-9]\d?[^\d]{0,4}[*＊※xX]{2,}[^\d]{0,4}(\d{4})(?!\d)/)
+    || t.match(/[*＊※xX]{2,}[^\d]{0,4}(\d{4})(?!\d)/);
   return m ? m[1] : null;
+}
+
+// "기사 입력 주소 ▼" 아래 입력칸: [기사가 넣은 주소][나머지 주소][저장]. 빈칸이면 회색 안내 문구("기사입력 주소", "나머지 주소")
+export function findTechAddress(lines) {
+  const i = lines.findIndex(l => RE_WRITER_ADDR.test(l.text));
+  if (i < 0) return null;
+  for (const l of lines.slice(i + 1, i + 3)) {
+    if (/대\s*표\s*전\s*화|01[0O]/.test(l.text)) break;
+    let s = l.text.replace(/\s*저\s*장\s*$/, '');
+    const parts = s.split(/\|/).map(x => x.trim()).filter(Boolean);
+    s = parts.join(' ');
+    // 안내 문구 지우기
+    s = s.replace(/기\s*사\s*입\s*력\s*주\s*소/g, '').replace(/나\s*머\s*지(\s*주(\s*소)?)?/g, '').replace(/\s{2,}/g, ' ').trim();
+    // 한 글자씩 끊어 읽힌 곳("효 성 동 현 대 1 차")은 붙임
+    s = s.split(' ').reduce((acc, t) => {
+      const k = acc.length - 1;
+      if (t.length === 1 && k >= 0 && acc[k].single) { acc[k].t += t; } else acc.push({ t, single: t.length === 1 });
+      return acc;
+    }, []).map(x => x.t).join(' ');
+    // 주소 꼴일 때만 (안내 문구를 틀리게 읽은 잡글자 "키자입력 주초.", "저장 0 30"이 들어가던 문제, 검수 2026.12.15):
+    // 한글 2자 이상 낱말 2개 이상 + 시·구·군·동·읍·면·로·길로 끝나는 낱말, 안내 문구 조각이 없어야 함
+    const words = s.split(' ').filter(w => /[가-힣]{2,}/.test(w));
+    const placeName = /[가-힣](시|도|구|군|동|읍|면|리|로|길)(\d|$)/.test(s.replace(/\s/g, ' ').split(' ').find(w => /[가-힣](시|도|구|군|동|읍|면|로|길)(\d|$)/.test(w)) || '');
+    const junk = /입\s*력|주\s*[소초]|저\s*장|나\s*머|발\s*송|명\s*함|전\s*화|통\s*화/.test(s);
+    if (words.length >= 2 && placeName && !junk) return s;
+    if (s.length) return null;
+    if (/나\s*머\s*지|저\s*장/.test(l.text)) return null; // 입력칸 줄인데 비어 있음
+  }
+  return null;
 }
 
 // 업무폰 화면은 글자 단위로 줄바꿈하므로 줄은 공백 없이 이어붙임 ("정" + "육점" → "정육점")
@@ -692,6 +721,7 @@ export function parseOrderScreen(lines) {
     order_no: findOrderNo(lines),
     address: null,
     phone_last4: findPhoneLast4(lines),
+    tech_address: findTechAddress(lines),
     symptom: findSymptom(lines),
     result: null,
     amount: null,

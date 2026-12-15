@@ -224,16 +224,18 @@ async function readCanvas(worker, canvas, onStatus) {
           const sc = scaleFor(H, 62);
           const { data: dl } = await lw.recognize(cropEnhance(canvas, ar, sc), {}, { blocks: true });
           const la = flattenLines(dl.blocks).map(l => ({ y: (l.bbox.y0 + l.bbox.y1) / 2 / sc + ar.y0, text: l.text.trim() })).filter(l => l.text);
-          if (la.length) return { msg, act: la };
-        } catch { /* 영어 데이터를 못 받으면 한글로 읽은 값 */ }
+          if (la.length) return { msg, act: la, latin: 'ok' };
+          return { msg, act, latin: '빈 결과' };
+        } catch (e) { return { msg, act, latin: '실패: ' + (e?.message || e).toString().slice(0, 40) }; } // 영어 데이터를 못 받으면 한글로 읽은 값
       }
-      return { msg, act };
+      return { msg, act, latin: '경계 못 찾음' };
     };
     onStatus?.({ status: 'recognizing text', progress: 0.4 });
     const col = { left: await readCol(lay.left), amt: await readCol(lay.amt), code: await readCol(lay.code) };
     onStatus?.({ status: 'recognizing text', progress: 0.8 });
     col.pay = await readCol(lay.pay);
-    ({ msg: col.msg, act: col.act } = await readMsg(lay.msg)); // 문자 칸 → 주소, 조치 칸 → 조치내역
+    let latin;
+    ({ msg: col.msg, act: col.act, latin } = await readMsg(lay.msg)); // 문자 칸 → 주소, 조치 칸 → 조치내역
     if (window.__ocrDebug !== undefined) { window.__ocrDebug = { lay, col }; (window.__cols ||= []).push(col); (window.__lays ||= []).push([canvas.width, canvas.height, lay.pay, lay.amt]); } // 테스트용
     const { rows, missing } = buildSettlementRows(col, lay.lineH);
     // 결제 칸은 글자가 드문드문이라 칸 전체를 한 번에 읽으면 줄을 빠뜨림 → 못 읽은 줄만 그 칸 한 줄씩 다시 읽음
@@ -249,7 +251,9 @@ async function readCanvas(worker, canvas, onStatus) {
       if (p && (p.sure || (d.text || '').replace(/[^\p{L}]/gu, '').length >= 2)) { r.pay_method = p.v; r.flags = r.flags.filter(f => f !== '결제 확인'); }
     }
     rows.forEach(r => delete r.band);
-    return { screen_type: 'settlement', rows, missing };
+    // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
+    const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
+    return { screen_type: 'settlement', rows, missing, diag };
   }
 
   // 결제 화면: 접수번호 + 최종 결제 금액(처리금액)만 읽음
@@ -403,7 +407,8 @@ function combineSettlement(main, other) {
   // 이쪽이 줄 수가 더 적을 때만(줄을 빠뜨린 경우) 저쪽에만 있는 줄을 더함
   if (rows.length < other.rows.length)
     for (const o of other.rows) if (o.order_no && !have.has(o.order_no)) { rows.push({ ...o }); have.add(o.order_no); }
-  return { ...main, rows, missing: Math.max(0, Math.min(main.missing || 0, other.missing || 0)) };
+  return { ...main, rows, missing: Math.max(0, Math.min(main.missing || 0, other.missing || 0)),
+           diag: [main.diag, other.diag].filter(Boolean).join(' / ') };
 }
 
 function combine(a, b) {
