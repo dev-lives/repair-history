@@ -168,3 +168,7 @@ body.camOpen { overflow: hidden; }
 .sheetBox .rtNum { font-size: 12px; }
 .bgrid label.wide { grid-column: 1 / -1; }
 .addrq { color: #e3b341; font-weight: 400; }
+
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bgrid .bsum { grid-column: 1 / -1; font-size: 15px; opacity: .85; }
+.bgrid .unsure { border-color: #e3b341; background: color-mix(in srgb, var(--card) 80%, #e3b341); }

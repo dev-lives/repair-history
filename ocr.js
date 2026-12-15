@@ -4,7 +4,7 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
          isSettlementScreen, settlementLayout, buildSettlementRows, parsePay,
-         orderAmountRect, moneyFromText, addressNeedsLatin, mergeLatin,
+         orderAmountRect, moneyFromText, actionLooksOdd, addressNeedsLatin, mergeLatin,
          validSymptom, symptomRect } from './ocr-parse.js';
 
 import { rectifyScreen } from './rectify.js';
@@ -43,12 +43,15 @@ function getWorker() {
 }
 
 // 원본(카메라 사진은 EXIF 회전 반영)을 흑백 캔버스로.
+// 영어 데이터(eng.traineddata.gz)를 못 받으면 createWorker가 끝나지 않는 경우가 있어 30초 제한 (검수 2026.12.15: 파일이 빠져 앱이 멈춤)
 function getLatinWorker() {
   if (!latinWorkerPromise) {
-    latinWorkerPromise = getWorker().then(() => window.Tesseract.createWorker('kor+eng', 1, {
+    const make = getWorker().then(() => window.Tesseract.createWorker('kor+eng', 1, {
       workerPath: BASE + 'worker.min.js', corePath: BASE + 'core', langPath: BASE + 'lang',
       workerBlobURL: false, gzip: true,
-    })).catch(err => { latinWorkerPromise = null; throw err; });
+    }));
+    const limit = new Promise((_, rej) => setTimeout(() => rej(new Error('영어 OCR 준비 시간 초과')), 30000));
+    latinWorkerPromise = Promise.race([make, limit]).catch(err => { latinWorkerPromise = null; throw err; });
   }
   return latinWorkerPromise;
 }
@@ -202,20 +205,36 @@ async function readCanvas(worker, canvas, onStatus) {
       const edges = ls.map(l => l.edge).filter(Boolean).sort((a, b) => a - b);
       const mid = edges.length >= 3 ? edges[Math.floor(edges.length / 2)] : null;
       if (window.__ocrDebug !== undefined) (window.__msgDbg ||= []).push({ edges, mid });
-      return ls.map(l => {
-        const edge = l.edge ?? mid ?? r.x1;
-        const ws = l.words.filter(w => (w.x0 + w.x1) / 2 < edge);
-        // 글자 사이가 좁으면 붙이고 넓으면 띄움 (한글은 글자마다 단어로 잡히는 경우가 있음)
-        const text = ws.map((w, k) => (k && w.x0 - ws[k - 1].x1 > H * 0.4 ? ' ' : '') + w.t).join('');
-        return { y: l.y, text };
-      });
+      // 경계 왼쪽 = 문자 칸, 오른쪽 = 조치 칸 (조치는 경계를 못 찾으면 비움 — 섞인 값보다 빈칸이 나음)
+      // 글자 사이가 좁으면 붙이고 넓으면 띄움 (한글은 글자마다 단어로 잡히는 경우가 있음)
+      const join = ws => ws.map((w, k) => (k && w.x0 - ws[k - 1].x1 > H * 0.4 ? ' ' : '') + w.t).join('');
+      const msg = [], act = [];
+      for (const l of ls) {
+        const edge = l.edge ?? mid ?? r.x0 + (r.x1 - r.x0) * 0.62; // 경계를 하나도 못 찾으면 문자 칸 보통 너비
+        msg.push({ y: l.y, text: join(l.words.filter(w => (w.x0 + w.x1) / 2 < edge)) });
+        if (l.edge ?? mid) act.push({ y: l.y, text: join([...l.words].sort((a, b) => a.x0 - b.x0).filter(w => (w.x0 + w.x1) / 2 >= edge)) });
+      }
+      // 조치 칸은 영문·숫자가 많아(256ssd, Rtx5060ti) 한글 전용으로 읽으면 "25655", "모5060"이 됨 →
+      // 경계 오른쪽만 한글+영어로 다시 읽어서 씀 (못 하면 위에서 읽은 값 그대로) (검수 2026.12.15)
+      if (mid) {
+        try {
+          const lw = await getLatinWorker();
+          await lw.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1', tessedit_char_whitelist: '' });
+          const ar = { x0: Math.round(mid - H * 0.3), x1: r.x1, y0: r.y0, y1: r.y1, h: H };
+          const sc = scaleFor(H, 62);
+          const { data: dl } = await lw.recognize(cropEnhance(canvas, ar, sc), {}, { blocks: true });
+          const la = flattenLines(dl.blocks).map(l => ({ y: (l.bbox.y0 + l.bbox.y1) / 2 / sc + ar.y0, text: l.text.trim() })).filter(l => l.text);
+          if (la.length) return { msg, act: la };
+        } catch { /* 영어 데이터를 못 받으면 한글로 읽은 값 */ }
+      }
+      return { msg, act };
     };
     onStatus?.({ status: 'recognizing text', progress: 0.4 });
     const col = { left: await readCol(lay.left), amt: await readCol(lay.amt), code: await readCol(lay.code) };
     onStatus?.({ status: 'recognizing text', progress: 0.8 });
     col.pay = await readCol(lay.pay);
-    col.msg = await readMsg(lay.msg); // 문자 칸 → 주소
-    if (window.__ocrDebug !== undefined) { window.__ocrDebug = { lay, col }; (window.__lays ||= []).push([canvas.width, canvas.height, lay.pay, lay.amt]); } // 테스트용
+    ({ msg: col.msg, act: col.act } = await readMsg(lay.msg)); // 문자 칸 → 주소, 조치 칸 → 조치내역
+    if (window.__ocrDebug !== undefined) { window.__ocrDebug = { lay, col }; (window.__cols ||= []).push(col); (window.__lays ||= []).push([canvas.width, canvas.height, lay.pay, lay.amt]); } // 테스트용
     const { rows, missing } = buildSettlementRows(col, lay.lineH);
     // 결제 칸은 글자가 드문드문이라 칸 전체를 한 번에 읽으면 줄을 빠뜨림 → 못 읽은 줄만 그 칸 한 줄씩 다시 읽음
     for (const r of rows) {
@@ -251,17 +270,32 @@ async function readCanvas(worker, canvas, onStatus) {
   if (window.__ocrDebug !== undefined) (window.__ocrDebug ||= {}).passes = [...(window.__ocrDebug?.passes || []),
     { w: canvas.width, h: canvas.height, result: { ...result }, code: lines.filter(l => /4749|00\s*[:：]\s*00/.test(l.text)).map(l => l.text) }];
 
-  // 오더내역 금액: 이 오더 행(뒤 4자리 일치)을 찾았는데 금액을 못 읽었으면 그 칸만 크게 다시 읽음
-  if (result.amount == null) {
+  // 오더내역 금액: 그 칸만 크게 다시 읽음. 전체 읽기에서 이미 읽었으면 두 값을 비교해 다르면 노란 칸
+  // (검수 2026.12.15: 484,000→4,000, 297,000→977,000이 표시 없이 저장됨)
+  const first = result.amount;
+  result.amount = null;
+  {
     const ar = orderAmountRect(lines, result.order_no, canvas.width, canvas.height);
+    const reads = [];
     if (ar) {
       for (const target of [44, 62]) {
         const { d } = await crop(ar, target, '6', false, '0123456789,.\\₩W');
         if (window.__ocrDebug !== undefined) ((window.__ocrDebug ||= {}).amt ||= []).push({ ar, target, w: canvas.width, text: d.text });
-        const v = moneyFromText(d.text);
-        if (v != null) { result.amount = v; break; }
-        if (/[\\₩W#]\s*[0Oo]\b/.test(d.text)) break; // ₩0 이면 그만
+        if (/[\\₩W#]\s*[0Oo]\b/.test(d.text) && !reads.length) break; // ₩0 이면 그만
+        reads.push(moneyFromText(d.text));
       }
+    }
+    // 두 배율로 읽은 값이 같을 때만 확실한 값. 다르거나 한쪽만 읽히면 노란 칸
+    const [a, b] = reads;
+    const agreed = a != null && a === b ? a : null;
+    const other = agreed ?? a ?? b ?? null;
+    // 같은 OCR로 다시 읽은 값은 같이 틀리기 쉬워 독립된 근거가 아님 → 전체 읽기 값이 있으면 그대로 쓰고,
+    // 검사는 금액 규칙(11,000·10,000의 배수, app.js)으로 함. 다시 읽기는 전체 읽기에서 못 읽었을 때만 씀
+    if (first != null) {
+      result.amount = first;
+    } else if (other != null) {
+      result.amount = other;
+      if (agreed == null) (result.unsure ||= []).push('amount');
     }
   }
 
@@ -347,9 +381,18 @@ function combineSettlement(main, other) {
     for (const [k, flag] of Object.entries(SETTLE_FLAG)) {
       if (r[k] == null && o[k] != null && !(o.flags || []).includes(flag)) {
         r[k] = o[k]; r.flags = r.flags.filter(f => f !== flag);
+        if (k === 'amount') { r.sales = o.sales; r.vat = o.vat; } // 처리금액을 저쪽에서 가져오면 그 매출·부가세도 같이
       }
     }
     if (!r.address && o.address) r.address = o.address; // 주소는 더 길게 읽힌 쪽이 아니라 못 읽은 쪽만 채움
+    if (!r.action && o.action) { r.action = o.action; r.action_odd = actionLooksOdd(o.action); }
+    // 두 번 읽은 금액이 서로 다르면 어느 쪽도 믿지 않음 → 표시해서 체크를 끔(검수 2026.12.15: 42,000 / 1,742,000)
+    // 매출·부가세는 부가세 = 매출의 10%가 맞는 쌍끼리만 비교 (한쪽이 규칙에 안 맞으면 그쪽이 잘못 읽은 것)
+    const fits = x => x.sales != null && x.vat != null && Math.abs(x.vat - Math.round(x.sales / 10)) <= 1;
+    if (fits(r) && fits(o) && (r.sales !== o.sales || r.vat !== o.vat))
+      r.flags.push(`금액 확인 (다시 읽으면 매출 ${o.sales.toLocaleString()} / 부가 ${o.vat.toLocaleString()})`);
+    if (r.material != null && o.material != null && r.material !== o.material && !(o.flags || []).includes('자재 확인'))
+      r.flags.push(`자재 확인 (다시 읽으면 ${o.material.toLocaleString()})`);
   }
   // 이쪽에서 접번을 못 읽은 줄: 저쪽에 방문일·처리금액이 같은 줄이 딱 하나 있으면 그 접번을 씀
   for (const r of rows) {

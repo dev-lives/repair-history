@@ -1,3 +1,4 @@
+import { splitAddress } from './juso.js';
 // 무료 OCR(Tesseract) 결과에서 컴닥터 오더 화면 항목을 뽑는 규칙 모음.
 // 브라우저 의존 없는 순수 함수라서 따로 테스트할 수 있음.
 // lines: [{ text, bbox:{x0,y0,x1,y1}, words:[{ text, bbox }] }]
@@ -30,9 +31,12 @@ export function findOrderNo(lines) {
 
 // "010-****-8283", "010=\*^^ 8283", "010- 셔 셔 -9211" 처럼 가운데 가림표가 깨져도
 // 010 뒤에 숫자 없이 이어진 다음 '정확히 4자리' 숫자를 씀 (오른쪽 버튼 쪽 잡음 숫자는 무시)
+// 대표전화 번호만 씀. 바로 아래 '기사추가전화' 칸에도 010 번호가 있을 수 있어서(검수 2026.12.15: 9614 대신 1236 저장)
+// '대표전화' 라벨 ~ '기사추가전화' 라벨 사이에서만 찾음. 대표전화 라벨을 못 읽었으면 기사추가전화 라벨 위쪽만 봄
 export function findPhoneLast4(lines) {
   const idx = lines.findIndex(l => /대\s*표\s*전\s*화/.test(l.text));
-  const order = idx >= 0 ? [...lines.slice(idx), ...lines.slice(0, idx)] : lines;
+  const extra = lines.findIndex((l, i) => i > idx && /기\s*사\s*추\s*가|추\s*가\s*전\s*화/.test(l.text));
+  const order = lines.slice(Math.max(idx, 0), extra > idx ? extra : lines.length);
   for (const l of order) {
     const m = l.text.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/);
     if (m) return m[1];
@@ -270,8 +274,8 @@ export function settlementLayout(lines, width, height) {
 
   // 문자 칸 오른쪽 끝: 헤더 "조치" 글자 끝. 못 찾으면 접번 칸 끝~금액 칸 시작의 75% 지점
   const actHdr = words.find(w => /조\s*치/.test(w.text) && w.bbox.x0 > lx1 && w.bbox.x1 < ax0 && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
-  // 경계를 정확히 몰라도 되게 조치 칸 앞부분까지 넉넉히 자르고, 읽은 뒤 조치 칸 단어를 위치로 걸러냄(ocr.js readMsg)
-  const mx1 = actHdr ? actHdr.bbox.x1 : lx1 + (ax0 - lx1) * 0.75;
+  // 조치 칸까지(금액 칸 앞) 같이 읽고, 읽은 뒤 줄마다 빈칸 위치로 문자/조치를 나눔(ocr.js readMsg)
+  const mx1 = ax0 - 4;
   const clamp = r => ({ x0: Math.max(0, Math.round(r.x0)), x1: Math.min(width, Math.round(r.x1)),
                         y0: Math.max(0, Math.round(r.y0)), y1: Math.min(height, Math.round(r.y1)) });
   return {
@@ -317,7 +321,8 @@ function parseMoney(t, expectLen = null) {
   if (value > 10000000) return null; // 1천만 원 넘는 값은 잘못 읽은 숫자로 봄
   // "00,000", "0,000" 처럼 0으로 시작하는 큰 숫자는 앞자리를 못 읽은 것.
   // "\/50,000" 처럼 ₩와 숫자 사이에 숫자 아닌 글자가 끼어 있으면 그 글자가 숫자를 잘못 읽은 것(₩750,000)
-  const bad = (raw.length > 1 && raw[0] === '0') || /[\\₩W#][^\d,]+\d/.test(s);
+  // "밥]1,/42,000"처럼 숫자 덩어리가 둘 이상(사이에 잡티)이면 앞자리를 잘못 읽은 것 → 긴 쪽만 믿으면 1,742,000이 42,000이 됨(검수 2026.12.15)
+  const bad = (raw.length > 1 && raw[0] === '0') || /[\\₩W#][^\d,]+\d/.test(s) || runs.filter(x => x.replace(/,/g, '')).length > 1;
   // "/" 한 글자만 숫자 자리에 낀 경우는 보정 후보로 남겨 둠 (예: "/50,000" → slash: "/50000")
   const sl = s.match(/[\\₩W#](\/[\d,]+)$/);
   return { raw, value, bad, slash: sl ? sl[1].replace(/,/g, '') : null };
@@ -338,20 +343,55 @@ export function parsePay(t) {
 
 // 정산 표 문자 칸: "[표식·채널][순번_]접번4자리[표식] HH:MM 주소[♡메모]"
 //  예) "2_6691 00:00백범로…", "6075ⓟ00:00안남로…", "ⓝ내방2_4054 00:00큰우물로…", "1_4760 13:00비즈니스로…"(예약)
-// 표식(ⓟ P콜, ⓝ N콜 등)·순번·시각은 앞부분이라 첫 시각(HH:MM)을 기준으로 그 뒤를 주소로 봄. ♡ 뒤는 메모라 버림.
+// 표식(ⓟ P콜, ⓝ N콜 등)·순번·시각은 앞부분이라 시각(HH:MM) 뒤를 주소로 봄. ♡·'고객방문' 뒤는 메모라 버림.
 // 주소 끝에 붙은 메모(…106호꺼짐현상)는 그대로 둠 — 도로명+건물번호만 확인에 쓰고, 뒷부분은 중요하지 않음.
-export function parseMsgAddress(text) {
-  const s = String(text || '').replace(/\s+/g, ' ').trim();
-  // 시각은 항상 두 자리:두 자리. 앞 코드와 붙어 읽혀도("2_669100:00") 찾도록 앞 글자는 따지지 않음
-  const t = s.match(/([0-2O][\dO])\s*[:;：]\s*([0-5O][\dO])/);
-  if (!t) return { address: null };
-  let body = s.slice(t.index + t[0].length).split(/[♡♥❤]|<\?|\(\?|©|고\s*객\s*방\s*문|방\s*문\s*요\s*청/)[0];
-  body = body.replace(/_/g, ' ').replace(/[*,?\s]+$/, '').replace(/\s+/g, ' ').trim()
+// lines: 한 줄(행) 띠 안의 문자 칸 글줄들(위→아래). 다른 행의 주소를 가져오지 않도록(검수 2026.12.15)
+//  - 시각은 띠의 **첫 글줄**에서만 찾음. 첫 글줄에 없으면(시각이 깨졌거나 띠가 어긋남) 주소를 비움
+//  - 뒤 글줄에 또 시각이 나오면 다음 행이 섞인 것 → 그 앞까지만 씀
+const RE_TIME = /([0-2O][\dO])\s*[:;.：]\s*([0-5O][\dO])/;
+const RE_JIBUN = /[가-힣]{1,6}동\s?\d{1,4}(?:-\d{1,4})?(?![\d가-힣])|[가-힣]{1,6}동\s?\d{1,4}-\d{1,4}/;
+export function parseMsgAddress(lines) {
+  let ls = (Array.isArray(lines) ? lines : [lines]).map(l => String(l || '').trim()).filter(Boolean);
+  // Tesseract가 시각 줄 몇 px 위에 짧은 조각 줄("나 움", "호", 앞 줄 ♡ 찌꺼기)을 만들 때가 있음 → 시각 줄보다 위의 짧은(5자 이하) 조각은 무시.
+  // 시각 줄 위에 긴 글줄이 있으면 띠가 어긋난 것이라 주소를 비움
+  const i = ls.findIndex(l => RE_TIME.test(l));
+  if (i < 0 || ls.slice(0, i).some(l => l.replace(/\s/g, '').length > 5)) return { address: null };
+  ls = ls.slice(i);
+  const t = ls[0].match(RE_TIME);
+  const parts = [ls[0].slice(t.index + t[0].length)];
+  for (const l of ls.slice(1)) { if (RE_TIME.test(l)) break; parts.push(l); } // 줄바꿈이 글자 단위라 붙여 씀
+  // 글줄 끝·시작의 구두점 잡티("오정로71번길, 11")는 지우고 이음
+  let body = parts.map(p => p.replace(/^[,.;:'"`·]+|[,.;:'"`·]+$/g, '')).join('').split(/[♡♥❤]|<\?|\(\?|©|고\s*객\s*방\s*문|방\s*문\s*요\s*청/)[0];
+  body = body.replace(/_/g, ' ').replace(/^[ⓟⓝⓢⓒ©®\s]+/, '').replace(/[*,?\s]+$/, '').replace(/\s+/g, ' ').trim()
     .replace(/^([가-힣\s]+?)(?=\d)/, a => a.replace(/\s/g, '')) // 도로명 안에 낀 띄어쓰기("국제 대 로237")
-    .replace(/번\s?걸(?=\d)/g, '번길'); // 흔한 오독
-  // 도로명+건물번호 꼴이 없으면 주소로 쓰지 않음 (잘못 읽은 잡티가 주소로 들어가지 않게)
-  if (body.length < 4 || !/[가-힣]{2,}\s?\d/.test(body)) return { address: null };
+    .replace(/번\s?[길걸]\s?(?=\d)/g, '번길'); // "28번 길13", "573번걸37"
+  // 도로명+건물번호 또는 지번(○○동 123-4) 꼴이 맨 앞에 있을 때만 주소로 씀 (메모만 있는 줄이 주소가 되지 않게)
+  const head = body.slice(0, 24);
+  const sp = splitAddress(head);
+  if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null };
   return { address: body };
+}
+
+// 정산 표 조치 칸(예: "윈설대행 17.6", "R060ti 8g/5700x/32g 264"). 입력값 그대로 저장(숫자 포함).
+// 칸 안 줄바꿈은 글자 단위일 때(…/리 | 퍼파워)가 많아, 한글·"/"로 끊긴 곳은 붙이고 나머지는 한 칸 띄움
+export function joinAction(lines) {
+  const ls = lines.map(l => String(l || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (!ls.length) return null;
+  let s = ls[0];
+  for (const l of ls.slice(1)) s += (/[가-힣/\d]$/.test(s) && /^[가-힣/]/.test(l)) || /\/$/.test(s) ? l : ' ' + l;
+  // 글자·숫자가 하나도 없는 잡티 조각("、”", "^", "。、。")은 지움
+  s = s.split(' ').filter(t => /[가-힣A-Za-z0-9]/.test(t)).join(' ').replace(/^[|_ㅣ.,]+|[|_ㅣ]+$/g, '').trim();
+  return s || null;
+}
+
+// 조치내역이 이상해 보이면 true → 일괄 화면에서 노란 칸 (값은 그대로 두고 체크도 끄지 않음)
+// 예: "25655"(256ssd 오독), "모모! 99", "고피판", "묘%5060…"
+export function actionLooksOdd(s) {
+  if (!s) return false;
+  const t = s.replace(/\s+/g, '');
+  // 숫자 덩어리는 공백을 지우기 전 원문에서 봄 ("25655 29.7"을 붙이면 "2565529.7"이 되어 빠짐)
+  return t.length < 3 || /[^가-힣A-Za-z0-9./×+\-()~,]/.test(t) || /(?<![\d.])\d{5,}(?![\d.])/.test(s)
+    || /^\d+$/.test(t) || /\d[sS]\d[sS]/.test(t);
 }
 
 // col: { left:[{text,y}], amt:[{text,y}], pay:[{text,y}] } (y = 원본 이미지 기준 줄 중심)
@@ -390,7 +430,8 @@ export function buildSettlementRows(col, lineH = 30) {
     const flags = [];
 
     const date = inBand(dates)[0]?.date || null;
-    const msg = parseMsgAddress(inBand(col.msg || []).map(l => l.text.trim()).join(''));
+    const msg = parseMsgAddress(inBand(col.msg || []).sort((p, q) => p.y - q.y).map(l => l.text));
+    const action = joinAction(inBand(col.act || []).sort((p, q) => p.y - q.y).map(l => l.text));
     // 문자 칸 코드: "N_XXXX" 또는 "XXXXⓟ" 꼴에서 뒤 4자리 (줄 첫머리만)
     const code4 = (col.code || []).filter(l => l.y >= top && l.y < bottom)
       // 코드 바로 뒤에 접수 시각 "00:00"이 붙는 모양으로만 찾음 (주소 번지 "1574" 같은 숫자를 코드로 오해하지 않게)
@@ -398,7 +439,10 @@ export function buildSettlementRows(col, lineH = 30) {
       .find(Boolean) || null;
     const money = inBand(col.amt).map(l => {
       const m = parseMoney(l.text, charW && l.w ? Math.round(l.w / charW) : null);
-      if (m && tooWide(l)) m.bad = true; return m;
+      if (m && tooWide(l)) m.bad = true;
+      // 읽은 금액의 글자 수(₩ 포함)보다 칸이 2.5글자 넘게 넓으면 앞자리를 못 읽은 것 (₩1,742,000 → 42,000)
+      if (m && m.value > 0 && charW && l.w && l.w > charW * (m.value.toLocaleString('en-US').length + 1 + 2.5)) m.bad = true;
+      return m;
     })
                                  .filter(Boolean).slice(0, 3);
     let [s, v, m] = money;
@@ -443,7 +487,7 @@ export function buildSettlementRows(col, lineH = 30) {
     if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
       band: { y0: top, y1: bottom }, code4,
-      order_no: a.order_no, visit_date: date, amount, address: msg.address,
+      order_no: a.order_no, visit_date: date, amount, address: msg.address, action, action_odd: actionLooksOdd(action),
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],
     };
@@ -660,6 +704,8 @@ export function parseOrderScreen(lines) {
     const codes = lines.map(l => (l.text.match(RE_ORDER_CODE) || [])[1]).filter(Boolean);
     if (codes.length && !codes.includes(r.order_no.slice(-4))) r.unsure.push('order_no');
   }
+  // 같은 숫자 4개(7777)는 흔한 오독(2377 → 7777) → 노란 칸 (검수 2026.12.15)
+  if (r.phone_last4 && /^(\d)\1{3}$/.test(r.phone_last4)) r.unsure.push('phone_last4');
   return r;
 }
 

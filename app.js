@@ -1,7 +1,7 @@
 import { saveRecord, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo } from './db.js';
 import { prepareImage } from './image.js';
-import { verifyAddress } from './juso.js';
+import { verifyAddress, splitAddress } from './juso.js';
 import { checkPhoto, MIN_PX, MIN_SHARP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
@@ -10,12 +10,13 @@ import { sendBackupByMail, restoreFromFile } from './backup.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
-const FIELDS = ['order_no', 'phone_last4', 'address', 'symptom', 'result', 'amount', 'material', 'pay_method',
-                'visit_date', 'memo'];
+const FIELDS = ['order_no', 'phone_last4', 'address', 'symptom', 'result', 'action', 'sales', 'vat', 'amount', 'material',
+                'pay_method', 'visit_date', 'memo'];
 const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
-  result: '처리결과', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모' };
+  result: '처리결과', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모' };
 // 새로 읽은 값이 기존 값을 덮어쓰는 항목 (나머지는 빈 칸일 때만 채움)
-const OVERWRITE = new Set(['result', 'amount', 'material', 'pay_method']);
+const OVERWRITE = new Set(['result', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
+const MONEY = new Set(['sales', 'vat', 'amount', 'material']);
 
 // 상태: 취소 표시가 우선, 그다음 처리결과·금액이 있으면 완료
 function computeStatus(r) {
@@ -183,7 +184,7 @@ async function handleImage(file) {
     $('#busyText').textContent = '주소 확인 중…';
     await Promise.all(extracted.rows.filter(r => r.address).map(async r => {
       const v = await verifyAddress(r.address);
-      r.address = v.address; r.address_ok = ADDR_OK.has(v.status);
+      r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status); r.address_ocr = v.address;
     }));
   }
   busy(false);
@@ -211,6 +212,16 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
   pending.filledAddress = f.address.value;
   const newAddr = mode === 'capture' && !empty(extracted.address) && f.address.value === extracted.address;
   pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) : !!pending.target?.address_ok;
+  // 모든 인식 경로가 끝난 뒤 한 번 더 검사 (검수 2026.12.15):
+  // - 처리금액(매출+부가세 10%)은 보통 11,000 또는 10,000의 배수. 아니면(977,000·4,000) 잘못 읽은 것일 수 있음
+  // - 전화 뒤 4자리가 같은 숫자 4개(7777)면 흔한 오독
+  if (mode === 'capture' && extracted) {
+    const u = new Set(extracted.unsure || []);
+    const a = extracted.amount;
+    if (a != null && (a < 10000 || (a % 11000 !== 0 && a % 10000 !== 0))) u.add('amount');
+    if (/^(\d)\1{3}$/.test(extracted.phone_last4 || '')) u.add('phone_last4');
+    extracted.unsure = [...u];
+  }
   const unsure = new Set(mode === 'capture' ? (extracted.unsure || []).filter(k => f[k].value === String(extracted[k] ?? '')) : []);
   if (newAddr && !pending.addrOk) unsure.add('address');
   pending.unsure = unsure;
@@ -229,6 +240,8 @@ function overwrite(existing, incoming) {
     if (empty(incoming[k])) continue;
     if (k === 'address' && !empty(existing.address) && existing.address_ok && !ADDR_OK.has(incoming.address_status)) continue;
     if ((incoming.unsure || []).includes(k) && !empty(existing[k])) continue;
+    // 정산 표에서 들어온 금액(매출·부가·자재·처리금액)은 접수·결제 화면에서 읽은 금액으로 덮지 않음 (검수 2026.12.15)
+    if (MONEY.has(k) && existing.amount_src === 'settle' && !empty(existing[k])) continue;
     out[k] = incoming[k];
   }
   return out;
@@ -293,8 +306,7 @@ function readForm() {
   }
   out.order_no = out.order_no?.replace(/\D/g, '') || null;
   out.phone_last4 = out.phone_last4?.replace(/\D/g, '').slice(-4) || null;
-  out.amount = parseAmount(out.amount);
-  out.material = parseAmount(out.material);
+  for (const k of MONEY) out[k] = parseAmount(out[k]);
   return out;
 }
 
@@ -408,7 +420,7 @@ function itemHTML(r) {
   return `<div class="item ${r.status === 'canceled' ? 'is-canceled' : ''}" data-id="${r.id}">
     <div class="top"><span>${shortDate(r)} · ${esc(r.phone_last4 || '----')} · #${esc(r.order_no || '')}</span>${STATUS_BADGE[r.status] || ''}</div>
     <div class="addr">${esc(r.address || '(주소 없음)')}</div>
-    <div class="muted">${esc(r.symptom || '')}${r.result ? ' → ' + esc(r.result) : ''}${money ? ' · ' + money : ''}</div>
+    <div class="muted">${esc(r.symptom || '')}${r.result ? ' → ' + esc(r.result) : ''}${r.action ? ' · 조치 ' + esc(r.action) : ''}${money ? ' · ' + money : ''}</div>
   </div>`;
 }
 
@@ -426,7 +438,7 @@ async function renderDetail(id) {
   if (!r) { box.innerHTML = '<p class="muted">기록이 없어요.</p>'; return; }
 
   const rows = FIELDS.filter(k => k !== 'memo').map(k => {
-    let val = k === 'amount' || k === 'material' ? won(r[k]) : esc(r[k] ?? '');
+    let val = MONEY.has(k) ? won(r[k]) : esc(r[k] ?? '');
     if (k === 'address' && r.address) {
       val += ` <a href="https://map.naver.com/p/search/${encodeURIComponent(r.address)}" target="_blank" rel="noopener">지도</a>`;
     }
@@ -483,6 +495,7 @@ const PAYS = ['', '카드', '통장', '현금', '미수'];
 async function openBatch(rows, engine, missing = 0) {
   batch = { rows: rows.map(r => ({ ...r })), engine, missing };
   await matchExisting(batch.rows);
+  await checkAddressConflict(batch.rows);
   await renderBatch();
   go('viewBatch');
 }
@@ -501,10 +514,14 @@ async function matchExisting(rows) {
   const near = n => mid == null || Math.abs(Number(n) - mid) <= 3000;
   for (const r of rows) {
     if (r.order_no && known.has(r.order_no)) continue; // 이미 맞는 기록이 있으면 그대로 (코드와 어긋나면 읽을 때 이미 표시됨)
+    // 6자리 접번과 문자 칸 코드가 서로 맞으면 그 접번은 그대로 둠 — 아직 기록이 없는 새 오더일 뿐
+    // (검수 2026.12.15: 596691이 한 자리 차이 기존 기록 595691로 바뀌어 다른 고객 기록에 금액·주소가 들어가던 문제)
+    if (r.order_no && r.code4 && r.order_no.endsWith(r.code4)) continue;
     // 주의: 문자 칸 코드도 같은 글꼴이라 접번과 같은 자리를 똑같이 잘못 읽음(596116/6116) → 일치해도 독립 근거가 아님
     let cand = [];
     if (r.code4) cand = [...known].filter(n => n.endsWith(r.code4) && !used.has(n) && near(n));
-    if (!cand.length && r.order_no) cand = [...known].filter(n => oneOff(n, r.order_no) && !used.has(n) && near(n));
+    // 코드가 읽혔으면 코드와 끝 4자리가 다른 기록은 후보가 될 수 없음
+    if (!cand.length && r.order_no) cand = [...known].filter(n => oneOff(n, r.order_no) && !used.has(n) && near(n) && (!r.code4 || n.endsWith(r.code4)));
     // 코드와 한 자리 차이를 둘 다 만족하면 더 확실함
     if (cand.length > 1 && r.order_no) cand = cand.filter(n => oneOff(n, r.order_no));
     if (cand.length === 1) {
@@ -513,6 +530,21 @@ async function matchExisting(rows) {
       // 표시 문구에 '접번'을 넣지 않음(넣으면 체크가 꺼짐). 기존 기록과 두 가지가 맞아서 고친 것이라 체크 유지
       r.flags = (r.flags || []).filter(f => f !== '접번 확인').concat(`기존 기록과 맞춤 (읽은 번호 ${read})`);
     }
+  }
+}
+
+// 정산 주소(확인됨)와 기존 기록 주소(확인됨)의 도로명+건물번호가 다르면, 접번이 엉뚱한 기록에 맞춰졌을 수 있음
+// → '주소 다름' 표시 + 체크 끔 (검수 2026.12.15)
+async function checkAddressConflict(rows) {
+  const key = a => { const p = splitAddress(a || ''); return p ? `${p.road}${p.bno}` : null; };
+  for (const r of rows) {
+    if (!r.order_no || !r.address || !r.address_ok) continue;
+    const ex = await findByOrderNo(r.order_no);
+    if (!ex?.address) continue;
+    const a = key(ex.address), b = key(r.address);
+    if (!a || !b || a === b) continue;
+    // 둘 다 정부 확인된 주소인데 다르면 접번이 엉뚱한 기록에 맞춰진 것 → 체크 끔. 기존이 미확인이면 OCR 오독일 수 있어 알림만
+    r.flags = (r.flags || []).concat(ex.address_ok ? `주소 다름 (기존: ${ex.address})` : `기존 주소와 다름 (기존: ${ex.address})`);
   }
 }
 
@@ -539,7 +571,7 @@ async function renderBatch() {
     // 접번·금액·자재가 의심스러운 줄은 체크를 꺼 둠 → 값을 보고 직접 체크해야 저장 (결제·방문일 빈칸은 저장해도 기존 값 유지라 체크 유지)
     // 글자를 고쳐 읽은 줄은, 기존 기록과 맞았을 때만 체크해 둠. 기존 기록이 없으면(새 기록) 접번까지 같이 잘못 읽었을 수 있어서 체크를 끔
     // (예: ₩750,000의 7과 접번 596716의 7을 둘 다 1로 읽은 경우 → 596116이라는 엉뚱한 새 기록이 생길 뻔함)
-    const risky = (r.flags || []).some(f => /접번|금액|자재|매출|부가/.test(f))
+    const risky = (r.flags || []).some(f => /접번|금액|자재|매출|부가|^주소 다름/.test(f))
                || (st.text === '새 기록' && (r.flags || []).some(f => /보정/.test(f)));
     html.push(`<div class="brow ${r.flags?.length ? 'flagged' : ''}" data-i="${i}">
       <div class="bhead">
@@ -549,11 +581,14 @@ async function renderBatch() {
       </div>
       ${r.flags?.length ? `<div class="bflags">확인: ${esc(r.flags.join(', '))}</div>` : ''}
       <div class="bgrid">
-        <label class="wide">주소${r.address && !r.address_ok ? ' <span class="addrq">(확인 안 됨)</span>' : ''}<input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
+        <label class="wide">주소${r.address && !r.address_ok ? ' <span class="addrq">(확인 안 됨 · 고쳐야 저장)</span>' : ''}<input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
         <label>방문일<input data-k="visit_date" value="${esc(r.visit_date || '')}" placeholder="2026-12-02"></label>
         <label>결제<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
-        <label>처리금액(매출+부가)<input data-k="amount" inputmode="numeric" value="${r.amount ?? ''}"></label>
+        <label class="wide">조치내역${r.action_odd ? ' <span class="addrq">(글자 확인)</span>' : ''}<input data-k="action" class="${r.action_odd ? 'unsure' : ''}" value="${esc(r.action || '')}" placeholder="(못 읽음)"></label>
+        <label>매출<input data-k="sales" inputmode="numeric" value="${r.sales ?? ''}"></label>
+        <label>부가세<input data-k="vat" inputmode="numeric" value="${r.vat ?? ''}"></label>
         <label>자재금액<input data-k="material" inputmode="numeric" value="${r.material ?? ''}"></label>
+        <div class="bsum">처리금액(매출+부가) <b data-sum>${r.amount != null ? won(r.amount) : '-'}</b></div>
       </div>
     </div>`);
   }
@@ -578,12 +613,22 @@ $('#batchList').addEventListener('input', async e => {
     const st = await rowState(r);
     const tag = box.querySelector('.bstate');
     tag.className = `bstate ${st.cls}`; tag.textContent = st.text;
-    if (r.order_no?.length === 6) box.querySelector('input[data-k=use]').checked = true;
+    // 접번 말고 다른 의심 표시(금액·자재 등)가 남아 있으면 자동으로 체크하지 않음 — 값을 보고 직접 체크 (검수 2026.12.15)
+    const otherRisk = (r.flags || []).some(f => /금액|자재|매출|부가|^주소 다름|보정/.test(f));
+    if (r.order_no?.length === 6 && !otherRisk) box.querySelector('input[data-k=use]').checked = true;
     updateBatchCount();
-  } else if (k === 'amount' || k === 'material') r[k] = parseAmount(e.target.value);
+  } else if (MONEY.has(k)) {
+    r[k] = parseAmount(e.target.value);
+    // 매출·부가세를 고치면 처리금액 = 매출 + 부가세
+    if (k === 'sales' || k === 'vat') {
+      r.amount = r.sales != null && r.vat != null ? r.sales + r.vat : null;
+      box.querySelector('[data-sum]').textContent = r.amount != null ? won(r.amount) : '-';
+    }
+  }
   else {
     r[k] = e.target.value.trim() || null;
-    if (k === 'address') r.address_ok = !!r[k]; // 사람이 고친 주소는 확인된 것으로 봄
+    // 사람이 고친 주소는 확인된 것으로 봄. 단 기존 주소는 덮지 않고 빈 기록에만 채움(저장할 때)
+    if (k === 'address') { r.address_manual = !!r[k] && r[k] !== r.address_ocr; r.address_ok = r.address_manual || (r[k] === r.address_ocr && !!r.address_juso); }
   }
 });
 $('#batchList').addEventListener('change', e => { if (e.target.dataset.k === 'use') updateBatchCount(); });
@@ -596,17 +641,22 @@ $('#btnBatchSave').onclick = async () => {
   for (const box of boxes) {
     const r = batch.rows[Number(box.dataset.i)];
     if (!box.querySelector('input[data-k=use]').checked || !/^\d{6}$/.test(r.order_no || '')) { skipped++; continue; }
+    // 매출·부가세는 처리금액이 있을 때만 저장(부가세 10% 검사를 통과했거나 사람이 고친 값) — 의심스러운 낱개 값은 넣지 않음
+    const ok = r.amount != null;
     const incoming = { order_no: r.order_no, visit_date: r.visit_date || null, amount: r.amount ?? null,
-                       material: r.material ?? null, pay_method: r.pay_method || null };
+                       sales: ok ? r.sales ?? null : null, vat: ok ? r.vat ?? null : null,
+                       material: r.material ?? null, pay_method: r.pay_method || null, action: r.action || null };
     const ex = await findByOrderNo(r.order_no);
     let rec;
     if (ex) { rec = merge(ex, incoming); merged++; }
     else { rec = { ...incoming, created_at: now }; created++; }
-    // 주소: 기존 주소가 없거나, 기존 주소는 확인 안 됐고 정산 표 주소는 확인됐을 때만 넣음
-    // (접수 화면에서 읽은 주소가 더 길고 정확해서, 확인된 기존 주소는 바꾸지 않음)
-    if (r.address && (empty(rec.address) || (!rec.address_ok && r.address_ok))) {
-      rec.address = r.address; rec.address_ok = !!r.address_ok;
-    }
+    if (incoming.amount != null) rec.amount_src = 'settle'; // 정산 금액 표시 — 접수·결제 화면 금액으로 덮지 않음
+    // 주소 저장 규칙 (검수 2026.12.15):
+    // - 정부 주소로 확인됐거나 사람이 고친 주소만 저장 (확인 안 된 주소는 틀린 건물번호일 수 있어 저장 안 함)
+    // - 기존 주소가 있으면 바꾸지 않음 (접수 화면 주소가 더 길고 정확함. 다르면 '주소 다름' 표시로 알림)
+    // - '기존 기록과 맞춤'으로 접번을 고친 줄은 주소를 채우지 않음 (다른 고객 주소가 들어갈 위험)
+    const matched = (r.flags || []).some(f => f.startsWith('기존 기록과 맞춤'));
+    if (r.address && r.address_ok && empty(rec.address) && !matched) { rec.address = r.address; rec.address_ok = true; }
     if (rec.amount != null) rec.canceled = false; // 정산에 금액이 있으면 실제로 처리된 오더
     rec.status = computeStatus(rec);
     rec.updated_at = now;
@@ -679,7 +729,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.14-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.15-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
