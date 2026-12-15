@@ -378,6 +378,18 @@ export function parsePay(t) {
 //  - 시각은 띠의 **첫 글줄**에서만 찾음. 첫 글줄에 없으면(시각이 깨졌거나 띠가 어긋남) 주소를 비움
 //  - 뒤 글줄에 또 시각이 나오면 다음 행이 섞인 것 → 그 앞까지만 씀
 const RE_TIME = /([0-2O][\dO])\s*[:;.：]\s*([0-5O][\dO])/;
+
+// 콜 구분: 문자 칸 시각 앞 표식. ⓟ = P콜, ⓝ = N콜, ⓟⓒ = PC콜, 없으면 일반(null) (사용자 설명 2026.12.15)
+// 한글 OCR은 ⓟ를 4자리 코드 바로 뒤 "(0)", "0)", "0.0)", "00)"처럼 닫는 괄호로 읽고, ⓟⓒ는 괄호 뒤에 글자가 더 붙음("00)5/")
+export function callTypeFromHead(head) {
+  const h = String(head || '');
+  if (/ⓝ|\([nN]\)/.test(h)) return 'N';
+  const pc = /ⓒ|©|\([cC]\)/.test(h);
+  if (/ⓟ|®|\([pP]\)/.test(h)) return pc ? 'PC' : 'P';
+  const m = h.match(/\d{4}\s*[(\[]?\s*0?\s*[.,]?\s*0?\s*[)\]](.*)$/);
+  if (m) return pc || /\S/.test(m[1]) ? 'PC' : 'P';
+  return null;
+}
 const RE_JIBUN = /[가-힣]{1,6}동\s?\d{1,4}(?:-\d{1,4})?(?![\d가-힣])|[가-힣]{1,6}동\s?\d{1,4}-\d{1,4}/;
 export function parseMsgAddress(lines) {
   let ls = (Array.isArray(lines) ? lines : [lines]).map(l => String(l || '').trim()).filter(Boolean);
@@ -387,6 +399,7 @@ export function parseMsgAddress(lines) {
   if (i < 0 || ls.slice(0, i).some(l => l.replace(/\s/g, '').length > 5)) return { address: null };
   ls = ls.slice(i);
   const t = ls[0].match(RE_TIME);
+  const call_type = callTypeFromHead(ls[0].slice(0, t.index));
   const parts = [ls[0].slice(t.index + t[0].length)];
   for (const l of ls.slice(1)) { if (RE_TIME.test(l)) break; parts.push(l); } // 줄바꿈이 글자 단위라 붙여 씀
   // 글줄 끝·시작의 구두점 잡티("오정로71번길, 11")는 지우고 이음
@@ -398,8 +411,8 @@ export function parseMsgAddress(lines) {
   const head = body.slice(0, 24);
   const sp = splitAddress(head);
   // raw: 주소 꼴이 아니어도 시각 뒤 글자를 남김 — 기존 접수 기록 주소와 대조해 접번을 확인하는 데 씀(저장은 안 함)
-  if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null, raw: body || null };
-  return { address: body, raw: body };
+  if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null, raw: body || null, call_type };
+  return { address: body, raw: body, call_type };
 }
 
 // 정산 표 조치 칸(예: "윈설대행 17.6", "R060ti 8g/5700x/32g 264"). 입력값 그대로 저장(숫자 포함).
@@ -529,7 +542,7 @@ export function buildSettlementRows(col, lineH = 30) {
     if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
       band: { y0: top, y1: bottom }, code4,
-      order_no: a.order_no, visit_date: date, amount, address: msg.address, addr_raw: msg.raw || null, action, action_odd: actionLooksOdd(action),
+      order_no: a.order_no, visit_date: date, amount, address: msg.address, addr_raw: msg.raw || null, call_type: msg.call_type || null, action, action_odd: actionLooksOdd(action),
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],
     };

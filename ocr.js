@@ -390,6 +390,7 @@ function combineSettlement(main, other) {
     }
     if (!r.address && o.address) r.address = o.address; // 주소는 더 길게 읽힌 쪽이 아니라 못 읽은 쪽만 채움
     if (!r.action && o.action) { r.action = o.action; r.action_odd = actionLooksOdd(o.action); }
+    if (!r.call_type && o.call_type) r.call_type = o.call_type;
     // 두 번 읽은 금액이 서로 다르면 어느 쪽도 믿지 않음 → 표시해서 체크를 끔(검수 2026.12.15: 42,000 / 1,742,000)
     // 매출·부가세는 부가세 = 매출의 10%가 맞는 쌍끼리만 비교 (한쪽이 규칙에 안 맞으면 그쪽이 잘못 읽은 것)
     const fits = x => x.sales != null && x.vat != null && Math.abs(x.vat - Math.round(x.sales / 10)) <= 1;

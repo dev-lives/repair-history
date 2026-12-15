@@ -28,6 +28,13 @@
   <main>
     <!-- 홈: 검색 + 결과 -->
     <section id="viewHome">
+      <!-- 이번 달 기사순익·단가 (저장할 때마다 다시 계산) -->
+      <div id="earnCard" class="earn">
+        <div class="earn-row">
+          <div><div class="earn-label" id="earnMonth">이번 달 기사순익</div><div class="earn-big" id="earnSum">-</div></div>
+          <div class="earn-right"><div class="earn-label">단가</div><div class="earn-big" id="earnUnit">-</div></div>
+        </div>
+      </div>
       <input id="q" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]*"
              placeholder="전화 뒤 4자리" autocomplete="off">
       <p class="muted hint">4자리 = 전화번호 뒤 4자리 · 6자리 = 접수번호</p>
@@ -51,6 +58,7 @@
         <label>처리결과<textarea name="result" rows="2"></textarea></label>
         <label>기사 입력 주소<input name="tech_address"></label>
         <label>조치내역 (정산)<input name="action"></label>
+        <label>콜 구분<select name="call_type"><option value="">일반</option><option value="P">P콜</option><option value="N">N콜</option><option value="PC">PC콜</option></select></label>
         <div class="row2">
           <label>매출<input name="sales" inputmode="numeric" placeholder="숫자만"></label>
           <label>부가세<input name="vat" inputmode="numeric" placeholder="숫자만"></label>

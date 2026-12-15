@@ -10,11 +10,13 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 그 외 화면은 아래 [단건] 형식으로 출력한다.
 
 [정산 표] 형식:
-{"screen_type":"settlement","rows":[{"order_no":"594310","code":"4310","visit_date":"2026-12-02","address":"범안로133 보람월드프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}]}
+{"screen_type":"settlement","rows":[{"order_no":"594310","code":"4310","call_type":null,"visit_date":"2026-12-02","address":"범안로133 보람월드프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}]}
 - 표의 행마다 하나씩, 위에서 아래 순서로.
 - order_no: 첫 칸 위쪽 6자리 접번. visit_date: 그 아래 날짜(26.12.02 → 2026-12-02).
 - code: "문자" 칸 맨 앞 코드의 4자리 숫자 (예: "1_4310 00:00…" → "4310", "6075ⓟ00:00…" → "6075"). 접번과 따로, 보이는 그대로 읽는다.
 - 접번·날짜가 잘려 안 보이는 줄도 행으로 넣되 그 값은 null.
+- call_type: "문자" 칸 시각 앞의 동그라미 표식. ⓟ만 있으면 "P", ⓟⓒ(또는 ⓒ)이면 "PC", ⓝ이면 "N", 표식이 없으면 null.
+  (ⓢ, "숨고"·"내방" 같은 글자는 콜 구분이 아님. 예: "5685ⓟ00:00…" → "P", "5864ⓟⓒ00:00…" → "PC", "ⓝ내방2_4054 00:00…" → "N", "1_4310 00:00…" → null)
 - 금액 칸은 세 줄이다: 첫째 줄 매출, 둘째 줄 부가세, 셋째 줄 자재금액. 모두 원 단위 정수 (₩0 → 0).
 - pay_method: 결제 칸 글자 그대로 ("카드", "통장", "현금", "미수" 등).
 - address: "문자" 칸은 "[표식][순번_]접번4자리[표식] 시각(HH:MM) 주소[♡메모]" 꼴이다 (예: "1_4310 00:00범안로133 보람월드프라자 2층 영어학원♡고객방문요청*").
@@ -135,7 +137,10 @@ function normalizeSettlement(o) {
       .replace(/^[\sⓟⓝⓢⓒ]*(?:숨고|내방)?[\sⓟⓝⓢⓒ]*(?:\d_?)?(?:\d{4})?[\sⓟⓝⓢⓒ]*(?:\d{1,2}:\d{2})?[\sⓟⓝⓢⓒ]*/, '').trim() || null;
     const code4 = (clean(x.code) || '').replace(/\D/g, '').slice(-4);
     const action = clean(x.action);
-    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address, addr_raw: address, action,
+    // "PC콜", "ⓟⓒ", "ⓟ", "p" 같은 표기도 받음
+    const ct = (clean(x.call_type) || '').replace(/[ⓟⓅ]/g, 'P').replace(/[ⓝⓃ]/g, 'N').replace(/[ⓒⒸ]/g, 'C').toUpperCase().replace(/콜/g, '').replace(/\s/g, '');
+    const call_type = ct === 'PC' || ct === 'CP' ? 'PC' : ct === 'P' || ct === 'N' ? ct : null;
+    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address, addr_raw: address, action, call_type,
              amount: sales != null && vat != null ? sales + vat : null, flags };
   });
   return { screen_type: 'settlement', rows, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };

@@ -172,3 +172,12 @@ body.camOpen { overflow: hidden; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .bgrid .bsum { grid-column: 1 / -1; font-size: 15px; opacity: .85; }
 .bgrid .unsure { border-color: #e3b341; background: color-mix(in srgb, var(--card) 80%, #e3b341); }
+
+/* 첫 화면 맨 위: 이번 달 기사순익·단가 */
+.earn { background: linear-gradient(135deg, #1f6feb, #1a4fb0); color: #fff; border-radius: 18px; padding: 16px 18px; margin: 4px 0 14px; }
+.earn-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+.earn-right { text-align: right; }
+.earn-label { font-size: 15px; opacity: .85; }
+.earn-big { font-size: 30px; font-weight: 800; letter-spacing: -0.5px; line-height: 1.15; }
+.earn-sub { font-size: 14px; opacity: .85; margin-top: 8px; }
+.callbadge { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 8px; background: #8250df; color: #fff; margin-left: 6px; }
