@@ -135,7 +135,7 @@ function normalizeSettlement(o) {
       .replace(/^[\sⓟⓝⓢⓒ]*(?:숨고|내방)?[\sⓟⓝⓢⓒ]*(?:\d_?)?(?:\d{4})?[\sⓟⓝⓢⓒ]*(?:\d{1,2}:\d{2})?[\sⓟⓝⓢⓒ]*/, '').trim() || null;
     const code4 = (clean(x.code) || '').replace(/\D/g, '').slice(-4);
     const action = clean(x.action);
-    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address, action,
+    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address, addr_raw: address, action,
              amount: sales != null && vat != null ? sales + vat : null, flags };
   });
   return { screen_type: 'settlement', rows, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };

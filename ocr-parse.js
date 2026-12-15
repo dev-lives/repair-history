@@ -397,8 +397,9 @@ export function parseMsgAddress(lines) {
   // 도로명+건물번호 또는 지번(○○동 123-4) 꼴이 맨 앞에 있을 때만 주소로 씀 (메모만 있는 줄이 주소가 되지 않게)
   const head = body.slice(0, 24);
   const sp = splitAddress(head);
-  if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null };
-  return { address: body };
+  // raw: 주소 꼴이 아니어도 시각 뒤 글자를 남김 — 기존 접수 기록 주소와 대조해 접번을 확인하는 데 씀(저장은 안 함)
+  if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null, raw: body || null };
+  return { address: body, raw: body };
 }
 
 // 정산 표 조치 칸(예: "윈설대행 17.6", "R060ti 8g/5700x/32g 264"). 입력값 그대로 저장(숫자 포함).
@@ -421,6 +422,18 @@ export function actionLooksOdd(s) {
   // 숫자 덩어리는 공백을 지우기 전 원문에서 봄 ("25655 29.7"을 붙이면 "2565529.7"이 되어 빠짐)
   return t.length < 3 || /[^가-힣A-Za-z0-9./×+\-()~,]/.test(t) || /(?<![\d.])\d{5,}(?![\d.])/.test(s)
     || /^\d+$/.test(t) || /\d[sS]\d[sS]/.test(t);
+}
+
+// 주소 닮음 정도(0~1): a(정산 문자 칸의 짧은 주소)의 글자쌍이 b(접수 기록 주소)에 얼마나 들어 있는지.
+// 정산 문자 칸 주소는 접수 주소를 줄인 사본이라 "포함" 비율로 봄. 한글·숫자만, 앞 24글자만 비교
+export function addrSim(a, b) {
+  const norm = s => String(s || '').replace(/[^가-힣0-9]/g, '');
+  const x = norm(a).slice(0, 24), y = norm(b);
+  if (x.length < 4 || y.length < 4) return null;
+  const grams = s => { const g = []; for (let i = 0; i < s.length - 1; i++) g.push(s.slice(i, i + 2)); return g; };
+  const yg = new Set(grams(y));
+  const xg = grams(x);
+  return xg.filter(g => yg.has(g)).length / xg.length;
 }
 
 // col: { left:[{text,y}], amt:[{text,y}], pay:[{text,y}] } (y = 원본 이미지 기준 줄 중심)
@@ -516,7 +529,7 @@ export function buildSettlementRows(col, lineH = 30) {
     if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
       band: { y0: top, y1: bottom }, code4,
-      order_no: a.order_no, visit_date: date, amount, address: msg.address, action, action_odd: actionLooksOdd(action),
+      order_no: a.order_no, visit_date: date, amount, address: msg.address, addr_raw: msg.raw || null, action, action_odd: actionLooksOdd(action),
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],
     };
