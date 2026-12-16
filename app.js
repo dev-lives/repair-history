@@ -621,7 +621,7 @@ async function renderBatch() {
       </div>
       ${r.flags?.length ? `<div class="bflags">확인: ${esc(r.flags.join(', '))}</div>` : ''}
       <div class="bgrid">
-        <label class="wide">주소${r.address && !r.address_ok ? ' <span class="addrq">(확인 안 됨 · 고쳐야 저장)</span>' : ''}<input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
+        <label class="wide">주소${r.address && !r.address_ok ? ' <span class="addrq">(주소 확인 안 됨 · 그대로 저장)</span>' : ''}<input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
         <label>방문일<input data-k="visit_date" value="${esc(r.visit_date || '')}" placeholder="2026-12-02"></label>
         <label>결제<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
         <label>콜 구분<select data-k="call_type">${['', 'P', 'N', 'PC'].map(v => `<option value="${v}" ${(r.call_type || '') === v ? 'selected' : ''}>${v ? v + '콜' : '일반'}</option>`).join('')}</select></label>
@@ -706,12 +706,16 @@ $('#btnBatchSave').onclick = async () => {
     else { rec = { ...incoming, created_at: now }; created++; }
     if (callSet) rec.call_type = r.call_type || null;
     if (incoming.amount != null) rec.amount_src = 'settle'; // 정산 금액 표시 — 접수·결제 화면 금액으로 덮지 않음
-    // 주소 저장 규칙 (검수 2026.12.15):
-    // - 정부 주소로 확인됐거나 사람이 고친 주소만 저장 (확인 안 된 주소는 틀린 건물번호일 수 있어 저장 안 함)
+    // 주소 저장 규칙 (2026.12.16 변경):
+    // - 기존 주소가 없으면 확인 안 된 주소도 저장 (도로명+번호 꼴일 때). 확인 안 된 주소는 address_ok=false로 두고,
+    //   나중에 확인된 주소가 들어오면 그걸로 바꿈
     // - 기존 주소가 있으면 바꾸지 않음 (접수 화면 주소가 더 길고 정확함. 다르면 '주소 다름' 표시로 알림)
     // - '기존 기록과 맞춤'으로 접번을 고친 줄은 주소를 채우지 않음 (다른 고객 주소가 들어갈 위험)
     const matched = (r.flags || []).some(f => f.startsWith('기존 기록과 맞춤'));
-    if (r.address && r.address_ok && empty(rec.address) && !matched) { rec.address = r.address; rec.address_ok = true; }
+    const addrShape = r.address && (r.address_ok || splitAddress(r.address));
+    if (addrShape && !matched && (empty(rec.address) || (!rec.address_ok && r.address_ok && rec.address_src === 'settle'))) {
+      rec.address = r.address; rec.address_ok = !!r.address_ok; rec.address_src = 'settle';
+    }
     if (rec.amount != null) rec.canceled = false; // 정산에 금액이 있으면 실제로 처리된 오더
     rec.status = computeStatus(rec);
     rec.updated_at = now;
@@ -784,7 +788,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.15-10'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.16-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

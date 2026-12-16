@@ -1,3 +1,4 @@
+import { dedupRoad } from './juso.js';
 import { blobToBase64 } from './image.js';
 
 const PROMPT = `이 이미지는 컴닥터 출장수리 업무폰 앱의 화면이다.
@@ -135,12 +136,13 @@ function normalizeSettlement(o) {
     // 앞에 남은 표식·채널·코드·시각("ⓝ내방", "4_5747 00:00")은 지움
     const address = clean(x.address)?.split(/[♡♥]/)[0]
       .replace(/^[\sⓟⓝⓢⓒ]*(?:숨고|내방)?[\sⓟⓝⓢⓒ]*(?:\d_?)?(?:\d{4})?[\sⓟⓝⓢⓒ]*(?:\d{1,2}:\d{2})?[\sⓟⓝⓢⓒ]*/, '').trim() || null;
+    const addrClean = address ? dedupRoad(address) : null;
     const code4 = (clean(x.code) || '').replace(/\D/g, '').slice(-4);
     const action = clean(x.action);
     // "PC콜", "ⓟⓒ", "ⓟ", "p" 같은 표기도 받음
     const ct = (clean(x.call_type) || '').replace(/[ⓟⓅ]/g, 'P').replace(/[ⓝⓃ]/g, 'N').replace(/[ⓒⒸ]/g, 'C').toUpperCase().replace(/콜/g, '').replace(/\s/g, '');
     const call_type = ct === 'PC' || ct === 'CP' ? 'PC' : ct === 'P' || ct === 'N' ? ct : null;
-    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address, addr_raw: address, action, call_type,
+    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address: addrClean, addr_raw: address, action, call_type,
              amount: sales != null && vat != null ? sales + vat : null, flags };
   });
   return { screen_type: 'settlement', rows, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };

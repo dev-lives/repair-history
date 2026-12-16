@@ -10,6 +10,10 @@ const API_JSONP = 'https://business.juso.go.kr/addrlink/addrLinkApiJsonp.do';
 // city: 도로명 앞의 시·군·구 단어들(검색어로 씀), start/end: 원문에서 "도로명 건물번호"가 차지하는 위치
 const RE_ROAD = /([가-힣A-Za-z0-9.]{1,20}?(?:대로|로|길)(?:\s?\d{1,4}(?:번)?(?:안)?길)?)\s?(\d{1,5}(?:-\d{1,4})?)(?![\dA-Za-z-]|번|길|로)/;
 const RE_ROAD_LOOSE = /([가-힣][가-힣0-9]{1,11})\s(\d{1,5}(?:-\d{1,4})?)(?![\dA-Za-z-]|번|길|로|동|호|층|차)/;
+// 글자 단위 줄바꿈 때문에 도로명 조각이 두 번 붙은 것("원당대로685번3길685번3길 6") → 한 번만
+export function dedupRoad(addr) {
+  return (addr || '').replace(/(\d{1,4}번\d{0,2}안?길)\1+/g, '$1').replace(/([가-힣]{2,}(?:대로|로|길))\1+/g, '$1');
+}
 export function splitAddress(addr) {
   const s = (addr || '').trim();
   // 도로명 끝 글자(로·길)까지 잘못 읽은 경우("안남로"→"민르도")를 위해, 못 찾으면 "한글 낱말 + 건물번호" 꼴로 한 번 더
@@ -79,6 +83,7 @@ async function call(keyword) {
 
 // 결과: { status: 'verified' | 'corrected' | 'unverified' | 'error', address, official }
 export async function verifyAddress(addr) {
+  addr = dedupRoad(addr);
   const parts = splitAddress(addr);
   if (!parts) return { status: 'unverified', address: addr };
   try {
