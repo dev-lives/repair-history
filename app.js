@@ -235,11 +235,15 @@ const ADDR_OK = new Set(['verified', 'corrected']);
 // 다시 찍으면 새 값으로 덮어씀. 단, 새 값이 의심스러운(노란) 칸이면 기존 값을 지킴:
 // - 기존 주소가 실제 주소로 확인된 것이면, 확인 안 된 새 주소로 바꾸지 않음
 // - 교차 확인에 걸린 칸(접수번호·금액)은 기존 값이 있으면 그대로 둠
+// 정산 화면에서 온 주소인지: 출처 표시가 settle이거나, 예전 버전처럼 표시가 없고 시·도 없이 도로명부터 시작하는 주소
+const SIDO = /^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남|제주)/;
+function settleLikeAddr(r) { return r.address_src === 'settle' || (!r.address_src && !SIDO.test((r.address || '').trim())); }
 function overwrite(existing, incoming) {
   const out = { ...existing };
   for (const k of FIELDS) {
     if (empty(incoming[k])) continue;
-    if (k === 'address' && !empty(existing.address) && existing.address_ok && !ADDR_OK.has(incoming.address_status)) continue;
+    // 정산 화면에서 들어왔던 주소(예전 버전)는 접수 화면 주소로 항상 바꿈 — 주소 기준은 접수 화면
+    if (k === 'address' && !empty(existing.address) && existing.address_ok && !settleLikeAddr(existing) && !ADDR_OK.has(incoming.address_status)) continue;
     if ((incoming.unsure || []).includes(k) && !empty(existing[k])) continue;
     // 정산 표에서 들어온 금액(매출·부가·자재·처리금액)은 접수·결제 화면에서 읽은 금액으로 덮지 않음 (검수 2026.12.15)
     if (MONEY.has(k) && existing.amount_src === 'settle' && !empty(existing[k])) continue;
@@ -339,6 +343,9 @@ $('#btnSave').onclick = async () => {
   const rec = pending.target ? { ...pending.target, ...v } : { ...v, created_at: now };
   // 주소 확인 여부: 확인된 주소 그대로이거나, 사람이 직접 고쳐 쓴 주소면 확인된 것으로 봄
   rec.address_ok = !v.address ? false : v.address !== pending.filledAddress ? true : !!pending.addrOk;
+  // 주소 출처: 접수·결제 화면이나 사람이 쓴 주소. 예전 정산 주소를 그대로 둔 경우만 settle 유지
+  if (!v.address) delete rec.address_src;
+  else if (!(pending.target?.address_src === 'settle' && v.address === pending.target.address)) rec.address_src = 'intake';
   rec.status = computeStatus(rec);
   rec.updated_at = now;
   rec.id = await saveRecord(rec);
@@ -621,7 +628,7 @@ async function renderBatch() {
       </div>
       ${r.flags?.length ? `<div class="bflags">확인: ${esc(r.flags.join(', '))}</div>` : ''}
       <div class="bgrid">
-        <label class="wide">주소${r.address && !r.address_ok ? ' <span class="addrq">(주소 확인 안 됨 · 그대로 저장)</span>' : ''}<input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
+        <label class="wide">주소 <span class="muted">(접번 확인용 · 저장 안 함)</span><input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
         <label>방문일<input data-k="visit_date" value="${esc(r.visit_date || '')}" placeholder="2026-12-02"></label>
         <label>결제<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
         <label>콜 구분<select data-k="call_type">${['', 'P', 'N', 'PC'].map(v => `<option value="${v}" ${(r.call_type || '') === v ? 'selected' : ''}>${v ? v + '콜' : '일반'}</option>`).join('')}</select></label>
@@ -678,7 +685,7 @@ $('#batchList').addEventListener('input', async e => {
   else {
     r[k] = e.target.value.trim() || null;
     if (k === 'call_type') r.call_type_manual = true;
-    // 사람이 고친 주소는 확인된 것으로 봄. 단 기존 주소는 덮지 않고 빈 기록에만 채움(저장할 때)
+    // 일괄 화면 주소는 접번 확인용 — 고치면 다시 대조만 하고 저장은 안 함
     if (k === 'address') { r.address_manual = !!r[k] && r[k] !== r.address_ocr; r.address_ok = r.address_manual || (r[k] === r.address_ocr && !!r.address_juso); }
   }
 });
@@ -706,16 +713,8 @@ $('#btnBatchSave').onclick = async () => {
     else { rec = { ...incoming, created_at: now }; created++; }
     if (callSet) rec.call_type = r.call_type || null;
     if (incoming.amount != null) rec.amount_src = 'settle'; // 정산 금액 표시 — 접수·결제 화면 금액으로 덮지 않음
-    // 주소 저장 규칙 (2026.12.16 변경):
-    // - 기존 주소가 없으면 확인 안 된 주소도 저장 (도로명+번호 꼴일 때). 확인 안 된 주소는 address_ok=false로 두고,
-    //   나중에 확인된 주소가 들어오면 그걸로 바꿈
-    // - 기존 주소가 있으면 바꾸지 않음 (접수 화면 주소가 더 길고 정확함. 다르면 '주소 다름' 표시로 알림)
-    // - '기존 기록과 맞춤'으로 접번을 고친 줄은 주소를 채우지 않음 (다른 고객 주소가 들어갈 위험)
-    const matched = (r.flags || []).some(f => f.startsWith('기존 기록과 맞춤'));
-    const addrShape = r.address && (r.address_ok || splitAddress(r.address));
-    if (addrShape && !matched && (empty(rec.address) || (!rec.address_ok && r.address_ok && rec.address_src === 'settle'))) {
-      rec.address = r.address; rec.address_ok = !!r.address_ok; rec.address_src = 'settle';
-    }
+    // 주소 (2026.12.16-2 사용자 결정): 주소 기준은 접수 화면. 정산 화면 주소는 접번 확인 대조에만 쓰고 저장하지 않음
+    // (정산 문자 칸은 시·도 없이 도로명부터 나와서 전체 주소가 아님)
     if (rec.amount != null) rec.canceled = false; // 정산에 금액이 있으면 실제로 처리된 오더
     rec.status = computeStatus(rec);
     rec.updated_at = now;
@@ -788,7 +787,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.16-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.16-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -869,7 +868,20 @@ updateOnline();
 
 /* ---------- 시작 ---------- */
 history.replaceState({ view: 'viewHome' }, '');
-refreshHome();
+// 한 번만: 12.16-1에서 정산 화면으로 채운 주소(address_src=settle)는 지움 — 주소는 접수 화면 것만 씀
+(async () => {
+  try {
+    if (localStorage.getItem('mig_settle_addr') !== '1') {
+      for (const r of await allRecords()) {
+        if (r.address_src !== 'settle') continue;
+        delete r.address; delete r.address_src; r.address_ok = false;
+        await saveRecord(r);
+      }
+      localStorage.setItem('mig_settle_addr', '1');
+    }
+  } catch {}
+  refreshHome();
+})();
 navigator.storage?.persist?.(); // 브라우저가 저장 데이터를 임의로 지우지 않도록 요청
 if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
