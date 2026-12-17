@@ -451,6 +451,13 @@ $('#results').addEventListener('click', e => {
 });
 
 /* ---------- 상세 ---------- */
+// 01012345678 → 010-1234-5678, 0212345678 → 02-1234-5678
+function fmtPhone(p) {
+  const d = (p || '').replace(/\D/g, '');
+  if (/^02/.test(d)) return d.replace(/^(02)(\d{3,4})(\d{4})$/, '$1-$2-$3');
+  return d.replace(/^(0\d{2})(\d{3,4})(\d{4})$/, '$1-$2-$3');
+}
+
 async function renderDetail(id) {
   const r = await getRecord(id);
   const box = $('#viewDetail');
@@ -462,7 +469,8 @@ async function renderDetail(id) {
       val += ` <a href="https://map.naver.com/p/search/${encodeURIComponent(r.address)}" target="_blank" rel="noopener">지도</a>`;
     }
     return `<div><dt>${LABELS[k]}</dt><dd>${val || '<span class="muted">-</span>'}</dd></div>`;
-  }).join('') + `<div><dt>상태</dt><dd>${STATUS_BADGE[r.status] || ''}</dd></div>`
+  }).join('') + (r.phone ? `<div><dt>고객 휴대폰</dt><dd>${esc(fmtPhone(r.phone))} <a href="tel:${esc(r.phone)}">📞 전화</a></dd></div>` : '')
+            + `<div><dt>상태</dt><dd>${STATUS_BADGE[r.status] || ''}</dd></div>`
             + `<div><dt>저장일시</dt><dd>${fmtDate(r.created_at)}</dd></div>`;
 
   box.innerHTML = `
@@ -471,7 +479,10 @@ async function renderDetail(id) {
       <textarea id="detailMemo" rows="4" placeholder="현장 메모, 부품, 다음 방문 시 참고할 내용">${esc(r.memo ?? '')}</textarea>
     </label>
     <button class="big voice" id="btnVoiceDetail" hidden>🎤 말로 입력</button>
-    <button class="big primary" id="btnMemo" hidden>메모 저장</button>
+    <label>고객 휴대폰 번호 (직접 입력, 숫자만)
+      <input id="detailPhone" type="tel" inputmode="numeric" autocomplete="off" placeholder="01012345678" value="${esc(r.phone ?? '')}">
+    </label>
+    <button class="big primary" id="btnMemo" hidden>저장</button>
     <div class="row">
       <button class="big danger" id="btnDelete">삭제</button>
       <button class="big primary" id="btnEdit">수정</button>
@@ -479,14 +490,24 @@ async function renderDetail(id) {
     <button class="big" id="btnCancelMark">${r.canceled ? '취소 표시 해제' : '이 오더 취소로 표시'}</button>`;
 
   // 메모를 고치면 저장 버튼이 나타남
+  // 메모·휴대폰 번호를 고치면 저장 버튼이 나타남
   const memoBox = $('#detailMemo');
-  memoBox.oninput = () => ($('#btnMemo').hidden = memoBox.value.trim() === (r.memo ?? ''));
-  attachVoice($('#btnVoiceDetail'), memoBox, () => memoBox.oninput());
+  const phoneBox = $('#detailPhone');
+  const changed = () => ($('#btnMemo').hidden = memoBox.value.trim() === (r.memo ?? '') && phoneBox.value === (r.phone ?? ''));
+  memoBox.oninput = changed;
+  // 휴대폰 번호: 숫자 말고는 입력 즉시 지움 (하이픈·공백 붙여넣기도 숫자만 남김)
+  phoneBox.oninput = () => { const d = phoneBox.value.replace(/\D/g, '').slice(0, 11); if (d !== phoneBox.value) phoneBox.value = d; changed(); };
+  attachVoice($('#btnVoiceDetail'), memoBox, changed);
   $('#btnMemo').onclick = async () => {
+    const phone = phoneBox.value.replace(/\D/g, '');
+    if (phone && !/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(phone)) { toast('전화번호 자릿수를 확인해 주세요 (휴대폰 10~11자리)'); phoneBox.focus(); return; }
     r.memo = memoBox.value.trim() || null;
+    r.phone = phone || null;
+    // 전화 뒤 4자리가 비어 있으면 입력한 번호로 채움 (뒤 4자리 검색에 걸리도록). 업무폰에서 읽은 값은 바꾸지 않음
+    if (phone && empty(r.phone_last4)) r.phone_last4 = phone.slice(-4);
     r.updated_at = Date.now();
     await saveRecord(r);
-    toast('메모를 저장했어요');
+    toast('저장했어요');
     backToHome();
   };
 
@@ -787,7 +808,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.16-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.17-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
