@@ -323,7 +323,7 @@ export function settlementLayout(lines, width, height) {
     left: clamp({ x0: lx0, x1: lx1, y0, y1 }),
     // 문자 칸 맨 앞의 오더 코드("3_6716", "6075ⓟ") — 접번 뒤 4자리와 같아서 접번 확인에 씀
     code: clamp({ x0: lx1 + 2, x1: lx1 + (ax0 - lx1) * 0.32, y0, y1 }),
-    // 문자 칸 전체("2_6691 00:00백범로456번길…") — 시각 뒤 주소를 뽑는 데 씀
+    // 문자 칸 전체("2_6691 00:00행복로456번길…") — 시각 뒤 주소를 뽑는 데 씀
     msg: clamp({ x0: lx1 + 2, x1: mx1, y0, y1 }),
     amt: clamp({ x0: ax0, x1: ax1, y0, y1 }),
     pay: clamp({ x0: px0, x1: px1, y0, y1 }),
@@ -433,7 +433,7 @@ export function parseMsgAddress(lines) {
   const { type: call_type, odd: call_odd } = callFromHead(ls[0].slice(0, t.index));
   const parts = [ls[0].slice(t.index + t[0].length)];
   for (const l of ls.slice(1)) { if (RE_TIME.test(l)) break; parts.push(l); } // 줄바꿈이 글자 단위라 붙여 씀
-  // 글줄 끝·시작의 구두점 잡티("오정로71번길, 11")는 지우고 이음
+  // 글줄 끝·시작의 구두점 잡티("행복로71번길, 11")는 지우고 이음
   let body = parts.map(p => p.replace(/^[,.;:'"`·]+|[,.;:'"`·]+$/g, '')).join('').split(/[♡♥❤]|<\?|\(\?|©|고\s*객\s*방\s*문|방\s*문\s*요\s*청/)[0];
   body = body.replace(/_/g, ' ').replace(/^[ⓟⓝⓢⓒ©®\s]+/, '').replace(/[*,?\s]+$/, '').replace(/\s+/g, ' ').trim()
     .replace(/^([가-힣\s]+?)(?=\d)/, a => a.replace(/\s/g, '')) // 도로명 안에 낀 띄어쓰기("국제 대 로237")
