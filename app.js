@@ -138,6 +138,17 @@ async function runOcr(file) {
   return extractOcr(file, ocrStatus);
 }
 
+// Claude 인식이 안 된 이유를 짧은 말로 (무료 OCR로 조용히 넘어가면 판독률이 떨어진 이유를 알 수 없음)
+function failReason(err) {
+  const m = String(err?.message || err);
+  if (/API 401|API 403/.test(m)) return 'API 키 확인 필요';
+  if (/credit|billing/i.test(m)) return '크레딧 부족';
+  if (/API 429/.test(m)) return '사용량 한도';
+  if (/API 5\d\d/.test(m)) return 'Claude 서버 혼잡';
+  if (/fetch|network/i.test(m)) return '인터넷 연결';
+  return m.slice(0, 60);
+}
+
 async function handleImage(file) {
   $('#busyText').textContent = '';
   const engine = pickEngine();
@@ -164,11 +175,12 @@ async function handleImage(file) {
     error = err;
     // 자동 모드에서 Claude가 실패하면(인터넷·키 문제 등) 무료 OCR로 한 번 더
     if (engine === 'claude' && settings.engine === 'auto') {
-      try { extracted = await runOcr(file); used = 'ocr-fallback'; error = null; } catch {}
+      try { extracted = await runOcr(file); used = 'ocr-fallback'; extracted.claude_fail = failReason(err); error = null; } catch {}
     }
   }
   // 증상 단어장 보정: 저장해 둔 기록의 증상으로 만든 단어장에서 가장 가까운 분류명으로 고침
-  if (extracted?.symptom) {
+  // Claude 인식은 글자를 그대로 읽으므로 고치지 않음(고치면 "엑셀,한글 문제/데탑"이 "엑셀"로 잘렸음). 무료 OCR만 보정
+  if (extracted?.symptom && used !== 'claude') {
     const saved = (await allRecords()).map(r => r.symptom).filter(Boolean);
     extracted.symptom = correctSymptom(extracted.symptom, symptomVocab(saved));
   }
@@ -190,7 +202,7 @@ async function handleImage(file) {
   }
   busy(false);
   if (!error && extracted.screen_type === 'settlement') {
-    await openBatch(extracted.rows || [], used, extracted.missing || 0, extracted.diag || '');
+    await openBatch(extracted.rows || [], used, extracted.missing || 0, (used === 'ocr-fallback' ? `⚠ Claude 인식 안 됨(${extracted.claude_fail}) → ` : '') + (extracted.diag || ''));
     return;
   }
   await openConfirm({ mode: 'capture', blob, extracted, error, engine: used });
@@ -262,7 +274,7 @@ function updateNotice(error) {
     const st = pending.extracted.screen_type;
     const check = st === 'complete' ? '조치내용' : st === 'payment' ? '금액' : '주소';
     if (pending.engine === 'ocr') msgs.push(`무료 OCR로 읽었어요. ${check} 글자를 한 번 확인해 주세요.`);
-    if (pending.engine === 'ocr-fallback') msgs.push(`Claude 인식이 안 돼서 무료 OCR로 읽었어요. ${check}을 확인해 주세요.`);
+    if (pending.engine === 'ocr-fallback') msgs.push(`⚠ Claude 인식이 안 돼서(${pending.extracted.claude_fail || '이유 모름'}) 무료 OCR로 읽었어요. 틀린 글자가 더 많을 수 있어요. ${check === '주소' ? '주소를' : check + '을'} 확인해 주세요.`);
     if (pending.target) {
       const what = st === 'complete' ? '조치내용을 ' : st === 'payment' ? '처리금액을 ' : '';
       msgs.push(`접수번호 ${pending.target.order_no} 기존 기록에 ${what}합칩니다.`);
@@ -808,7 +820,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.17-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.17-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

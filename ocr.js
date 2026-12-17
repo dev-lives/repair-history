@@ -4,8 +4,8 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
          isSettlementScreen, settlementLayout, buildSettlementRows, parsePay,
-         orderAmountRect, moneyFromText, actionLooksOdd, addressNeedsLatin, mergeLatin,
-         validSymptom, symptomRect } from './ocr-parse.js';
+         orderAmountRect, moneyFromText, actionLooksOdd, addressNeedsLatin,
+         validSymptom, symptomRect, voteText, latinFix, orderTableAmount, rereadMoney, rereadLeft, textDiff } from './ocr-parse.js';
 
 import { rectifyScreen } from './rectify.js';
 
@@ -140,6 +140,8 @@ export function detailCanvas(bmp) {
 const scaleFor = (h, target, min = 1.2, max = 3.5) => Math.max(min, Math.min(max, target / Math.max(h || 28, 8)));
 
 // 주소 영역만 잘라 1.5배 확대 + 명암 늘리기 (사진 2장 비교 시험에서 가장 정확했던 조합)
+// 둘레에 흰 여백(PAD)을 넣음: 글자가 가장자리에 붙으면 Tesseract가 첫 줄을 통째로 놓치거나 깨뜨림
+export const PAD = 20;
 function cropEnhance(src, r, scale = 1.5) {
   const w = r.x1 - r.x0, h = r.y1 - r.y0;
   const c = document.createElement('canvas');
@@ -163,19 +165,27 @@ function cropEnhance(src, r, scale = 1.5) {
     }
     ctx.putImageData(img, 0, 0);
   }
-  return c;
+  const p = document.createElement('canvas');
+  p.width = c.width + PAD * 2; p.height = c.height + PAD * 2;
+  const pc = p.getContext('2d', { willReadFrequently: true });
+  pc.fillStyle = '#fff'; pc.fillRect(0, 0, p.width, p.height);
+  pc.drawImage(c, PAD, PAD);
+  return p;
 }
 
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
-async function readCanvas(worker, canvas, onStatus) {
+// hi: 같은 화면을 더 크게 편 캔버스(있으면). 칸을 잘라 다시 읽을 때 여기서 잘라 원본 해상도를 그대로 씀
+async function readCanvas(worker, canvas, onStatus, hi = null) {
+  const hk = hi ? hi.width / canvas.width : 1;
+  const cut = (r, scale) => cropEnhance(hi || canvas, { x0: r.x0 * hk, x1: r.x1 * hk, y0: r.y0 * hk, y1: r.y1 * hk }, scale / hk);
   // 1차: 화면 전체를 읽어 각 항목의 위치를 찾음
   await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
   const { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
   const lines = flattenLines(data.blocks);
-  const crop = async (r, target, psm = '6', blocks = false, whitelist = '') => {
-    const scale = scaleFor(r.h, target);
+  const crop = async (r, target, psm = '6', blocks = false, whitelist = '', fixed = null) => {
+    const scale = fixed || scaleFor(r.h, target);
     await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1', tessedit_char_whitelist: whitelist });
-    const img = cropEnhance(canvas, r, scale);
+    const img = cut(r, scale);
     if (window.__cropDbg) window.__cropDbg.push(img.toDataURL('image/png'));
     const { data: d } = await worker.recognize(img, {}, blocks ? { blocks: true } : {});
     return { d, scale };
@@ -187,7 +197,7 @@ async function readCanvas(worker, canvas, onStatus) {
     if (!lay) return { screen_type: 'settlement', rows: [] };
     const readCol = async r => {
       const { d, scale } = await crop({ ...r, h: lay.lineH }, 62, '6', true);
-      return flattenLines(d.blocks).map(l => ({ text: l.text, y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0,
+      return flattenLines(d.blocks).map(l => ({ text: l.text, y: ((l.bbox.y0 + l.bbox.y1) / 2 - PAD) / scale + r.y0,
                                                  w: (l.bbox.x1 - l.bbox.x0) / scale }));
     };
     // 문자 칸: 조치 칸 앞부분까지 잘라 읽은 뒤, 줄마다 오른쪽 절반에서 큰 빈칸 뒤(= 조치 칸 글자)를 빼냄.
@@ -195,8 +205,8 @@ async function readCanvas(worker, canvas, onStatus) {
     const readMsg = async r => {
       const { d, scale } = await crop({ ...r, h: lay.lineH }, 62, '6', true);
       const H = lay.lineH, half = r.x0 + (r.x1 - r.x0) * 0.5;
-      const ls = flattenLines(d.blocks).map(l => ({ y: (l.bbox.y0 + l.bbox.y1) / 2 / scale + r.y0,
-        words: l.words.map(w => ({ t: w.text, x0: w.bbox.x0 / scale + r.x0, x1: w.bbox.x1 / scale + r.x0 })) }));
+      const ls = flattenLines(d.blocks).map(l => ({ y: ((l.bbox.y0 + l.bbox.y1) / 2 - PAD) / scale + r.y0,
+        words: l.words.map(w => ({ t: w.text, x0: (w.bbox.x0 - PAD) / scale + r.x0, x1: (w.bbox.x1 - PAD) / scale + r.x0 })) }));
       for (const l of ls) {
         const ws = [...l.words].sort((a, b) => a.x0 - b.x0);
         const i = ws.findIndex((w, k) => k > 0 && w.x0 > half && w.x0 - ws[k - 1].x1 > H * 0.9);
@@ -222,8 +232,8 @@ async function readCanvas(worker, canvas, onStatus) {
           await lw.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1', tessedit_char_whitelist: '' });
           const ar = { x0: Math.round(mid - H * 0.3), x1: r.x1, y0: r.y0, y1: r.y1, h: H };
           const sc = scaleFor(H, 62);
-          const { data: dl } = await lw.recognize(cropEnhance(canvas, ar, sc), {}, { blocks: true });
-          const la = flattenLines(dl.blocks).map(l => ({ y: (l.bbox.y0 + l.bbox.y1) / 2 / sc + ar.y0, text: l.text.trim() })).filter(l => l.text);
+          const { data: dl } = await lw.recognize(cut(ar, sc), {}, { blocks: true });
+          const la = flattenLines(dl.blocks).map(l => ({ y: ((l.bbox.y0 + l.bbox.y1) / 2 - PAD) / sc + ar.y0, text: l.text.trim() })).filter(l => l.text);
           if (la.length) return { msg, act: la, latin: 'ok' };
           return { msg, act, latin: '빈 결과' };
         } catch (e) { return { msg, act, latin: '실패: ' + (e?.message || e).toString().slice(0, 40) }; } // 영어 데이터를 못 받으면 한글로 읽은 값
@@ -243,12 +253,46 @@ async function readCanvas(worker, canvas, onStatus) {
       if (r.pay_method) continue;
       const mid = (r.band.y0 + r.band.y1) / 2;
       // 금액 칸 끝자락이 섞이지 않게 결제 칸 왼쪽 일부는 빼고, 결제 글자만 나오도록 글자 제한
-      const x0 = lay.pay.x0 + (lay.pay.x1 - lay.pay.x0) * 0.2;
-      const { d } = await crop({ x0, x1: lay.pay.x1, y0: mid - lay.lineH * 1.6, y1: mid + lay.lineH * 1.6, h: lay.lineH }, 62, '6', false, '카드통장현금미수');
-      const p = parsePay(d.text || '');
-      if (window.__ocrDebug !== undefined) (window.__payDbg ||= []).push([Math.round(mid), d.text]);
-      // 글자를 결제 단어로만 제한해서 읽으므로 잡음도 '드' 같은 한 글자로 나옴 → 두 글자 이상 읽혔을 때만 씀
-      if (p && (p.sure || (d.text || '').replace(/[^\p{L}]/gu, '').length >= 2)) { r.pay_method = p.v; r.flags = r.flags.filter(f => f !== '결제 확인'); }
+      for (const [left, target] of [[0.2, 62], [0.08, 48], [0.2, 40]]) {
+        const { d } = await crop({ x0: lay.pay.x0 + (lay.pay.x1 - lay.pay.x0) * left, x1: lay.pay.x1, y0: mid - lay.lineH * 1.6, y1: mid + lay.lineH * 1.6, h: lay.lineH }, target, '6', false, '카드통장현금미수');
+        const p = parsePay(d.text || '');
+        if (window.__ocrDebug !== undefined) (window.__payDbg ||= []).push([Math.round(mid), d.text]);
+        // 글자를 결제 단어로만 제한해서 읽으므로 잡음도 '드' 같은 한 글자로 나옴 → 두 글자 이상 읽혔을 때만 씀
+        if (p && (p.sure || (d.text || '').replace(/[^\p{L}]/gu, '').length >= 2)) { r.pay_method = p.v; r.flags = r.flags.filter(f => f !== '결제 확인'); break; }
+      }
+    }
+    // 접번·방문일·금액·자재가 의심스러운 줄은 그 줄의 칸만 숫자 전용으로 다시 읽음.
+    // 값 규칙(부가세 10%, 천 원 단위, 자재 ≤ 매출, 접번 = 문자 칸 코드)을 모두 통과할 때만 바꾸고 표시를 지움
+    const days = rows.map(r => r.visit_date);
+    for (const [i, r] of rows.entries()) {
+      const has = re => (r.flags || []).some(f => re.test(f)), drop = re => { r.flags = r.flags.filter(f => !re.test(f)); };
+      const H = lay.lineH, band = { y0: Math.max(lay.amt.y0, r.band.y0), y1: Math.min(canvas.height, r.band.y1), h: H };
+      // 금액은 모든 줄을 한 번 더 읽어 칸 전체로 읽은 값과 맞춰 봄. 다르면 두 번 더 읽어 다수결, 그래도 안 갈리면 표시
+      {
+        const key = v => `${v.sales}/${v.vat}/${v.material}`;
+        const read = async target => rereadMoney((await crop({ ...band, x0: lay.amt.x0, x1: lay.amt.x1 }, target, '6', false, '0123456789,\\₩W')).d.text);
+        const flagged = has(/금액|자재|보정/), mine = flagged ? null : { sales: r.sales, vat: r.vat, material: r.material };
+        const seen = [mine, await read(62)].filter(Boolean);
+        if (seen.length < 2 || key(seen[0]) !== key(seen[1])) for (const t of [50, 74]) { const v = await read(t); if (v) seen.push(v); }
+        const n = v => seen.filter(x => key(x) === key(v)).length;
+        const best = [...seen].sort((p, q) => n(q) - n(p))[0];
+        if (best && n(best) >= 2 && n(best) * 2 > seen.length) { Object.assign(r, best, { amount: best.sales + best.vat }); drop(/금액|자재|보정/); }
+        else if (!flagged && seen.length > 1) r.flags.push(seen.some(v => v.sales !== r.sales) ? '금액 확인' : '자재 확인');
+      }
+      if (has(/접번|방문일/)) {
+        const nos = [], ds = [];
+        for (const target of [50, 62]) {
+          const { d } = await crop({ ...band, x0: lay.left.x0, x1: lay.left.x1 }, target, '6', false, '0123456789.');
+          const v = rereadLeft(d.text); if (v.order_no) nos.push(v.order_no); if (v.date) ds.push(v.date);
+        }
+        const no = nos.find(n => r.code4 && n.endsWith(r.code4));
+        if (has(/접번/) && no && nos.every(n => n === no)) { r.order_no = no; drop(/접번/); }
+        else if (!r.order_no && nos.length) r.order_no = nos[0]; // 확인 표시는 그대로 둠(체크 꺼짐)
+        // 앞뒤 줄 날짜 사이에 있는 값만 (지난정산은 최근순, 처리실적은 오래된순)
+        const prev = days.slice(0, i).reverse().find(Boolean), next = days.slice(i + 1).find(Boolean);
+        const between = x => { const [a, b] = [prev, next].filter(Boolean).sort(); return b ? x >= a && x <= b : true; };
+        if (!r.visit_date && ds.length && ds.every(x => x === ds[0]) && between(ds[0]) && prev && next) { r.visit_date = days[i] = ds[0]; drop(/방문일/); }
+      }
     }
     rows.forEach(r => delete r.band);
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
@@ -295,6 +339,21 @@ async function readCanvas(worker, canvas, onStatus) {
     const other = agreed ?? a ?? b ?? null;
     // 같은 OCR로 다시 읽은 값은 같이 틀리기 쉬워 독립된 근거가 아님 → 전체 읽기 값이 있으면 그대로 쓰고,
     // 검사는 금액 규칙(11,000·10,000의 배수, app.js)으로 함. 다시 읽기는 전체 읽기에서 못 읽었을 때만 씀
+    if (first == null && other == null && result.order_no) {
+      // 코드 줄을 못 알아본 경우: 오더내역 표 부분만 잘라 다시 읽고 같은 규칙으로 찾음
+      const head = lines.filter(l => /총\s*매\s*출|방\s*문\s*요|부\s*가\s*세/.test(l.text)).pop();
+      if (head) {
+        const h = Math.max(...head.words.map(w => w.bbox.y1 - w.bbox.y0).filter(x => x < 70), 30);
+        const tr = { x0: canvas.width * 0.18, x1: canvas.width, y0: head.bbox.y0 + h * 1.2, y1: Math.min(canvas.height, head.bbox.y0 + h * 11), h }; // 왼쪽 날짜 칸은 뺌(코드와 섞임)
+        const got = [];
+        for (const target of [50, 62]) {
+          const { d } = await crop(tr, target, '6', true);
+          got.push(orderTableAmount(flattenLines(d.blocks).map(l => ({ ...l, text: l.text })), result.order_no));
+        }
+        const [p, q] = got;
+        if (p ?? q) { result.amount = p ?? q; if (p !== q) (result.unsure ||= []).push('amount'); }
+      }
+    }
     if (first != null) {
       result.amount = first;
     } else if (other != null) {
@@ -308,35 +367,74 @@ async function readCanvas(worker, canvas, onStatus) {
   const rect = addressRect(lines, canvas.width, canvas.height, canvas.fullWidth ? canvas.width * 0.85 : null);
   if (rect) {
     const tries = [];
-    for (const target of [42, 58]) {
-      const { d } = await crop(rect, target);
+    // 편 화면(폭 1300)은 글자 크기가 늘 같아 배율을 고정 (41장 비교: 0.8~1.0배가 가장 정확, 키울수록 나빠짐)
+    for (const [target, fixed] of hi ? [[0, 1], [0, 0.8], [0, 0.9]] : [[42], [50], [58]]) {
+      const { d } = await crop(rect, target, '6', false, '', fixed);
       const text = cleanAddress(d.text);
       if (text) tries.push({ text, conf: d.confidence });
     }
+    // 전체 읽기에서 같은 자리의 줄들도 한 표로 넣음 (칸만 자른 쪽이 통째로 깨질 때가 있음)
+    const inRect = lines.filter(l => { const y = (l.bbox.y0 + l.bbox.y1) / 2; return y > rect.y0 && y < rect.y1; })
+      .map(l => l.words.filter(w => w.bbox.x0 >= rect.x0 - 12 && (w.bbox.x0 + w.bbox.x1) / 2 < rect.x1).map(w => w.text).join(' '));
+    const whole = cleanAddress(inRect.join('\n'));
     tries.sort((x, y) => y.conf - x.conf);
-    result.address = tries[0]?.text || null;
+    result.address = voteText([...tries.map(t => t.text), whole]);
   }
   if (!result.address) result.address = addressFromLine(lines);
 
-  // 주소에 영어가 깨진 흔적("(/", "((" 등)이 있으면 그 칸만 한글+영어로 다시 읽어 영어 부분을 가져옴
-  if (rect && addressNeedsLatin(result.address)) {
+  // 영어 자리(CU, KCC, a동)는 한글 전용으로는 읽을 수 없음 → 한글+영어로 한 번 더 읽어 그 자리만 가져옴
+  if (rect && result.address) {
     try {
       const lw = await getLatinWorker();
-      await lw.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
-      const { data: dl } = await lw.recognize(cropEnhance(canvas, rect, scaleFor(rect.h, 42)));
-      const merged = mergeLatin(result.address, cleanAddress(dl.text));
-      if (merged) result.address = merged;
+      await lw.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1', tessedit_char_whitelist: '' });
+      const { data: dl } = await lw.recognize(cut(rect, hi ? 0.9 : scaleFor(rect.h, 50)));
+      const mix = cleanAddress(dl.text);
+      result.address = latinFix(result.address, mix);
     } catch { /* 영어 데이터를 못 받으면 한글 결과 그대로 */ }
+    // 그래도 기호가 남아 있으면 영어 자리를 못 읽은 것 → 노란 칸
+    if (addressNeedsLatin(result.address)) (result.unsure ||= []).push('address');
   }
 
-  // 증상이 깨졌으면(숫자투성이·한글 없음) 증상 칸만 잘라서 다시 읽음
-  if (!validSymptom(result.symptom)) {
-    result.symptom = null;
-    const sr = symptomRect(lines, canvas.width, canvas.height);
+  // 증상: 칸만 잘라 두 번 더 읽고 전체 읽기 값과 다수결. 영어(PC 등)는 한글+영어로 읽은 값에서
+  {
+    const sr = symptomRect(lines, canvas.width, canvas.height, !!hi && canvas.fullWidth);
+    const tidy = t => String(t || '').replace(/\s+/g, '').replace(/^[^\p{L}\p{N})]+/u, '') || null;
     if (sr) {
-      const { d } = await crop(sr, 46, '7');
-      const t = String(d.text || '').replace(/\s+/g, '').replace(/^[^\p{L}]+/u, '');
-      if (validSymptom(t)) result.symptom = t;
+      const reads = [result.symptom];
+      for (const [target, fixed] of hi ? [[0, 0.8], [0, 1.2], [0, 1]] : [[42], [54]]) { const { d } = await crop(sr, target, '7', false, '', fixed); reads.push(tidy(d.text)); }
+      const valid = reads.filter(validSymptom);
+      const good = valid.filter((a, i) => valid.some((b, j) => j !== i && textDiff(a, b) <= 0.4)); // 서로 닮은 값이 있어야 진짜 글자
+      result.symptom = good.length >= 2 ? voteText(good) : null; // 한 번만 글자처럼 읽힌 건 빈 칸의 얼룩
+      if (result.symptom && /[0-9ㄱ-ㅣ&^]/.test(result.symptom)) {
+        try {
+          const lw = await getLatinWorker();
+          await lw.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '1', tessedit_char_whitelist: '' });
+          const { data: dl } = await lw.recognize(cut(sr, hi ? 0.8 : scaleFor(sr.h, 50)));
+          result.symptom = latinFix(result.symptom, tidy(dl.text));
+        } catch { /* 한글 결과 그대로 */ }
+      }
+    } else if (!validSymptom(result.symptom)) result.symptom = null;
+  }
+
+  // 검색 열쇠인 전화 뒤 4자리는 늘 그 칸만 크게 두 번 더 읽어 확인 (숫자 하나가 틀린 값이 조용히 들어가던 문제).
+  // 세 번 중 두 번 이상 같은 값을 쓰고, 모두 다르면 노란 칸
+  {
+    const pr = phoneRect(lines, rect, canvas.width, canvas.height);
+    if (pr) {
+      const votes = [result.phone_last4];
+      for (const target of [48, 64]) {
+        const { d } = await crop(pr, target, '6', false, '0123456789-*');
+        votes.push(phoneFromText(d.text));
+      }
+      const got = votes.filter(Boolean), count = v => got.filter(x => x === v).length;
+      const best = [...new Set(got)].sort((a, b) => count(b) - count(a))[0] || null;
+      if (window.__ocrDebug !== undefined) (window.__phoneDbg ||= []).push(votes);
+      if (best) {
+        result.phone_last4 = best;
+        result.unsure = (result.unsure || []).filter(k => k !== 'phone_last4');
+        if (count(best) < 2 || count(best) < got.length || // 한 번이라도 다르게 읽혔으면 확인
+             /^(\d)\1{3}$/.test(best)) result.unsure.push('phone_last4');
+      }
     }
   }
 
@@ -427,6 +525,18 @@ function combine(a, b) {
   return out;
 }
 
+// 펴낸 화면의 큰 판 폭. 기본 카메라 사진에서 업무폰 화면은 보통 1900px 안팎
+const HI_W = 1950;
+function shrink(src, w) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = Math.round(src.height * w / src.width);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  c.fullWidth = src.fullWidth;
+  return c;
+}
+
 export async function extractOcr(file, onStatus) {
   statusCb = onStatus;
   try {
@@ -435,9 +545,10 @@ export async function extractOcr(file, onStatus) {
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     try {
       // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
-      const flat = window.__noRectify ? null : rectifyScreen(bmp);
+      const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
+      const flat = hi && shrink(hi, 1300);
       if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
-      let best = flat ? await readCanvas(worker, flat, onStatus) : null;
+      let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
       if (best && isFull(best)) return best;
       // 2) 못 폈거나 빠진 항목이 있으면 사진 그대로 읽어서 합침
       const plain = await readCanvas(worker, grayCanvas(bmp, baseScale(bmp)), onStatus);

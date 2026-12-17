@@ -58,6 +58,7 @@ export function findSymptom(lines) {
   for (const l of lines) {
     if (!RE_SYMPTOM_BTN.test(l.text)) continue;
     const btn = l.words.findIndex(w => /^증/.test(w.text));
+    if (btn === 0) return null; // 버튼 왼쪽이 비어 있음 = 증상 칸이 빈 오더
     const words = (btn > 0 ? l.words.slice(0, btn) : l.words).filter(w => !/^[|ㅣ_]+$/.test(w.text));
     let s = joinWords(words).trim();
     // 끝에 붙는 ⓘ 아이콘 잔상 제거: "노트북0)", "노트북 (!", "노트북<!" 등
@@ -92,8 +93,9 @@ export function addressRect(lines, width, height, maxRight = null) {
   const label = line.words[labelIdx];
   const left = label.bbox.x1 + 8;
   const first = line.words.slice(0, 2);
-  const top = Math.min(...first.map(w => w.bbox.y0)) - 8;
   const lineH = Math.max(...first.map(w => w.bbox.y1 - w.bbox.y0), 20);
+  // 화면이 조금 기울면 첫 줄 오른쪽이 라벨보다 위에 있어 윗부분이 잘리고 첫 줄 전체가 깨짐 → 글자 높이의 1/3만큼 더 위에서 시작
+  const top = Math.min(...first.map(w => w.bbox.y0)) - Math.max(8, Math.min(lineH, 48) * 0.35);
 
   let bottom = null;
   const wi = lines.findIndex((l, i) => i > li && RE_WRITER_ADDR.test(l.text));
@@ -169,7 +171,7 @@ export function findTechAddress(lines) {
   for (const l of lines.slice(i + 1, i + 3)) {
     if (/대\s*표\s*전\s*화|01[0O]/.test(l.text)) break;
     let s = l.text.replace(/\s*저\s*장\s*$/, '');
-    const parts = s.split(/\|/).map(x => x.trim()).filter(Boolean);
+    const parts = s.split(/[|ㅣ]/).map(x => x.trim().replace(/나\s*머\s*지\s*주\s*\S?$/, '').replace(/저\s*장$/, '').trim()).filter(Boolean);
     s = parts.join(' ');
     // 안내 문구 지우기
     s = s.replace(/기\s*사\s*입\s*력\s*주\s*소/g, '').replace(/나\s*머\s*지(\s*주(\s*소)?)?/g, '').replace(/\s{2,}/g, ' ').trim();
@@ -193,9 +195,16 @@ export function findTechAddress(lines) {
 
 // 업무폰 화면은 글자 단위로 줄바꿈하므로 줄은 공백 없이 이어붙임 ("정" + "육점" → "정육점")
 export function cleanAddress(text) {
-  const lines = String(text || '').split('\n').map(cleanAddrLine).filter(Boolean);
+  // 바로 아래 안내 줄("기사 입력 주소 ▼ (오늘 3/3회 남음)")이 딸려 들어오면 그 줄부터 버림.
+  // (2026.12.17-2: 예전에는 "(오늘…"만 지워서 앞의 '소'가 "는·ㄴ·홍"으로 주소 끝에 붙었음)
+  const raw = String(text || '').split('\n').filter(l => l.trim());
+  const note = raw.findIndex(l => /오\s*[늘능].{0,4}\d|남\s*[음을]\s*[)）]|\d\s*\/\s*3\s*회|\d\s*회\s*\S{1,4}\s*[)）]/.test(l));
+  const lines = (note >= 0 ? raw.slice(0, note) : raw).map(cleanAddrLine).filter(Boolean);
   let s = fixBrands(lines.join('')).replace(/\s{2,}/g, ' ').trim();
   // 바로 아래 "기사 입력 주소 ▼ (오늘 3/3회 남음)" 줄이 딸려 들어온 경우: 업무폰 화면 고정 문구라 거기서 자름
+  // 길찾기 버튼 테두리가 줄 끝에 자음·모음 한 글자나 '호는/호홍'으로 붙음
+  s = s.replace(/\s*[ㄱ-ㅎㅏ-ㅣ]+$/, '').replace(/(\d호)[가-힣]$/, (m, a) => (/[실옆앞내]$/.test(m) ? m : a));
+  s = s.replace(/(?<=[가-힣)])[는능홍흥늘]$/, '').replace(/(?<=\s\d{2,4})[오총수중]$/, '호').replace(/(?<=번?길)[.,](?=\d)/, ' '); // "1층ㄴ", "302호는", "303오", "번길.68-7"
   const tail = s.search(/[(（]\s*오\s*[늘능]|\s[^\s]?\s*[(（]?\s*오\s*[늘능]\s*\d/);
   if (tail > 0) s = s.slice(0, tail).replace(/\s\S$/, '').trim();
   return s || null;
@@ -246,6 +255,9 @@ const RE_SETTLE = /지\s*난\s*정\s*산\s*조\s*회|처\s*리\s*실\s*적/;
 // 제목("지난 정산 조회")이 사진 위로 잘려 나가도 알아보도록, 표 모양으로도 판단:
 // 머리줄(접번·방문·매출·부가·결재 중 2개 이상) 또는 방문일(26.12.10 꼴)이 3줄 이상
 export function isSettlementScreen(lines) {
+  // 접수 화면 아래 오더내역 표에도 '방문·총매출액·부가세'와 날짜가 있어 정산 표로 착각했음 → 접수 화면 표시가 2개 이상이면 아님
+  const orderMarks = [RE_ORDER, RE_ADDR_LABEL, /대\s*표\s*전\s*화/, RE_WRITER_ADDR, /기\s*사\s*추\s*가/, RE_SYMPTOM_BTN, /길\s*찾\s*기/].filter(re => lines.some(l => re.test(l.text))).length;
+  if (orderMarks >= 2) return false;
   const hasTitle = lines.some(l => RE_SETTLE.test(l.text) || /정\s*산\s*결\s*과/.test(l.text));
   const heads = new Set(lines.flatMap(l => l.words.map(w => (w.text.match(/접\s*번|방\s*문|매\s*출|부\s*가|결\s*[재제]/) || [])[0]?.replace(/\s/g, '')).filter(Boolean)));
   const dateLines = lines.filter(l => /(?<!\d)\d{2}[.,]\d{2}[.,]\d{2}(?!\d)/.test(l.text)).length;
@@ -333,9 +345,10 @@ function parseMoney(t, expectLen = null) {
   // 글자 폭으로 짐작한 글자 수에 더 가까운 쪽을 고르고, 폭을 모르거나 똑같이 가까우면 잘못 읽은 것으로 둠
   const s0 = String(t).replace(/\s+/g, '');
   const RE_ONE = /(?<=[\\₩W#\d,])[\][|lI!](?=[\d,])/g;
-  let s = s0;
-  if (RE_ONE.test(s0)) {
-    const asOne = s0.replace(RE_ONE, '1'), asJunk = s0.replace(RE_ONE, '');
+  // ₩를 1로 읽으면 "1270,000"처럼 첫 쉼표 앞이 4자리가 됨 → 업무폰 금액은 항상 세 자리마다 쉼표라 앞의 1은 ₩
+  let s = s0.replace(/^[^\d\\₩W#]*[14](?=\d{3},\d{3}(?!\d))/, '₩');
+  if (RE_ONE.test(s)) {
+    const asOne = s.replace(RE_ONE, '1'), asJunk = s.replace(RE_ONE, '');
     const dOne = expectLen ? Math.abs(asOne.length - expectLen) : 0, dJunk = expectLen ? Math.abs(asJunk.length - expectLen) : 0;
     if (dOne < dJunk) s = asOne; else if (dJunk < dOne) s = asJunk;
   }
@@ -424,6 +437,8 @@ export function joinAction(lines) {
   for (const l of ls.slice(1)) s += (/[가-힣/\d]$/.test(s) && /^[가-힣/]/.test(l)) || /\/$/.test(s) ? l : ' ' + l;
   // 글자·숫자가 하나도 없는 잡티 조각("、”", "^", "。、。")은 지움
   s = s.split(' ').filter(t => /[가-힣A-Za-z0-9]/.test(t)).join(' ').replace(/^[|_ㅣ.,]+|[|_ㅣ]+$/g, '').trim();
+  // 부품 이름 자리의 굳어진 오독: "256ssd" → 25655·512550, "…ti외 220" → ti2| 220
+  s = s.replace(/\b(128|256|512)\s?5{1,2}[0dD]?(?=[\/\s.]|$)/g, '$1ssd').replace(/(?<=[a-zA-Z0-9]{2})2[|\])](?=\s|$)/g, '외');
   return s || null;
 }
 
@@ -470,7 +485,22 @@ export function buildSettlementRows(col, lineH = 30) {
   anchors.sort((a, b) => a.y - b.y);
   const gaps = anchors.slice(1).map((a, i) => a.y - anchors[i].y);
   const pitch = median(gaps) ?? lineH * 5;
-  const missing = gaps.reduce((n, g) => n + (g > pitch * 1.5 ? Math.round(g / pitch) - 1 : 0), 0);
+  // 접번·방문일을 둘 다 못 읽은 줄도 표 간격은 일정하므로 그 자리에 줄을 세움(접번 확인 표시 → 그 줄만 다시 읽음).
+  // 안 세우면 그 줄의 금액·조치가 위 줄에 섞여 들어가 조용히 틀린 값이 됨
+  const moneyAt = (y0, y1) => col.amt.filter(l => l.y >= y0 && l.y < y1 && /\d{1,3},\d{3}/.test(l.text)).length;
+  if (gaps.length >= 2) {
+    for (let i = anchors.length - 1; i > 0; i--) {
+      const g = anchors[i].y - anchors[i - 1].y, n = Math.round(g / pitch) - 1;
+      if (g > pitch * 1.5) for (let k = n; k >= 1; k--) {
+        const y = anchors[i - 1].y + g * k / (n + 1);
+        if (moneyAt(y - pitch * 0.35, y + pitch * 0.65) >= 2) anchors.splice(i, 0, { y, order_no: null, filled: true });
+      }
+    }
+    const last = anchors[anchors.length - 1].y + pitch, first = anchors[0].y - pitch;
+    if (moneyAt(last - pitch * 0.35, last + pitch * 0.65) >= 2) anchors.push({ y: last, order_no: null, filled: true });
+    if (moneyAt(first - pitch * 0.35, first + pitch * 0.65) >= 2) anchors.unshift({ y: first, order_no: null, filled: true });
+  }
+  const missing = anchors.slice(1).map((a, i) => a.y - anchors[i].y).reduce((n, g) => n + (g > pitch * 1.5 ? Math.round(g / pitch) - 1 : 0), 0);
 
   // 금액 칸은 오른쪽 정렬이라 글자 수와 폭이 비례함. 읽은 글자 수에 비해 폭이 넓으면 앞자리를 빠뜨린 것
   // (예: "₩750,000"을 "50,000"으로 읽으면 부가세 검사도 통과해 버림 → 폭으로 잡음)
@@ -690,13 +720,13 @@ export function orderTableAmount(lines, orderNo) {
   if (!orderNo) return null;
   const last4 = orderNo.slice(-4);
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].text.match(/(?:^|\D)\d\s?[_\s.。]{0,3}\s?(\d{4})\s*[0-9Oo]{2}\s*[:：]\s*[0-9Oo]{2}/);
+    const m = lines[i].text.match(RE_ORDER_CODE);
     if (!m || m[1] !== last4) continue;
     const y = lines[i].bbox.y0, h = Math.max(lines[i].bbox.y1 - lines[i].bbox.y0, 20);
     // 같은 행(코드 줄 ~ 아래 두 줄)에서 ₩ 금액 찾기. 위쪽 실적(목표금액 등) 숫자는 범위 밖이라 안 걸림
     for (const l of lines.slice(i, i + 3)) {
       if (l.bbox.y0 > y + h * 4) break;
-      const mm = l.text.replace(/\s+(?=[\d,])/g, '').match(/[\\₩W#]\s*(\d{1,3}(?:[,.]\d{3})+)/);
+      const mm = l.text.replace(/\s+(?=[\d,])/g, '').replace(/(?<=[\\₩W#])[\]|[](?=\d{2,3},)/g, '').match(/[\\₩W#]\s*(\d{1,3}(?:[,.]\d{3})+)/);
       if (mm) {
         const v = Number(mm[1].replace(/[,.]/g, ''));
         return plausibleAmount(v) ? v : null;
@@ -708,7 +738,8 @@ export function orderTableAmount(lines, orderNo) {
 }
 
 // 오더내역 표에서 이 오더(뒤 4자리 일치) 행의 줄 번호
-const RE_ORDER_CODE = /(?:^|\D)\d\s?[_\s.。]{0,3}\s?(\d{4})\s*[0-9Oo]{2}\s*[:：]\s*[0-9Oo]{2}/;
+// 앞 순번이 없거나("5685ⓟ00:00") 코드와 시각 사이에 ⓟ·ⓢ·ⓒ 표식이 낀 꼴("2_7131 ⓟ12:00")도 받음
+const RE_ORDER_CODE = /(?:^|\D)(?:\d\s?[_\s.。]{1,3}\s?)?(\d{4})(?:[^\d:：]{0,6}|0?[.,]?0?[)）][^\d:：]{0,4}|[^\d:：]{0,3}[0-9&]?[)）>][^\d:：]{0,4})[0-2Oo][0-9Oo]\s*[:：;.]{1,2}\s*[0-9Oo]{2}/;
 function orderCodeLine(lines, orderNo) {
   if (!orderNo) return -1;
   return lines.findIndex(l => (l.text.match(RE_ORDER_CODE) || [])[1] === orderNo.slice(-4));
@@ -769,7 +800,7 @@ export function parseOrderScreen(lines) {
    업무폰 증상은 "전원불/출점안내/데탑"처럼 정해진 분류명을 "/"로 이은 것.
    OCR이 한 글자를 빠뜨리거나 틀려도(예: "|원불" → "원불") 단어장에서 가장 가까운 이름으로 고침.
    단어장 = 처음 넣어둔 이름 + 지금까지 저장한 기록의 증상(쓸수록 늘어남) */
-export const SYMPTOM_SEED = ['전원불', '출점안내', '데탑', '노트북', '모니터단자손상', '주변기기', '프로그램설치'];
+export const SYMPTOM_SEED = ['전원불', '출점안내', '데탑', '노트북', '모니터단자손상', '주변기기', '프로그램설치', '화면불', '부팅불', '충전불', '느림', '용량부족', '포맷요청', '화면안나옴'];
 
 function editDist(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
@@ -789,13 +820,14 @@ export function symptomVocab(savedSymptoms = []) {
 export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
   if (!symptom) return symptom;
   // 분류명 뒤에 붙는 잡음 자르기: 한글·영어·숫자·'/'·괄호가 아닌 글자(~ … | · — 등)가 나오면 거기서 끝
-  let base = String(symptom).replace(/^[^\p{L}\p{N}]+/u, '');
-  const cut = base.search(/[^\p{L}\p{N}\/()\s]/u);
+  let base = String(symptom).replace(/^[^\p{L}\p{N})]+/u, '');
+  const cut = base.search(/[^\p{L}\p{N}\/()\s,.+\-&]/u); // 쉼표·점은 상담원이 실제로 쓰는 글자("엑셀,한글 문제")
   if (cut > 0) base = base.slice(0, cut);
   base = base.replace(/(\s+[A-Za-z]{1,2})+\s*$/, ''); // 끝에 떨어져 붙은 영어 한두 글자("L") 제거
   const parts = base.split('/').map(t => t.trim()).filter(Boolean);
   const fixed = parts.map(t => {
-    let clean = t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})]+$/gu, '');
+    let clean = t.replace(/^[^\p{L}\p{N})]+|[^\p{L}\p{N})]+$/gu, '');
+    clean = clean.replace(/^데[탐탄탈탁]$/, '데탑').replace(/^포[맺맫맵댓]/, '포맷').replace(/^포$/, '포맷'); // 한글 OCR이 늘 이렇게 틀림
     // 분류명 바로 뒤의 ⓘ 아이콘은 ")", "(1)", "()", "(1", "0)", "ㅇ7" 처럼 읽힘 → 한글 바로 뒤의 그런 꼬리 제거
     clean = clean.replace(/[ㄱ-ㅣ][ㄱ-ㅣ\p{N}]*$/u, '')
                  .replace(/(?<=[가-힣])\([\p{N}iIl|]?\)?$/u, '')
@@ -861,13 +893,20 @@ export function validSymptom(s) {
   if (!s) return false;
   const t = String(s).replace(/\s+/g, '');
   const digits = (t.match(/\d/g) || []).length;
-  return /\p{Script=Hangul}{2,}/u.test(t) && digits / t.length < 0.3;
+  return /[가-힣]{2,}/.test(t) && digits / t.length < 0.3 && !/[.,]{2,}/.test(t);
 }
 
 // "증상확인" 버튼 왼쪽 입력칸
-export function symptomRect(lines, width, height) {
+export function symptomRect(lines, width, height, fullWidth = false) {
   const l = lines.find(x => /증\s*상\s*확\s*인/.test(x.text));
-  if (!l) return null;
+  if (!l) {
+    // 회색 버튼이라 '증상확인'을 못 읽을 때가 많음 → 바로 아래 탭 줄(비고내역·완료내역…)에서 위로 일정한 거리(폭의 약 10%)에 있음
+    const tab = lines.find(x => /비\s*고\s*내\s*역|완\s*료\s*내\s*역|상\s*담\s*내\s*역/.test(x.text));
+    if (!tab || !fullWidth) return null;
+    const ws = tab.words.filter(w => /비고|완료|상담|내역/.test(w.text)), bs = (ws.length ? ws : tab.words).map(w => (w.bbox.y0 + w.bbox.y1) / 2).sort((a, b) => a - b);
+    const cy = bs[Math.floor(bs.length / 2)] - width * 0.1;
+    return cy > 50 ? { x0: Math.round(width * 0.03), x1: Math.round(width * 0.74), y0: Math.round(cy - width * 0.027), y1: Math.round(cy + width * 0.027), h: Math.round(width * 0.034) } : null;
+  }
   const bi = l.words.findIndex(w => /^증/.test(w.text));
   const btn = l.words[bi >= 0 ? bi : l.words.length - 1];
   const hs = l.words.map(w => w.bbox.y1 - w.bbox.y0).filter(h => h > 5).sort((a, b) => a - b);
@@ -880,3 +919,80 @@ export function symptomRect(lines, width, height) {
   };
   return r.x1 - r.x0 > 60 ? r : null;
 }
+
+/* ---------- 여러 번 읽은 값의 다수결 ----------
+   같은 칸을 크기를 바꿔 여러 번 읽으면 틀리는 글자가 매번 다름 → 글자 단위로 맞춰 놓고 둘 이상이 같은 글자를 씀.
+   띄어쓰기는 기준 문장(나머지와 가장 닮은 것)을 따름 */
+function alignTo(base, other) {
+  const A = [...base], B = [...other], n = A.length, m = B.length;
+  const D = Array.from({ length: n + 1 }, (_, i) => { const r = new Array(m + 1).fill(0); r[0] = i; return r; });
+  for (let j = 0; j <= m; j++) D[0][j] = j;
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++)
+    D[i][j] = Math.min(D[i - 1][j - 1] + (A[i - 1] === B[j - 1] ? 0 : 1), D[i - 1][j] + 1, D[i][j - 1] + 1);
+  const sub = new Array(n).fill(''), ins = new Array(n + 1).fill('');
+  let i = n, j = m;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && D[i][j] === D[i - 1][j - 1] + (A[i - 1] === B[j - 1] ? 0 : 1)) { sub[i - 1] = B[j - 1]; i--; j--; }
+    else if (j > 0 && D[i][j] === D[i][j - 1] + 1) { ins[i] = B[j - 1] + ins[i]; j--; }
+    else i--;
+  }
+  return { sub, ins, dist: D[n][m] };
+}
+export function voteText(list) {
+  const c = list.filter(Boolean);
+  if (c.length < 3) return c[0] || null;
+  const sum = c.map(a => c.reduce((t, b) => t + (a === b ? 0 : alignTo(a, b).dist), 0));
+  const base = c[sum.indexOf(Math.min(...sum))], rest = [...c]; rest.splice(c.indexOf(base), 1);
+  // 기준과 절반 넘게 다른 것(통째로 깨진 것)은 투표에서 뺌
+  const al = rest.map(x => alignTo(base, x)).filter(x => x.dist <= base.length * 0.5);
+  if (al.length < 2) return base;
+  const need = Math.floor((al.length + 1) / 2) + 1, A = [...base];
+  const top = arr => { const m = new Map(); for (const x of arr) m.set(x, (m.get(x) || 0) + 1); return [...m].sort((p, q) => q[1] - p[1])[0]; };
+  let out = '';
+  for (let i = 0; i <= A.length; i++) {
+    const [iv, inum] = top([...al.map(x => x.ins[i]), '']);
+    if (iv && iv.trim() && inum >= need) out += iv;
+    if (i < A.length) { const [v, k] = top([A[i], ...al.map(x => x.sub[i])]); out += k >= need && A[i] !== ' ' ? v : A[i]; }
+  }
+  return out;
+}
+
+// 한글 전용 OCR은 영어를 낼 수 없어 "a동"→"3동", "CU"→"04", "PC"→"00"이 됨. 한글+영어로 읽은 값에서 영어 자리만 가져옴
+export function latinFix(kor, mix) {
+  if (!kor || !mix || !/[A-Za-z]/.test(mix)) return kor;
+  const { sub, ins, dist } = alignTo(kor, mix), A = [...kor];
+  if (dist > kor.length * 0.5) return kor;
+  let out = '', i = 0;
+  while (i < A.length) {
+    if (!/[A-Za-z]/.test(sub[i] + ins[i]) || /[A-Za-z]/.test(A[i])) { out += A[i]; i++; continue; }
+    // 서로 다른 구간을 통째로 봄
+    let k = i, lat = '', hang = 0;
+    while (k < A.length && sub[k] !== A[k]) { lat += ins[k] + sub[k]; if (/[가-힣]/.test(A[k])) hang++; k++; }
+    const seg = A.slice(i, k).join(''), L = lat.trim();
+    // "04옆" ↔ "CU옆": 깨진 숫자·기호 자리만 같은 글자 수의 영어로
+    const mixd = seg.match(/^([^가-힣\s]{2,4})([가-힣]{0,2})$/), cap = L.match(/^[A-Z]{2,}/);
+    if (mixd && cap && cap[0].length >= mixd[1].length) { out += L.slice(0, mixd[1].length) + mixd[2]; i = k; continue; }
+    const block = k === i + 1 && /^[A-Za-z]$/.test(L) && A[k] === '동' && /[\d&^]/.test(seg); // "3동" ↔ "a동"
+    // 영어 2글자 이상 + 한글 결과 쪽이 숫자·기호(깨진 흔적)일 때만
+    if (block || (/^[A-Za-z0-9]{2,6}$/.test(L) && /[A-Za-z]{2}/.test(L) && hang === 0)) out += L; else out += seg;
+    i = Math.max(k, i + 1);
+  }
+  return out;
+}
+
+/* ---------- 정산 표: 의심스러운 줄의 칸만 다시 읽은 글자 → 값 (규칙을 모두 통과할 때만) ---------- */
+export function rereadMoney(text) {
+  const ls = String(text || '').split('\n').map(x => x.replace(/\s+/g, '')).filter(x => /\d|[()Oo]/.test(x));
+  if (ls.length !== 3) return null;
+  const v = ls.map(l => { const m = l.match(/(?<![\d,])(?:0|\d{1,3}(?:,\d{3})*)$/); return m ? Number(m[0].replace(/,/g, '')) : null; });
+  const [s, t, m] = v;
+  if (v.some(x => x == null) || s < 1000) return null;
+  return Math.abs(t - Math.round(s / 10)) <= 1 && (s + t) % 1000 === 0 && m <= s && m % 1000 === 0 ? { sales: s, vat: t, material: m } : null;
+}
+export function rereadLeft(text) {
+  const t = String(text || '');
+  return { order_no: (t.match(/(?<!\d)(\d{6})(?!\d)/) || [])[1] || null, date: parseDate(t) };
+}
+
+// 두 글자열이 얼마나 다른지 (0 = 같음, 1 = 전혀 다름)
+export const textDiff = (a, b) => (a && b ? alignTo(a, b).dist / Math.max([...a].length, [...b].length) : 1);

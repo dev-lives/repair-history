@@ -2,7 +2,12 @@ import { dedupRoad } from './juso.js';
 import { blobToBase64 } from './image.js';
 
 const PROMPT = `이 이미지는 컴닥터 출장수리 업무폰 앱의 화면이다.
-휴대폰 화면 캡처일 수도 있고, 다른 폰 카메라로 화면을 찍은 사진일 수도 있다(기울어짐, 빛 반사, 모아레 무늬가 있을 수 있음).
+휴대폰 화면 캡처이거나, 다른 폰 카메라로 찍은 화면을 반듯하게 편 사진이다(빛 반사, 모아레 무늬, 얼룩이 있을 수 있음).
+
+읽는 원칙
+- 보이는 글자를 그대로 옮긴다. 오타나 이상한 낱말도 고치지 않는다 (예: "256asd", "피워불량", "R060ti"는 그대로).
+- 숫자는 한 자리씩 확인한다. 특히 0/6/8, 1/7, 3/8, 5/6을 구별한다.
+- 같은 숫자가 화면 두 곳에 나오면(접번과 문자 칸 코드 등) 각각 보이는 대로 따로 읽는다. 한쪽에 맞춰 고치지 않는다.
 
 JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 쓰지 않는다.
 
@@ -28,7 +33,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 안 보이거나 흐린 값은 null.
 
 [단건] 형식:
-{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","result":null,"amount":null}
+{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","result":null,"amount":null,"table_codes":[]}
 
 [단건] 규칙:
 - screen_type: 상단에 "오더 정보 : 숫자"가 있는 접수 화면이면 "order",
@@ -50,14 +55,16 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 
 [접수 화면일 때]
 - address: 화면 위쪽 "오더 정보" 바로 아래의 "접수 주소 :" 뒤 텍스트 전체만 쓴다. 여러 줄이면 화면 폭 때문에 글자 단위로 끊긴 것이므로 공백 없이 바로 이어붙인다 (예: "8-15 정" + "육점 옆" → "8-15 정육점 옆"). 생략하거나 가리지 않는다.
+  단, 건물번호로 줄이 끝나고 다음 줄이 건물 이름이면 한 칸 띄운다 ("10번길 13" + "행복빌라" → "10번길 13 행복빌라"). 영문은 대소문자까지 그대로 ("CU옆", "a동", "SK").
   그 아래 "기사 입력 주소" 칸의 "기사입력 주소.", "나머지 주소"는 빈 입력칸의 안내 문구이므로 주소로 쓰지 않는다.
 - phone_last4: "대표전화" 아래 번호의 마지막 4자리 숫자만. 번호가 여러 개면 010으로 시작하는 번호를 고르고, 010이 없으면 첫 번호. "기사추가전화" 칸의 번호는 쓰지 않는다.
 - tech_address: "기사 입력 주소 ▼" 아래 입력칸에 기사가 넣은 주소(첫 칸 + "나머지 주소" 칸에 글자가 있으면 공백으로 이어서). 칸이 회색 안내 문구("기사입력 주소", "나머지 주소")뿐이면 null.
-- symptom: "증상확인" 버튼 왼쪽 입력칸의 텍스트.
+- symptom: "증상확인" 버튼 왼쪽 입력칸의 텍스트를 입력된 그대로(끝의 동그라미 i 아이콘은 빼고). 칸이 비어 있으면 null.
 - 화면 하단 "오더내역" 표의 주소·날짜·문구는 address 등에 쓰지 않는다 (본문 주소는 짧게 줄인 사본이다).
-- 단, 금액은 확인한다: 오더내역 본문 맨 앞 "2_4749 00:00…" 같은 코드에서 '_' 뒤 4자리가 order_no의 뒤 4자리와 같으면
-  같은 오더다. 그 행의 "총매출액+부가세"가 0보다 크면 (예: ₩220,000) amount에 그 금액(원 단위 정수)을 넣는다.
+- 단, 금액은 확인한다: 오더내역 본문 맨 앞 코드(아래 table_codes)의 4자리가 order_no의 뒤 4자리와 같으면
+  같은 오더다. 그 행의 "총매출액+부가세"가 0보다 크면 (예: ₩220,000, 화면 오른쪽 끝에 붙어 마지막 0이 일부 잘려 보일 수 있음) amount에 그 금액(원 단위 정수)을 넣는다.
   ₩0이거나 4자리가 다르면 amount는 null.
+- table_codes: 오더내역 본문마다 시각 앞에 있는 4자리 코드를 위에서부터 보이는 그대로 ("2_4749 00:00…" → "4749", "5685ⓟ00:00…" → "5685", "ⓟ숨고4_5098 ⓢ00:00…" → "5098"). 없으면 [].
 - 접수 화면에서 result는 null. amount는 위 오더내역 규칙으로만 넣는다.
 
 [공통]
@@ -66,7 +73,18 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 
 export async function extract(blob, { apiKey, model }) {
   const data = await blobToBase64(blob);
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  const body = JSON.stringify({
+    model,
+    max_tokens: 8192, // 정산 표 10행이 다 들어가고도 남게 (잘리면 JSON이 깨짐)
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+        { type: 'text', text: PROMPT },
+      ],
+    }],
+  });
+  const call = () => fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -74,23 +92,17 @@ export async function extract(blob, { apiKey, model }) {
       'anthropic-version': '2023-06-01',
       'anthropic-dangerous-direct-browser-access': 'true',
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: 4096, // 정산 표는 10행 이상이 나올 수 있음
-      messages: [{
-        role: 'user',
-        content: [
-          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
-          { type: 'text', text: PROMPT },
-        ],
-      }],
-    }),
+    body,
   });
+  let res = await call();
+  // 잠깐 붐비는 오류(429·5xx)는 한 번 더. 바로 무료 OCR로 넘어가면 판독률이 크게 떨어짐
+  if (res.status === 429 || res.status >= 500) { await new Promise(r => setTimeout(r, 2000)); res = await call(); }
   if (!res.ok) {
     const t = await res.text().catch(() => '');
     throw new Error(`API ${res.status} ${t.slice(0, 160)}`);
   }
   const json = await res.json();
+  if (json.stop_reason === 'max_tokens') throw new Error('응답이 중간에 잘림');
   const text = (json.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
   const m = text.match(/\{[\s\S]*\}/);
   if (!m) throw new Error('응답에서 JSON을 찾지 못함');
@@ -113,6 +125,11 @@ export function normalize(o = {}) {
   for (const f of ['address', 'tech_address', 'symptom', 'result']) r[f] = clean(o[f]);
   r.amount = parseAmount(o.amount);
   if (r.screen_type === 'order' && r.amount === 0) r.amount = null;
+  // 교차 확인 (무료 OCR 경로와 같은 기준): 걸리면 노란 칸
+  r.unsure = [];
+  const codes = (Array.isArray(o.table_codes) ? o.table_codes : []).map(c => String(c ?? '').replace(/\D/g, '').slice(-4)).filter(c => c.length === 4);
+  if (r.order_no && (r.order_no.length !== 6 || (codes.length && !codes.includes(r.order_no.slice(-4))))) r.unsure.push('order_no');
+  if (r.amount != null && r.amount % 1000 !== 0) r.unsure.push('amount');
   return r;
 }
 
@@ -121,7 +138,7 @@ function normalizeSettlement(o) {
   const num = v => (v == null || v === '' ? null : parseAmount(v));
   const PAY = ['카드', '통장', '현금', '미수'];
   const rows = (o.rows || []).map(x => {
-    const sales = num(x.sales), vat = num(x.vat), material = num(x.material);
+    const sales = num(x.sales), vat = num(x.vat); let material = num(x.material);
     const order_no = clean(x.order_no)?.replace(/\D/g, '') || null;
     const visit_date = /^\d{4}-\d{2}-\d{2}$/.test(clean(x.visit_date) || '') ? x.visit_date : null;
     const pay = clean(x.pay_method);
@@ -129,8 +146,11 @@ function normalizeSettlement(o) {
     const flags = [];
     if (!order_no || order_no.length !== 6) flags.push('접번 확인');
     if (sales == null || vat == null) flags.push('금액 확인');
-    else if (vat !== Math.round(sales / 10)) flags.push('부가세 10% 아님');
-    if (material == null) flags.push('자재 확인');
+    else if (Math.abs(vat - Math.round(sales / 10)) > 1) flags.push('부가세 10% 아님');
+    else if ((sales + vat) % 1000 !== 0) flags.push('금액 확인'); // 처리금액은 천 원 단위
+    // 자재비는 매출보다 클 수 없고 천 원 단위 (무료 OCR 경로와 같은 검사)
+    if (material != null && sales != null && material > sales) material = null;
+    if (material == null || material % 1000 !== 0) flags.push('자재 확인');
     if (!visit_date) flags.push('방문일 확인');
     if (!pay_method) flags.push('결제 확인');
     // 앞에 남은 표식·채널·코드·시각("ⓝ내방", "4_5747 00:00")은 지움
@@ -138,12 +158,31 @@ function normalizeSettlement(o) {
       .replace(/^[\sⓟⓝⓢⓒ]*(?:숨고|내방)?[\sⓟⓝⓢⓒ]*(?:\d_?)?(?:\d{4})?[\sⓟⓝⓢⓒ]*(?:\d{1,2}:\d{2})?[\sⓟⓝⓢⓒ]*/, '').trim() || null;
     const addrClean = address ? dedupRoad(address) : null;
     const code4 = (clean(x.code) || '').replace(/\D/g, '').slice(-4);
+    // 접번과 문자 칸 코드가 어긋나면 둘 중 하나를 잘못 읽은 것
+    if (order_no?.length === 6 && code4.length === 4 && order_no.slice(-4) !== code4) flags.push('접번 확인');
     const action = clean(x.action);
     // "PC콜", "ⓟⓒ", "ⓟ", "p" 같은 표기도 받음
     const ct = (clean(x.call_type) || '').replace(/[ⓟⓅ]/g, 'P').replace(/[ⓝⓃ]/g, 'N').replace(/[ⓒⒸ]/g, 'C').toUpperCase().replace(/콜/g, '').replace(/\s/g, '');
     const call_type = ct === 'PC' || ct === 'CP' ? 'PC' : ct === 'P' || ct === 'N' ? ct : null;
     return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address: addrClean, addr_raw: address, action, call_type,
              amount: sales != null && vat != null ? sales + vat : null, flags };
+  });
+  // 같은 표의 접번은 15일 안의 오더라 서로 가까움 → 가운데 값에서 3000 넘게 떨어지면 의심
+  const nos = rows.map(r => Number(r.order_no)).filter(Boolean).sort((a, b) => a - b), mid = nos[Math.floor(nos.length / 2)];
+  for (const r of rows) if (r.order_no && nos.length >= 3 && Math.abs(Number(r.order_no) - mid) > 3000 && !r.flags.includes('접번 확인')) r.flags.push('접번 확인');
+  // 같은 접번이 두 번 나오면 한 줄은 잘못 읽은 것
+  for (const r of rows) if (r.order_no && rows.filter(x => x.order_no === r.order_no).length > 1 && !r.flags.includes('접번 확인')) r.flags.push('접번 확인');
+  // 방문일은 한 방향으로만 이어짐(지난정산 최근순, 처리실적 오래된순). 앞뒤와 순서가 안 맞거나 미래·두 달 전이면 비움
+  const ds = rows.map(r => r.visit_date), v = ds.filter(Boolean);
+  const asc = v.slice(1).filter((d, i) => d > v[i]).length > v.slice(1).filter((d, i) => d < v[i]).length;
+  const bad = (a, b) => (asc ? a > b : a < b); // a가 앞줄인데 순서가 뒤집힘
+  const now = globalThis.__today ? Date.parse(globalThis.__today) : Date.now();
+  rows.forEach((r, i) => {
+    if (!r.visit_date) return;
+    const prev = ds.slice(0, i).reverse().find(Boolean), next = ds.slice(i + 1).find(Boolean), t = Date.parse(r.visit_date + 'T00:00:00');
+    if (!(t <= now + 86400000) || t < now - 62 * 86400000 || (prev && bad(prev, r.visit_date)) || (next && bad(r.visit_date, next))) {
+      r.visit_date = null; r.flags.push('방문일 확인');
+    }
   });
   return { screen_type: 'settlement', rows, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };
 }
