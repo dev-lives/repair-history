@@ -16,11 +16,12 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 그 외 화면은 아래 [단건] 형식으로 출력한다.
 
 [정산 표] 형식:
-{"screen_type":"settlement","rows":[{"order_no":"594310","code":"4310","call_type":null,"visit_date":"2026-12-02","address":"범안로133 보람월드프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}]}
+{"screen_type":"settlement","row_count":10,"rows":[{"order_no":"594310","code":"4310","call_type":null,"visit_date":"2026-12-02","address":"범안로133 보람월드프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}]}
 - 표의 행마다 하나씩, 위에서 아래 순서로.
 - order_no: 첫 칸 위쪽 6자리 접번. visit_date: 그 아래 날짜(26.12.02 → 2026-12-02).
 - code: "문자" 칸 맨 앞 코드의 4자리 숫자 (예: "1_4310 00:00…" → "4310", "6075ⓟ00:00…" → "6075"). 접번과 따로, 보이는 그대로 읽는다.
 - 접번·날짜가 잘려 안 보이는 줄도 행으로 넣되 그 값은 null.
+- row_count: 표에서 접번이 보이는 줄 수. rows에는 그 줄을 하나도 빠뜨리지 않고 위에서부터 모두 넣는다.
 - call_type: "문자" 칸 시각 앞의 동그라미 표식. ⓟ만 있으면 "P", ⓟⓒ(또는 ⓒ)이면 "PC", ⓝ이면 "N", 표식이 없으면 null.
   (ⓢ, "숨고"·"내방" 같은 글자는 콜 구분이 아님. 예: "5685ⓟ00:00…" → "P", "5864ⓟⓒ00:00…" → "PC", "ⓝ내방2_4054 00:00…" → "N", "1_4310 00:00…" → null)
 - 금액 칸은 세 줄이다: 첫째 줄 매출, 둘째 줄 부가세, 셋째 줄 자재금액. 모두 원 단위 정수 (₩0 → 0).
@@ -71,11 +72,41 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 화면 상단의 기사 실적 정보(목표금액, 달성율, 순위 등)는 어떤 항목에도 넣지 않는다.
 - 글자가 흐리거나 잘려서 확실하지 않은 값은 추측하지 말고 null.`;
 
+// 한 번 부름. 걸린 시간이 길면 끊음 (현장에서 인터넷이 끊기면 끝없이 기다리던 문제)
+const TIMEOUT_MS = 90000;
+async function callOnce(payload, apiKey) {
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), globalThis.__aiTimeout || TIMEOUT_MS);
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      signal: ac.signal,
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => '');
+      throw Object.assign(new Error(`API ${res.status} ${t.slice(0, 160)}`), { status: res.status, detail: t });
+    }
+    return await res.json();
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error('시간 초과');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
 export async function extract(blob, { apiKey, model }) {
   const data = await blobToBase64(blob);
-  const body = JSON.stringify({
+  const payload = {
     model,
-    max_tokens: 8192, // 정산 표 10행이 다 들어가고도 남게 (잘리면 JSON이 깨짐)
+    // 요즘 모델은 답하기 전에 생각을 하고, 그 분량도 이 한도에 들어감.
+    // 4096이면 정산 표 10줄에서 답이 중간에 잘려 무료 OCR로 넘어갈 수 있었음 → 넉넉히
+    max_tokens: 16000,
+    output_config: { effort: 'medium' },
     messages: [{
       role: 'user',
       content: [
@@ -83,30 +114,28 @@ export async function extract(blob, { apiKey, model }) {
         { type: 'text', text: PROMPT },
       ],
     }],
-  });
-  const call = () => fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    },
-    body,
-  });
-  let res = await call();
-  // 잠깐 붐비는 오류(429·5xx)는 한 번 더. 바로 무료 OCR로 넘어가면 판독률이 크게 떨어짐
-  if (res.status === 429 || res.status >= 500) { await new Promise(r => setTimeout(r, 2000)); res = await call(); }
-  if (!res.ok) {
-    const t = await res.text().catch(() => '');
-    throw new Error(`API ${res.status} ${t.slice(0, 160)}`);
+  };
+  let last;
+  for (let tries = 0; tries < 3; tries++) {
+    try {
+      const json = await callOnce(payload, apiKey);
+      if (json.stop_reason === 'max_tokens') { payload.output_config = { effort: 'low' }; throw new Error('응답이 중간에 잘림'); }
+      const text = (json.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
+      const m = text.match(/\{[\s\S]*\}/);
+      if (!m) throw new Error('응답에서 JSON을 찾지 못함');
+      let o;
+      try { o = JSON.parse(m[0]); } catch { throw new Error('응답 JSON이 깨짐'); }
+      return normalize(o);
+    } catch (e) {
+      last = e;
+      // 설정 항목을 모르는 모델이면 빼고 다시
+      if (e.status === 400 && payload.output_config && /output_config|effort/i.test(e.detail || '')) { delete payload.output_config; continue; }
+      // 키·크레딧·요청 오류는 다시 해도 같음. 시간 초과를 또 기다리게 하지도 않음
+      if ((e.status && e.status !== 429 && e.status < 500) || e.message === '시간 초과' || tries >= 1) break;
+      await new Promise(r => setTimeout(r, 2000)); // 인터넷 순간 끊김·혼잡(429·5xx)·잘린 응답은 한 번 더
+    }
   }
-  const json = await res.json();
-  if (json.stop_reason === 'max_tokens') throw new Error('응답이 중간에 잘림');
-  const text = (json.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
-  const m = text.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error('응답에서 JSON을 찾지 못함');
-  return normalize(JSON.parse(m[0]));
+  throw last;
 }
 
 const clean = v => {
@@ -172,19 +201,35 @@ function normalizeSettlement(o) {
   for (const r of rows) if (r.order_no && nos.length >= 3 && Math.abs(Number(r.order_no) - mid) > 3000 && !r.flags.includes('접번 확인')) r.flags.push('접번 확인');
   // 같은 접번이 두 번 나오면 한 줄은 잘못 읽은 것
   for (const r of rows) if (r.order_no && rows.filter(x => x.order_no === r.order_no).length > 1 && !r.flags.includes('접번 확인')) r.flags.push('접번 확인');
-  // 방문일은 한 방향으로만 이어짐(지난정산 최근순, 처리실적 오래된순). 앞뒤와 순서가 안 맞거나 미래·두 달 전이면 비움
-  const ds = rows.map(r => r.visit_date), v = ds.filter(Boolean);
-  const asc = v.slice(1).filter((d, i) => d > v[i]).length > v.slice(1).filter((d, i) => d < v[i]).length;
-  const bad = (a, b) => (asc ? a > b : a < b); // a가 앞줄인데 순서가 뒤집힘
+  // 방문일은 한 방향으로만 이어짐(지난정산 최근순, 처리실적 오래된순). 미래·두 달 전이거나 순서를 깨는 줄만 비움
   const now = globalThis.__today ? Date.parse(globalThis.__today) : Date.now();
-  rows.forEach((r, i) => {
-    if (!r.visit_date) return;
-    const prev = ds.slice(0, i).reverse().find(Boolean), next = ds.slice(i + 1).find(Boolean), t = Date.parse(r.visit_date + 'T00:00:00');
-    if (!(t <= now + 86400000) || t < now - 62 * 86400000 || (prev && bad(prev, r.visit_date)) || (next && bad(r.visit_date, next))) {
-      r.visit_date = null; r.flags.push('방문일 확인');
+  const drop = r => { r.visit_date = null; r.flags.push('방문일 확인'); };
+  for (const r of rows) {
+    if (!r.visit_date) continue;
+    const t = Date.parse(r.visit_date + 'T00:00:00');
+    if (!(t <= now + 86400000) || t < now - 62 * 86400000) drop(r);
+  }
+  const keep = new Set(longestOrdered(rows.filter(r => r.visit_date)));
+  for (const r of rows) if (r.visit_date && !keep.has(r)) drop(r);
+  // 화면에 보이는 줄 수보다 적게 읽었으면 알림
+  const missing = Math.max(0, (parseAmount(o.row_count) || 0) - rows.length);
+  return { screen_type: 'settlement', rows, missing, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };
+}
+
+// 날짜가 한 방향(오름 또는 내림)으로 이어지는 가장 긴 묶음 — 여기서 빠진 줄이 잘못 읽은 줄.
+// (앞뒤 줄과만 비교하면 한 줄이 틀렸을 때 맞는 이웃 줄까지 지워짐)
+function longestOrdered(rs) {
+  const run = ok => {
+    const L = rs.map(() => 1), P = rs.map(() => -1); let end = -1;
+    for (let i = 0; i < rs.length; i++) {
+      for (let j = 0; j < i; j++) if (ok(rs[j].visit_date, rs[i].visit_date) && L[j] + 1 > L[i]) { L[i] = L[j] + 1; P[i] = j; }
+      if (end < 0 || L[i] > L[end]) end = i;
     }
-  });
-  return { screen_type: 'settlement', rows, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };
+    const out = []; for (let i = end; i >= 0; i = P[i]) out.push(rs[i]);
+    return out;
+  };
+  const down = run((a, b) => a >= b), up = run((a, b) => a <= b);
+  return down.length >= up.length ? down : up;
 }
 
 export function parseAmount(v) {

@@ -717,7 +717,12 @@ $('#batchList').addEventListener('input', async e => {
   }
   else {
     r[k] = e.target.value.trim() || null;
-    if (k === 'call_type') r.call_type_manual = true;
+    if (k === 'call_type') {
+      r.call_type_manual = true; // 직접 골랐으면 확인 표시를 지움
+      r.flags = (r.flags || []).filter(f => f !== '콜 구분 확인');
+      const fl = box.querySelector('.bflags');
+      if (fl) { if (r.flags.length) fl.textContent = '확인: ' + r.flags.join(', '); else { fl.remove(); box.classList.remove('flagged'); } }
+    }
     // 일괄 화면 주소는 접번 확인용 — 고치면 다시 대조만 하고 저장은 안 함
     if (k === 'address') { r.address_manual = !!r[k] && r[k] !== r.address_ocr; r.address_ok = r.address_manual || (r[k] === r.address_ocr && !!r.address_juso); }
   }
@@ -820,7 +825,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.17-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.18-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

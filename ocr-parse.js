@@ -345,8 +345,10 @@ function parseMoney(t, expectLen = null) {
   // 글자 폭으로 짐작한 글자 수에 더 가까운 쪽을 고르고, 폭을 모르거나 똑같이 가까우면 잘못 읽은 것으로 둠
   const s0 = String(t).replace(/\s+/g, '');
   const RE_ONE = /(?<=[\\₩W#\d,])[\][|lI!](?=[\d,])/g;
-  // ₩를 1로 읽으면 "1270,000"처럼 첫 쉼표 앞이 4자리가 됨 → 업무폰 금액은 항상 세 자리마다 쉼표라 앞의 1은 ₩
-  let s = s0.replace(/^[^\d\\₩W#]*[14](?=\d{3},\d{3}(?!\d))/, '₩');
+  // 첫 쉼표 앞이 4자리("1270,000")면 ₩를 1로 읽었거나(₩270,000) 쉼표를 빠뜨린 것(₩1,270,000) — 여기서는 알 수 없음.
+  // 숫자 아닌 글자 바로 뒤에 쉼표가 오면("뻐,323,000" = ₩1,323,000) 맨 앞 숫자가 깨진 것. 둘 다 믿지 않고 그 줄만 다시 읽음
+  const headLost = /(?<!\d)\d{4},\d{3}(?!\d)/.test(s0) || /(^|[^\d])[.,]\d{3}/.test(s0);
+  let s = s0;
   if (RE_ONE.test(s)) {
     const asOne = s.replace(RE_ONE, '1'), asJunk = s.replace(RE_ONE, '');
     const dOne = expectLen ? Math.abs(asOne.length - expectLen) : 0, dJunk = expectLen ? Math.abs(asJunk.length - expectLen) : 0;
@@ -364,7 +366,7 @@ function parseMoney(t, expectLen = null) {
   // "00,000", "0,000" 처럼 0으로 시작하는 큰 숫자는 앞자리를 못 읽은 것.
   // "\/50,000" 처럼 ₩와 숫자 사이에 숫자 아닌 글자가 끼어 있으면 그 글자가 숫자를 잘못 읽은 것(₩750,000)
   // "밥]1,/42,000"처럼 숫자 덩어리가 둘 이상(사이에 잡티)이면 앞자리를 잘못 읽은 것 → 긴 쪽만 믿으면 1,742,000이 42,000이 됨(검수 2026.12.15)
-  const bad = (raw.length > 1 && raw[0] === '0') || /[\\₩W#][^\d,]+\d/.test(s) || runs.filter(x => x.replace(/,/g, '')).length > 1;
+  const bad = headLost || (raw.length > 1 && raw[0] === '0') || /[\\₩W#][^\d,]+\d/.test(s) || runs.filter(x => x.replace(/,/g, '')).length > 1;
   // "/" 한 글자만 숫자 자리에 낀 경우는 보정 후보로 남겨 둠 (예: "/50,000" → slash: "/50000")
   const sl = s.match(/[\\₩W#](\/[\d,]+)$/);
   return { raw, value, bad, slash: sl ? sl[1].replace(/,/g, '') : null };
@@ -394,15 +396,31 @@ const RE_TIME = /([0-2O][\dO])\s*[:;.：]\s*([0-5O][\dO])/;
 
 // 콜 구분: 문자 칸 시각 앞 표식. ⓟ = P콜, ⓝ = N콜, ⓟⓒ = PC콜, 없으면 일반(null) (사용자 설명 2026.12.15)
 // 한글 OCR은 ⓟ를 4자리 코드 바로 뒤 "(0)", "0)", "0.0)", "00)"처럼 닫는 괄호로 읽고, ⓟⓒ는 괄호 뒤에 글자가 더 붙음("00)5/")
-export function callTypeFromHead(head) {
-  const h = String(head || '');
-  if (/ⓝ|\([nN]\)/.test(h)) return 'N';
-  const pc = /ⓒ|©|\([cC]\)/.test(h);
-  if (/ⓟ|®|\([pP]\)/.test(h)) return pc ? 'PC' : 'P';
-  const m = h.match(/\d{4}\s*[(\[]?\s*0?\s*[.,]?\s*0?\s*[)\]](.*)$/);
-  if (m) return pc || /\S/.test(m[1]) ? 'PC' : 'P';
-  return null;
+// odd: 뭔가 찍혀 있는데 어느 표식인지 확실하지 않음 → 화면에 '콜 구분 확인' (단가가 조용히 달라지지 않게)
+export function callFromHead(head) {
+  const h = String(head || '').replace(/\s+/g, '');
+  if (/ⓝ|\([nN]\)/.test(h)) return { type: 'N', odd: false };
+  // "ⓟ숨고4_5098ⓢ", "ⓝ내방2_4054": 표식이 채널 이름 앞에 있음
+  const ch = h.match(/^(.*?)(숨고|내방)/);
+  if (ch) {
+    const pre = ch[1].replace(/[^ⓟ®()[\]{}<>?0-9a-zA-Z&]/g, '');
+    if (ch[2] === '내방') return { type: pre ? 'N' : null, odd: true };
+    return { type: pre ? 'P' : null, odd: !/ⓟ|®|[)\]]/.test(pre) };
+  }
+  const m = h.match(/^[^0-9]{0,3}(?:\d[^0-9]{0,2})?(\d{4})(.*)$/) || null;
+  // 순번 1자리 + 코드 4자리가 붙어 5자리로 읽힌 것("26691")이 보통 꼴
+  const five = h.match(/^[^0-9]{0,3}\d[^0-9]{0,2}\d{4}$/) || h.match(/^[^0-9]{0,3}\d{4}$/);
+  if (five) return { type: null, odd: false };
+  if (!m) return { type: null, odd: true };
+  const tail = m[2];
+  if (/ⓟ|®|\([pP]\)/.test(tail)) return { type: /ⓒ|©|\([cC]\)/.test(tail) ? 'PC' : 'P', odd: false };
+  const c = tail.match(/^[^)\]]*[)\]](.*)$/);
+  if (c) c[1] = c[1].replace(/^[0oO]+$/, ''); // "(8)000:00": 시각의 0이 앞에 붙은 것
+  if (c && !/</.test(c[1]) && !/</.test(tail)) return { type: c[1] ? 'PC' : 'P', odd: !!c[1] };
+  if (/<|©|ⓒ/.test(tail) && /[)\]]/.test(tail)) return { type: 'PC', odd: !c || !c[1] };
+  return { type: null, odd: true };
 }
+export const callTypeFromHead = head => callFromHead(head).type;
 const RE_JIBUN = /[가-힣]{1,6}동\s?\d{1,4}(?:-\d{1,4})?(?![\d가-힣])|[가-힣]{1,6}동\s?\d{1,4}-\d{1,4}/;
 export function parseMsgAddress(lines) {
   let ls = (Array.isArray(lines) ? lines : [lines]).map(l => String(l || '').trim()).filter(Boolean);
@@ -412,7 +430,7 @@ export function parseMsgAddress(lines) {
   if (i < 0 || ls.slice(0, i).some(l => l.replace(/\s/g, '').length > 5)) return { address: null };
   ls = ls.slice(i);
   const t = ls[0].match(RE_TIME);
-  const call_type = callTypeFromHead(ls[0].slice(0, t.index));
+  const { type: call_type, odd: call_odd } = callFromHead(ls[0].slice(0, t.index));
   const parts = [ls[0].slice(t.index + t[0].length)];
   for (const l of ls.slice(1)) { if (RE_TIME.test(l)) break; parts.push(l); } // 줄바꿈이 글자 단위라 붙여 씀
   // 글줄 끝·시작의 구두점 잡티("오정로71번길, 11")는 지우고 이음
@@ -424,8 +442,8 @@ export function parseMsgAddress(lines) {
   const head = body.slice(0, 24);
   const sp = splitAddress(head);
   // raw: 주소 꼴이 아니어도 시각 뒤 글자를 남김 — 기존 접수 기록 주소와 대조해 접번을 확인하는 데 씀(저장은 안 함)
-  if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null, raw: body || null, call_type };
-  return { address: body, raw: body, call_type };
+  if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null, raw: body || null, call_type, call_odd };
+  return { address: body, raw: body, call_type, call_odd };
 }
 
 // 정산 표 조치 칸(예: "윈설대행 17.6", "R060ti 8g/5700x/32g 264"). 입력값 그대로 저장(숫자 포함).
@@ -566,6 +584,7 @@ export function buildSettlementRows(col, lineH = 30) {
     if (!date) flags.push('방문일 확인');
 
     const pay = inBand(col.pay).map(l => parsePay(l.text)).find(Boolean) || null;
+    if (msg.call_odd !== false) flags.push('콜 구분 확인'); // 표식이 애매하거나 시각 줄을 못 읽음
     if (!pay) flags.push('결제 확인'); // 비슷하게 읽힌 경우(토지→통장 등)는 시험 248줄 중 1줄만 틀려서 표시하지 않음
 
     // 접번과 문자 코드가 어긋나면 접번을 잘못 읽은 것
@@ -984,7 +1003,7 @@ export function latinFix(kor, mix) {
 export function rereadMoney(text) {
   const ls = String(text || '').split('\n').map(x => x.replace(/\s+/g, '')).filter(x => /\d|[()Oo]/.test(x));
   if (ls.length !== 3) return null;
-  const v = ls.map(l => { const m = l.match(/(?<![\d,])(?:0|\d{1,3}(?:,\d{3})*)$/); return m ? Number(m[0].replace(/,/g, '')) : null; });
+  const v = ls.map(l => { const m = l.match(/(?<![\d,.])(?:0|\d{1,3}(?:,\d{3})*)$/); return m ? Number(m[0].replace(/,/g, '')) : null; });
   const [s, t, m] = v;
   if (v.some(x => x == null) || s < 1000) return null;
   return Math.abs(t - Math.round(s / 10)) <= 1 && (s + t) % 1000 === 0 && m <= s && m % 1000 === 0 ? { sales: s, vat: t, material: m } : null;

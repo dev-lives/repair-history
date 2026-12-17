@@ -392,7 +392,8 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       result.address = latinFix(result.address, mix);
     } catch { /* 영어 데이터를 못 받으면 한글 결과 그대로 */ }
     // 그래도 기호가 남아 있으면 영어 자리를 못 읽은 것 → 노란 칸
-    if (addressNeedsLatin(result.address)) (result.unsure ||= []).push('address');
+    // "3동 604호"처럼 한 글자 동은 a동·A동을 숫자로 읽은 것일 수 있음
+    if (addressNeedsLatin(result.address) || /\s[0-9^&]동(\s|$)/.test(result.address)) (result.unsure ||= []).push('address');
   }
 
   // 증상: 칸만 잘라 두 번 더 읽고 전체 읽기 값과 다수결. 영어(PC 등)는 한글+영어로 읽은 값에서
