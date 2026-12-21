@@ -188,3 +188,4 @@ body.camOpen { overflow: hidden; }
 
 .settle-info { cursor: pointer; } .settle-info.warn { color: #ffe08a; opacity: 1; } .settle-info.bad { color: #ffb4a8; opacity: 1; font-weight: 700; }
 .shotdate { display: block; margin-top: 10px; font-weight: 600; } .shotdate input { display: block; width: 100%; margin: 4px 0; font-size: 18px; padding: 8px; } .shotdate .muted { font-weight: 400; font-size: 13px; }
+#autoMail summary { font-weight: 700; padding: 8px 0; cursor: pointer; } .steps { padding-left: 20px; line-height: 1.6; } #reportNudge { margin: 6px 0 10px; }

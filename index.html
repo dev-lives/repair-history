@@ -43,6 +43,7 @@
         <label class="check"><input type="checkbox" id="showDone"> 완료 보기</label>
         <label class="check"><input type="checkbox" id="showCanceled"> 취소 보기</label>
       </div>
+      <button id="reportNudge" class="big" hidden></button>
       <p id="resultTitle" class="muted"></p>
       <div id="results"></div>
     </section>
@@ -118,12 +119,34 @@
 
       <h2 class="section">백업 / 복원</h2>
       <p id="backupInfo" class="muted"></p>
-      <label>백업 받을 이메일<input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
+      <label>받을 이메일 <span class="muted">(백업·월 내역 엑셀 기본 주소)</span><input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
       <button id="btnMailBackup" class="big primary">📧 메일로 백업 보내기</button>
       <p class="muted">공유창에서 Gmail을 고르면 백업 파일이 첨부된 메일 화면이 열려요.
         받는 사람 칸을 길게 눌러 붙여넣기 하세요. (이메일 주소가 복사되어 있어요)</p>
       <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
       <input id="fileRestore" type="file" accept=".json,application/json" hidden>
+
+      <h2 class="section" id="reportSection">월 내역 엑셀</h2>
+      <label>달 <span class="muted">(정산일 기준)</span><select id="repMonth"></select></label>
+      <p id="repInfo" class="muted"></p>
+      <label>받는 메일<input id="repEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
+      <button id="btnRepSend" class="big primary">📧 엑셀 메일 보내기</button>
+      <button id="btnRepSave" class="big">💾 엑셀 파일만 저장</button>
+      <details id="autoMail" class="guide">
+        <summary>바로 발송 설정 (내 구글 계정 · 선택)</summary>
+        <p class="muted">설정하면 '엑셀 메일 보내기'가 공유창 없이 바로 발송돼요. 메일은 내 구글 계정에서 나가고 파일은 어디에도 남지 않아요.</p>
+        <ol class="muted steps">
+          <li>아래 '발송 스크립트 코드 복사'를 누름</li>
+          <li>PC나 폰 브라우저에서 script.google.com → 새 프로젝트 → 원래 글을 지우고 붙여넣기</li>
+          <li>코드 위쪽 <b>TOKEN</b>의 '여기에-비밀번호'를 나만 아는 문자로 바꾸고 저장</li>
+          <li>배포 → 새 배포 → 유형 '웹 앱' → 실행: 나, 액세스: 모든 사용자 → 배포 → 권한 허용</li>
+          <li>나온 웹 앱 주소(…/exec)와 비밀번호를 아래에 넣고 '시험 발송'</li>
+        </ol>
+        <button id="btnCopyScript" class="big">📋 발송 스크립트 코드 복사</button>
+        <label>발송 주소 (…/exec)<input id="setScriptUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>
+        <label>발송 비밀번호 <span class="muted">(스크립트의 TOKEN과 같게)</span><input id="setScriptToken" type="password" autocomplete="off"></label>
+        <button id="btnTestScript" class="big">✉️ 시험 발송</button>
+      </details>
       <p id="appVersion" class="muted version"></p>
     </section>
   </main>

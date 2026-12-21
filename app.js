@@ -6,9 +6,10 @@ import { checkPhoto, MIN_PX, MIN_SHARP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
-import { monthStats, earnOf, isSettled, recordTime as _rt } from './stats.js';
+import { monthStats, earnOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
+import { reportMonths, buildMonthReport, shareReport, downloadFile, sendReportByScript } from './report.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
@@ -392,6 +393,7 @@ q.addEventListener('input', () => {
 async function refreshEarn() {
   const all = await allRecords();
   const s = monthStats(all);
+  refreshReportNudge(all);
   // 빠짐 방지: 마지막 정산 촬영일과, 정산 화면에 아직 안 나온 오더
   const last = [localStorage.lastSettleShot, ...all.map(r => r.settle_seen)].filter(Boolean).sort().pop();
   const days = last ? Math.round((Date.parse(today()) - Date.parse(last)) / 86400e3) : null;
@@ -845,8 +847,106 @@ function openSettings() {
   $('#setModel').value = settings.model;
   $('#setEngine').value = settings.engine;
   $('#setEmail').value = localStorage.getItem('backupEmail') || '';
+  $('#setScriptUrl').value = localStorage.getItem('mailScriptUrl') || '';
+  $('#setScriptToken').value = localStorage.getItem('mailScriptToken') || '';
   updateBackupInfo();
+  fillReport();
   go('viewSettings');
+}
+
+/* ---------- 월 내역 엑셀 (정산일 기준) ---------- */
+const ymNow = (k = 0) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + k); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+const ymLabel = m => `${m.slice(0, 4)}년 ${Number(m.slice(5))}월`;
+const scriptCfg = () => ({ url: ($('#setScriptUrl').value || localStorage.getItem('mailScriptUrl') || '').trim(),
+                           token: ($('#setScriptToken').value || localStorage.getItem('mailScriptToken') || '').trim() });
+async function fillReport(pick) {
+  const months = await reportMonths(), sel = $('#repMonth');
+  sel.innerHTML = months.map(m => `<option value="${m}">${ymLabel(m)}${localStorage.getItem('reportSent_' + m) ? ' (보냄)' : ''}</option>`).join('');
+  sel.value = pick && months.includes(pick) ? pick : months[0];
+  // 받는 메일: 설정에 저장한 주소가 기본
+  $('#repEmail').value = localStorage.getItem('backupEmail') || '';
+  updateRepInfo();
+}
+async function updateRepInfo() {
+  const r = await buildMonthReport($('#repMonth').value);
+  $('#repInfo').textContent = `${r.month}: 기록 ${r.count}건 · 기사순익 ${won(r.stats.earn)} · 단가 ${r.stats.unitPrice != null ? won(r.stats.unitPrice) : '-'}`
+    + (r.pending ? ` · 정산 전 ${r.pending}건` : '');
+  const c = scriptCfg();
+  $('#btnRepSend').textContent = c.url && c.token ? '📧 엑셀 메일 바로 발송' : '📧 엑셀 메일 보내기 (공유창)';
+}
+$('#repMonth').onchange = updateRepInfo;
+$('#setScriptUrl').oninput = $('#setScriptToken').oninput = () => {
+  localStorage.setItem('mailScriptUrl', $('#setScriptUrl').value.trim());
+  localStorage.setItem('mailScriptToken', $('#setScriptToken').value.trim());
+  updateRepInfo();
+};
+const validEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+function reportEmail() {
+  const email = $('#repEmail').value.trim();
+  if (!validEmail(email)) { toast('받는 메일 주소를 확인해 주세요'); $('#repEmail').focus(); return null; }
+  if (!localStorage.getItem('backupEmail')) { localStorage.setItem('backupEmail', email); $('#setEmail').value = email; } // 처음 쓴 주소는 기본 주소로
+  return email;
+}
+$('#btnRepSend').onclick = async () => {
+  const email = reportEmail(); if (!email) return;
+  const month = $('#repMonth').value;
+  busy(true, '엑셀 만드는 중…');
+  let r;
+  try { r = await buildMonthReport(month); } catch (e) { busy(false); toast('엑셀을 못 만들었어요: ' + e.message, 4000); return; }
+  const c = scriptCfg();
+  if (c.url && c.token) {
+    busy(true, '메일 보내는 중…');
+    try {
+      const out = await sendReportByScript(r, { ...c, email });
+      busy(false);
+      localStorage.setItem('reportSent_' + month, String(Date.now()));
+      toast(`${email}(으)로 ${r.month} 내역을 보냈어요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 4000);
+      fillReport(month); refreshHome();
+      return;
+    } catch (e) {
+      busy(false);
+      if (!confirm(`바로 발송이 안 됐어요.\n${e.message}\n\n공유창(Gmail)으로 보낼까요?`)) return;
+    }
+  }
+  busy(false);
+  const how = await shareReport(r, email);
+  if (how === 'cancel') return;
+  localStorage.setItem('reportSent_' + month, String(Date.now()));
+  if (how === 'share') toast('Gmail을 고르고, 받는 사람 칸을 길게 눌러 붙여넣기 하세요. (주소가 복사되어 있어요)', 5000);
+  fillReport(month); refreshHome();
+};
+$('#btnRepSave').onclick = async () => {
+  try { downloadFile((await buildMonthReport($('#repMonth').value)).file); toast('다운로드 폴더에 저장했어요'); }
+  catch (e) { toast('엑셀을 못 만들었어요: ' + e.message, 4000); }
+};
+$('#btnCopyScript').onclick = async () => {
+  try {
+    const code = await (await fetch('mail-script.gs', { cache: 'no-store' })).text();
+    await navigator.clipboard.writeText(code);
+    toast('발송 스크립트 코드를 복사했어요. script.google.com 새 프로젝트에 붙여넣으세요.', 4000);
+  } catch { toast('복사를 못 했어요. 다시 눌러 주세요.'); }
+};
+$('#btnTestScript').onclick = async () => {
+  const email = reportEmail(); if (!email) return;
+  const c = scriptCfg();
+  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(c.url)) { toast('발송 주소는 https://script.google.com/… 으로 시작해서 /exec 로 끝나야 해요', 4000); return; }
+  if (!c.token) { toast('발송 비밀번호를 넣어 주세요'); return; }
+  busy(true, '시험 발송 중…');
+  try {
+    const r = await buildMonthReport($('#repMonth').value);
+    r.month = '[시험] ' + r.month;
+    const out = await sendReportByScript(r, { ...c, email });
+    toast(`시험 메일을 보냈어요. 메일함을 확인해 주세요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 5000);
+  } catch (e) { toast('시험 발송 실패: ' + e.message, 6000); }
+  finally { busy(false); }
+};
+// 첫 화면: 달이 바뀐 뒤 7일 동안, 지난달 내역을 아직 안 보냈으면 알려 줌
+async function refreshReportNudge(all) {
+  const prev = ymNow(-1), b = $('#reportNudge');
+  const has = all.some(r => { const d = new Date(settleTimeOf(r)); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === prev; });
+  b.hidden = !(new Date().getDate() <= 7 && has && !localStorage.getItem('reportSent_' + prev));
+  b.textContent = `📊 ${ymLabel(prev)} 내역 엑셀 보내기 ›`;
+  b.onclick = async () => { openSettings(); await fillReport(prev); $('#reportSection').scrollIntoView(); };
 }
 
 async function updateBackupInfo() {
@@ -893,6 +993,8 @@ $('#btnSaveSettings').onclick = () => {
   localStorage.setItem('model', $('#setModel').value);
   localStorage.setItem('engine', $('#setEngine').value);
   localStorage.setItem('backupEmail', $('#setEmail').value.trim());
+  localStorage.setItem('mailScriptUrl', $('#setScriptUrl').value.trim());
+  localStorage.setItem('mailScriptToken', $('#setScriptToken').value.trim());
   toast('설정을 저장했어요');
   backToHome();
 };
@@ -900,7 +1002,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
