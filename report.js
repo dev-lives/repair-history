@@ -247,9 +247,15 @@ export async function sendReportByScript(r, { url, token, email }) {
 }
 
 // 구글 Apps Script 발송 코드 (앱 안에 넣어 둠: 파일을 내려받는 사이 복사 권한이 사라져 '아무 반응 없음'이 되던 문제, 12.21-7)
-export const MAIL_SCRIPT = `// 수리이력 앱 → 내 Gmail로 엑셀 발송 (Google Apps Script 웹 앱)
-// 배포 → 새 배포 → 유형: 웹 앱 → 실행: 나 / 액세스: 모든 사용자 → 배포 → 권한 허용
-// 나온 웹 앱 주소(…/exec)를 앱 설정 5번 칸에 붙여넣기
+export const MAIL_SCRIPT = `// ===== 수리이력 앱 → 내 Gmail로 엑셀 바로 발송 (설정은 처음 한 번만) =====
+// 1. PC 브라우저에서 이 주소 열기 (구글 로그인):  https://script.google.com/home/projects/create
+// 2. 화면에 있는 글을 전부 지우고 (Ctrl+A → Delete) 이 코드 전체를 붙여넣기 → Ctrl+S 저장
+// 3. 오른쪽 위 파란 [배포] → [새 배포] → 왼쪽 톱니바퀴 → [웹 앱]
+//    '다음 사용자로 실행' = 나,  '액세스 권한이 있는 사용자' = 모든 사용자 → [배포]
+// 4. [액세스 승인] → 내 구글 계정 선택 → '확인되지 않은 앱'이 나오면 [고급] → [… (안전하지 않음)으로 이동] → [허용]
+// 5. '웹 앱' 주소 (https://script.google.com/macros/s/…/exec) 옆 [복사]
+//    → 폰 수리이력 앱 설정 → 바로 발송 설정하기 → 5번 칸에 붙여넣기 → 6번 시험 발송
+// ※ 아래 TOKEN은 앱이 만들어 넣은 발송 비밀번호예요. 구글 비밀번호가 아니고, 고치지 않아도 돼요.
 
 const TOKEN = '%TOKEN%';
 
