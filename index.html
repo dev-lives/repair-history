@@ -126,26 +126,45 @@
       <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
       <input id="fileRestore" type="file" accept=".json,application/json" hidden>
 
-      <h2 class="section" id="reportSection">월 내역 엑셀</h2>
-      <label>달 <span class="muted">(정산일 기준)</span><select id="repMonth"></select></label>
-      <p id="repInfo" class="muted"></p>
-      <label>받는 메일<input id="repEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
-      <button id="btnRepSend" class="big primary">📧 엑셀 메일 보내기</button>
-      <button id="btnRepSave" class="big">💾 엑셀 파일만 저장</button>
+      <h2 class="section" id="reportSection">월 내역 엑셀 메일</h2>
+      <div class="rstep"><b>① 어느 달?</b> <span class="muted">(정산일 기준)</span>
+        <select id="repMonth"></select>
+        <p id="repInfo" class="muted"></p></div>
+      <div class="rstep"><b>② 누구에게?</b>
+        <input id="repEmail" type="email" inputmode="email" placeholder="me@gmail.com">
+        <p class="muted">설정에 저장한 메일이 기본으로 들어가 있어요.</p></div>
+      <div class="rstep"><b>③ 보내는 방법 고르기</b>
+        <button id="btnRepSend" class="big primary">⚡ 바로 발송</button>
+        <p class="muted" id="repDirectNote">버튼 한 번이면 끝. 처음 한 번 설정이 필요해요 (아래 '바로 발송 설정하기').</p>
+        <button id="btnRepGmail" class="big">✉️ Gmail 바로 열기</button>
+        <p class="muted">받는 사람·제목은 채워져서 열려요. Gmail에서 <b>📎 → 파일 첨부 → 맨 위 '수리이력_○○○○-○○.xlsx'</b> 누르고 보내기.</p>
+        <button id="btnRepShare" class="big">📤 공유창으로 보내기</button>
+        <p class="muted">파일은 첨부돼서 열려요. <b>Gmail</b> 고르고 → 받는 사람 칸 <b>길게 눌러 붙여넣기</b> → 보내기.</p>
+        <button id="btnRepSave" class="big">💾 엑셀 파일만 저장</button></div>
+
       <details id="autoMail" class="guide">
-        <summary>바로 발송 설정 (내 구글 계정 · 선택)</summary>
-        <p class="muted">설정하면 '엑셀 메일 보내기'가 공유창 없이 바로 발송돼요. 메일은 내 구글 계정에서 나가고 파일은 어디에도 남지 않아요.</p>
-        <ol class="muted steps">
-          <li>아래 '발송 스크립트 코드 복사'를 누름</li>
-          <li>PC나 폰 브라우저에서 script.google.com → 새 프로젝트 → 원래 글을 지우고 붙여넣기</li>
-          <li>코드 위쪽 <b>TOKEN</b>의 '여기에-비밀번호'를 나만 아는 문자로 바꾸고 저장</li>
-          <li>배포 → 새 배포 → 유형 '웹 앱' → 실행: 나, 액세스: 모든 사용자 → 배포 → 권한 허용</li>
-          <li>나온 웹 앱 주소(…/exec)와 비밀번호를 아래에 넣고 '시험 발송'</li>
+        <summary>⚡ 바로 발송 설정하기 (처음 한 번, 약 10분)</summary>
+        <p class="muted">메일은 내 구글 계정(Gmail)에서 나가고, 파일은 어디에도 남지 않아요. <b>PC에서 하면 쉬워요</b> (폰이면 크롬 메뉴 → '데스크톱 사이트').</p>
+        <ol class="steps">
+          <li><button id="btnCopyScript" class="big">1. 📋 발송 코드 복사</button>
+            <span class="muted">비밀번호까지 들어간 코드가 복사돼요. PC에서 하실 거면 이 앱을 PC에서 열거나, 복사한 코드를 카톡 '나에게 보내기'로 보내세요.</span></li>
+          <li><a class="big btnlink" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">2. 🌐 구글 스크립트 새 프로젝트 열기</a>
+            <span class="muted">구글 계정으로 로그인. 화면에 있는 글을 <b>전부 지우고 붙여넣기</b> → 💾 저장(Ctrl+S).</span></li>
+          <li><b>3. 배포하기</b>
+            <span class="muted">오른쪽 위 파란 <b>배포</b> → <b>새 배포</b> → 왼쪽 톱니바퀴 → <b>웹 앱</b> →
+              '다음 사용자로 실행' = <b>나</b>, '액세스 권한' = <b>모든 사용자</b> → <b>배포</b>.</span></li>
+          <li><b>4. 권한 허용</b>
+            <span class="muted"><b>액세스 승인</b> → 내 계정 선택 → '확인되지 않은 앱' 화면이 나오면 <b>고급</b> → <b>(안전하지 않음)으로 이동</b> → <b>허용</b>.
+              (내가 만든 코드라 괜찮아요. 내 Gmail로 메일 보내는 권한만 씀)</span></li>
+          <li><b>5. 주소 넣기</b>
+            <span class="muted">'웹 앱' 주소 아래 <b>복사</b> → 여기 붙여넣기.</span>
+            <input id="setScriptUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+            <button id="btnPasteUrl" class="big">📋 붙여넣기</button></li>
+          <li><button id="btnTestScript" class="big primary">6. ✉️ 시험 발송</button>
+            <span class="muted">메일함에 '[시험]' 메일이 오면 끝. 이제 '⚡ 바로 발송'이 버튼 한 번으로 돼요.</span></li>
         </ol>
-        <button id="btnCopyScript" class="big">📋 발송 스크립트 코드 복사</button>
-        <label>발송 주소 (…/exec)<input id="setScriptUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>
-        <label>발송 비밀번호 <span class="muted">(스크립트의 TOKEN과 같게)</span><input id="setScriptToken" type="password" autocomplete="off"></label>
-        <button id="btnTestScript" class="big">✉️ 시험 발송</button>
+        <details class="adv"><summary class="muted">고급: 발송 비밀번호</summary>
+          <label>발송 비밀번호 <span class="muted">(코드의 TOKEN과 같아야 함 · 코드 복사 때 자동으로 만들어짐)</span><input id="setScriptToken" type="text" autocomplete="off"></label></details>
       </details>
       <p id="appVersion" class="muted version"></p>
     </section>

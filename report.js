@@ -208,6 +208,16 @@ export async function shareReport(r, email) {
   return 'download';
 }
 
+// Gmail(기본 메일 앱) 바로 열기: 엑셀은 다운로드 폴더에 저장하고, 받는 사람·제목·내용이 채워진 메일 화면을 엶.
+// 웹 앱에서는 메일 앱에 파일을 직접 붙일 수 없어서 첨부는 사람이 📎로 함
+export async function openGmailWithReport(r, email) {
+  const { subject, body } = mailText(r);
+  downloadFile(r.file);
+  await new Promise(res => setTimeout(res, 700)); // 저장이 시작된 뒤에 메일 앱으로
+  location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}`
+    + `&body=${encodeURIComponent(body + '\n\n(📎 → 파일 첨부 → 다운로드 → ' + r.file.name + ')')}`;
+}
+
 export function downloadFile(file) {
   const url = URL.createObjectURL(file);
   const a = Object.assign(document.createElement('a'), { href: url, download: file.name });

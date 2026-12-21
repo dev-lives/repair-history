@@ -9,7 +9,7 @@ import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, earnOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
-import { reportMonths, buildMonthReport, shareReport, downloadFile, sendReportByScript } from './report.js';
+import { reportMonths, buildMonthReport, shareReport, downloadFile, sendReportByScript, openGmailWithReport } from './report.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
@@ -871,8 +871,10 @@ async function updateRepInfo() {
   const r = await buildMonthReport($('#repMonth').value);
   $('#repInfo').textContent = `${r.month}: 기록 ${r.count}건 · 기사순익 ${won(r.stats.earn)} · 단가 ${r.stats.unitPrice != null ? won(r.stats.unitPrice) : '-'}`
     + (r.pending ? ` · 정산 전 ${r.pending}건` : '');
-  const c = scriptCfg();
-  $('#btnRepSend').textContent = c.url && c.token ? '📧 엑셀 메일 바로 발송' : '📧 엑셀 메일 보내기 (공유창)';
+  const c = scriptCfg(), ready = !!(c.url && c.token);
+  $('#btnRepSend').textContent = ready ? '⚡ 바로 발송' : '⚡ 바로 발송 (설정 필요)';
+  $('#btnRepSend').classList.toggle('primary', ready);
+  $('#repDirectNote').textContent = ready ? '버튼 한 번이면 내 Gmail에서 바로 나가요.' : '버튼 한 번이면 끝. 처음 한 번 설정이 필요해요 (아래 \'바로 발송 설정하기\').';
 }
 $('#repMonth').onchange = updateRepInfo;
 $('#setScriptUrl').oninput = $('#setScriptToken').oninput = () => {
@@ -887,33 +889,46 @@ function reportEmail() {
   if (!localStorage.getItem('backupEmail')) { localStorage.setItem('backupEmail', email); $('#setEmail').value = email; } // 처음 쓴 주소는 기본 주소로
   return email;
 }
-$('#btnRepSend').onclick = async () => {
-  const email = reportEmail(); if (!email) return;
-  const month = $('#repMonth').value;
+async function makeReport() {
   busy(true, '엑셀 만드는 중…');
-  let r;
-  try { r = await buildMonthReport(month); } catch (e) { busy(false); toast('엑셀을 못 만들었어요: ' + e.message, 4000); return; }
+  try { return await buildMonthReport($('#repMonth').value); }
+  catch (e) { toast('엑셀을 못 만들었어요: ' + e.message, 4000); return null; }
+  finally { busy(false); }
+}
+const markSent = m => { localStorage.setItem('reportSent_' + m, String(Date.now())); fillReport(m); refreshHome(); };
+// ⚡ 바로 발송 (구글 스크립트). 설정이 안 됐으면 설정 칸을 열어 줌
+$('#btnRepSend').onclick = async () => {
   const c = scriptCfg();
-  if (c.url && c.token) {
-    busy(true, '메일 보내는 중…');
-    try {
-      const out = await sendReportByScript(r, { ...c, email });
-      busy(false);
-      localStorage.setItem('reportSent_' + month, String(Date.now()));
-      toast(`${email}(으)로 ${r.month} 내역을 보냈어요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 4000);
-      fillReport(month); refreshHome();
-      return;
-    } catch (e) {
-      busy(false);
-      if (!confirm(`바로 발송이 안 됐어요.\n${e.message}\n\n공유창(Gmail)으로 보낼까요?`)) return;
-    }
+  if (!(c.url && c.token)) { $('#autoMail').open = true; $('#autoMail').scrollIntoView({ behavior: 'smooth' }); toast('처음 한 번 설정이 필요해요. 1번부터 차례로 해 주세요.', 4000); return; }
+  const email = reportEmail(); if (!email) return;
+  const month = $('#repMonth').value, r = await makeReport(); if (!r) return;
+  busy(true, '메일 보내는 중…');
+  try {
+    const out = await sendReportByScript(r, { ...c, email });
+    busy(false);
+    toast(`✅ ${email}(으)로 ${r.month} 내역을 보냈어요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 4000);
+    markSent(month);
+  } catch (e) {
+    busy(false);
+    if (confirm(`바로 발송이 안 됐어요.\n${e.message}\n\nGmail을 열어서 보낼까요?`)) { await openGmailWithReport(r, email); markSent(month); }
   }
-  busy(false);
+};
+// ✉️ Gmail 바로 열기: 엑셀은 다운로드 폴더에 저장, 받는 사람·제목·내용이 채워진 메일 화면을 엶 (첨부는 📎로)
+$('#btnRepGmail').onclick = async () => {
+  const email = reportEmail(); if (!email) return;
+  const month = $('#repMonth').value, r = await makeReport(); if (!r) return;
+  await openGmailWithReport(r, email);
+  toast(`Gmail에서 📎 → 파일 첨부 → '${r.file.name}' 고르고 보내세요.`, 6000);
+  markSent(month);
+};
+// 📤 공유창
+$('#btnRepShare').onclick = async () => {
+  const email = reportEmail(); if (!email) return;
+  const month = $('#repMonth').value, r = await makeReport(); if (!r) return;
   const how = await shareReport(r, email);
   if (how === 'cancel') return;
-  localStorage.setItem('reportSent_' + month, String(Date.now()));
-  if (how === 'share') toast('Gmail을 고르고, 받는 사람 칸을 길게 눌러 붙여넣기 하세요. (주소가 복사되어 있어요)', 5000);
-  fillReport(month); refreshHome();
+  if (how === 'share') toast('Gmail 고르고, 받는 사람 칸을 길게 눌러 붙여넣기 하세요. (주소가 복사되어 있어요)', 5000);
+  markSent(month);
 };
 $('#btnRepSave').onclick = async () => {
   try { downloadFile((await buildMonthReport($('#repMonth').value)).file); toast('다운로드 폴더에 저장했어요'); }
@@ -921,23 +936,37 @@ $('#btnRepSave').onclick = async () => {
 };
 $('#btnCopyScript').onclick = async () => {
   try {
-    const code = await (await fetch('mail-script.gs', { cache: 'no-store' })).text();
+    // 비밀번호를 앱이 만들어 코드에 넣어 줌 (직접 고칠 필요 없음)
+    let token = ($('#setScriptToken').value || '').trim();
+    if (!token) {
+      const a = new Uint8Array(12); crypto.getRandomValues(a);
+      token = 'rh-' + [...a].map(x => x.toString(36).padStart(2, '0')).join('').slice(0, 16);
+      $('#setScriptToken').value = token; localStorage.setItem('mailScriptToken', token);
+    }
+    const code = (await (await fetch('mail-script.gs', { cache: 'no-store' })).text()).replace("const TOKEN = '여기에-비밀번호';", `const TOKEN = '${token}';`);
     await navigator.clipboard.writeText(code);
-    toast('발송 스크립트 코드를 복사했어요. script.google.com 새 프로젝트에 붙여넣으세요.', 4000);
+    toast('✅ 코드를 복사했어요. 2번 버튼을 눌러 새 프로젝트에 붙여넣으세요.', 4000);
   } catch { toast('복사를 못 했어요. 다시 눌러 주세요.'); }
+};
+$('#btnPasteUrl').onclick = async () => {
+  try {
+    const t = (await navigator.clipboard.readText()).trim();
+    if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(t)) { toast('복사한 글이 웹 앱 주소(…/exec)가 아니에요. 배포 화면에서 웹 앱 주소를 복사해 주세요.', 5000); return; }
+    $('#setScriptUrl').value = t; localStorage.setItem('mailScriptUrl', t); updateRepInfo(); toast('✅ 주소를 넣었어요. 6번 시험 발송을 눌러 주세요.');
+  } catch { toast('붙여넣기 권한이 없어요. 주소 칸을 길게 눌러 붙여넣기 해 주세요.', 4000); }
 };
 $('#btnTestScript').onclick = async () => {
   const email = reportEmail(); if (!email) return;
   const c = scriptCfg();
   if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(c.url)) { toast('발송 주소는 https://script.google.com/… 으로 시작해서 /exec 로 끝나야 해요', 4000); return; }
-  if (!c.token) { toast('발송 비밀번호를 넣어 주세요'); return; }
+  if (!c.token) { toast('1번 \'발송 코드 복사\'부터 해 주세요 (비밀번호가 그때 만들어져요)', 4000); return; }
   busy(true, '시험 발송 중…');
   try {
     const r = await buildMonthReport($('#repMonth').value);
     r.month = '[시험] ' + r.month;
     const out = await sendReportByScript(r, { ...c, email });
-    toast(`시험 메일을 보냈어요. 메일함을 확인해 주세요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 5000);
-  } catch (e) { toast('시험 발송 실패: ' + e.message, 6000); }
+    toast(`✅ 시험 메일을 보냈어요. 메일함을 확인해 주세요. 이제 '⚡ 바로 발송'을 쓰면 돼요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 5000);
+  } catch (e) { toast('시험 발송 실패: ' + e.message + (/비밀번호/.test(e.message) ? ' → 1번 코드를 다시 복사해 붙여넣고, 3번 배포를 \'새 버전\'으로 다시 해 주세요.' : ''), 8000); }
   finally { busy(false); }
 };
 // 첫 화면: 달이 바뀐 뒤 7일 동안, 지난달 내역을 아직 안 보냈으면 알려 줌
@@ -1002,7 +1031,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
