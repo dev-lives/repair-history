@@ -16,9 +16,7 @@
     <h1>수리이력</h1>
     <div class="head-right">
       <button id="btnInstall" class="install" hidden>📲 앱 설치</button>
-      <button id="btnSheet" class="icon" aria-label="월별 표">📊</button>
       <button id="btnManual" class="icon" aria-label="사용 설명서">📖</button>
-      <button id="btnSettings" class="icon" aria-label="설정">⚙</button>
     </div>
   </header>
   <div id="envNotice" class="env-notice" hidden></div>
@@ -112,44 +110,13 @@
     <!-- 상세 -->
     <section id="viewDetail" hidden></section>
 
-    <!-- 설정 -->
-    <section id="viewSettings" hidden>
-      <a class="big btnlink manual" href="manual/" data-manual>📖 사용 설명서 (그림으로 따라하기)</a>
-      <label>인식 방식
-        <select id="setEngine">
-          <option value="auto">자동 (API 키 있으면 Claude, 없으면 무료 OCR)</option>
-          <option value="claude">Claude API (정확, 유료)</option>
-          <option value="ocr">무료 OCR (폰 안에서 처리, 키 불필요)</option>
-        </select>
-      </label>
-      <label>Claude API 키 (선택) <a class="help" href="manual/#api" data-manual>❓그림 설명</a><input id="setKey" type="password" placeholder="sk-ant-... 없으면 무료 OCR 사용"></label>
-      <label>Claude 모델
-        <select id="setModel">
-          <option value="claude-sonnet-5-5">Sonnet 5.5 (정확도 우선)</option>
-          <option value="claude-haiku-5-5">Haiku 5.5 (저렴·빠름)</option>
-        </select>
-      </label>
-      <p class="muted">API 키는 이 폰 안에만 저장됩니다. 촬영·캡처 사진은 인식에만 쓰고 저장하지 않습니다.</p>
-      <button id="btnSaveSettings" class="big primary">설정 저장</button>
-
-      <h2 class="section" id="installSection">앱 설치 <a class="help" href="manual/#install" data-manual>❓그림 설명</a></h2>
-      <div id="installGuide" class="guide"></div>
-      <button id="btnInstallSettings" class="big primary" hidden>📲 지금 설치하기</button>
-
-      <h2 class="section">백업 / 복원 <a class="help" href="manual/#backup" data-manual>❓그림 설명</a></h2>
-      <p id="backupInfo" class="muted"></p>
-      <label>받을 이메일 <span class="muted">(백업·월 내역 엑셀 기본 주소)</span><input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
-      <button id="btnMailBackup" class="big primary">📧 메일로 백업 보내기</button>
-      <p class="muted">공유창에서 Gmail을 고르면 백업 파일이 첨부된 메일 화면이 열려요.
-        받는 사람 칸을 길게 눌러 붙여넣기 하세요. (이메일 주소가 복사되어 있어요)</p>
-      <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
-      <input id="fileRestore" type="file" accept=".json,application/json" hidden>
-
-      <h2 class="section" id="reportSection">월 내역 엑셀 메일 <a class="help" href="manual/#report" data-manual>❓그림 설명</a></h2>
+    <!-- 보내기: 월 내역 엑셀 메일 (정식 메뉴) -->
+    <section id="viewSend" hidden>
+      <h2 class="vtitle" id="reportSection">📧 월 내역 엑셀 보내기 <a class="help" href="manual/#report" data-manual>❓그림 설명</a></h2>
       <div class="rstep"><b>① 어느 달?</b> <span class="muted">(정산일 기준)</span>
         <select id="repMonth"></select>
         <p id="repInfo" class="muted"></p>
-        <button id="btnRepList" class="big">📋 앱에서 목록으로 보기</button></div>
+        <button id="btnRepList" class="big">📅 이 달 내역 먼저 보기</button></div>
       <div class="rstep"><b>② 누구에게?</b>
         <input id="repEmail" type="email" inputmode="email" placeholder="me@gmail.com">
         <p class="muted">설정에 저장한 메일이 기본으로 들어가 있어요.</p></div>
@@ -194,11 +161,56 @@
         <details class="adv"><summary class="muted">고급: 발송 비밀번호</summary>
           <label>발송 비밀번호 <span class="muted">(코드의 TOKEN과 같아야 함 · 코드 복사 때 자동으로 만들어짐)</span><input id="setScriptToken" type="text" autocomplete="off"></label></details>
       </details>
+    </section>
+
+    <!-- 설정 -->
+    <section id="viewSettings" hidden>
+      <h2 class="vtitle">⚙ 설정</h2>
+      <a class="big btnlink manual" href="manual/" data-manual>📖 사용 설명서 (그림으로 따라하기)</a>
+      <h2 class="section first">사진 읽기 <a class="help" href="manual/#api" data-manual>❓그림 설명</a></h2>
+      <label>인식 방식
+        <select id="setEngine">
+          <option value="auto">자동 (API 키 있으면 Claude, 없으면 무료 OCR)</option>
+          <option value="claude">Claude API (정확, 유료)</option>
+          <option value="ocr">무료 OCR (폰 안에서 처리, 키 불필요)</option>
+        </select>
+      </label>
+      <label>Claude API 키 (선택)<input id="setKey" type="password" placeholder="sk-ant-... 없으면 무료 OCR 사용"></label>
+      <label>Claude 모델
+        <select id="setModel">
+          <option value="claude-sonnet-5-5">Sonnet 5.5 (정확도 우선)</option>
+          <option value="claude-haiku-5-5">Haiku 5.5 (저렴·빠름)</option>
+        </select>
+      </label>
+      <p class="muted">API 키는 이 폰 안에만 저장됩니다. 촬영·캡처 사진은 인식에만 쓰고 저장하지 않습니다.</p>
+      <h2 class="section">내 메일</h2>
+      <label>받을 이메일 <span class="muted">(백업·월 내역 엑셀 기본 주소)</span><input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
+      <button id="btnSaveSettings" class="big primary">설정 저장</button>
+
+      <h2 class="section" id="installSection">앱 설치 <a class="help" href="manual/#install" data-manual>❓그림 설명</a></h2>
+      <div id="installGuide" class="guide"></div>
+      <button id="btnInstallSettings" class="big primary" hidden>📲 지금 설치하기</button>
+
+      <h2 class="section">백업 / 복원 <a class="help" href="manual/#backup" data-manual>❓그림 설명</a></h2>
+      <p id="backupInfo" class="muted"></p>
+      <button id="btnMailBackup" class="big primary">📧 메일로 백업 보내기</button>
+      <p class="muted">공유창에서 Gmail을 고르면 백업 파일이 첨부된 메일 화면이 열려요.
+        받는 사람 칸을 길게 눌러 붙여넣기 하세요. (이메일 주소가 복사되어 있어요)</p>
+      <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
+      <input id="fileRestore" type="file" accept=".json,application/json" hidden>
+
       <p id="appVersion" class="muted version"></p>
     </section>
   </main>
 
-  <!-- 하단 고정 버튼: 한 손 엄지 위치 -->
+  <!-- 아래 메뉴: 한 손 엄지로 4칸 -->
+  <nav id="tabBar">
+    <button data-tab="viewHome"><span>🏠</span>홈</button>
+    <button data-tab="viewMonth"><span>📅</span>월별</button>
+    <button data-tab="viewSend"><span>📧</span>보내기</button>
+    <button data-tab="viewSettings"><span>⚙</span>설정</button>
+  </nav>
+  <!-- 홈: 촬영 버튼 (아래 메뉴 바로 위) -->
   <nav id="actionBar">
     <button id="btnCamera" class="big primary">📷 촬영</button>
     <button id="btnGallery" class="big">🖼 캡처 불러오기</button>

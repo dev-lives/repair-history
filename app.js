@@ -37,14 +37,29 @@ const settings = {
 let pending = null;
 
 /* ---------- 화면 전환 (안드로이드 뒤로가기 지원) ---------- */
-const VIEWS = ['viewHome', 'viewConfirm', 'viewDetail', 'viewSettings', 'viewBatch', 'viewMonth'];
+const VIEWS = ['viewHome', 'viewConfirm', 'viewDetail', 'viewSettings', 'viewBatch', 'viewMonth', 'viewSend'];
+// 아래 메뉴 4칸으로 오가는 화면
+const TABS = ['viewHome', 'viewMonth', 'viewSend', 'viewSettings'];
 function show(view) {
   for (const v of VIEWS) $('#' + v).hidden = v !== view;
   $('#actionBar').hidden = view !== 'viewHome';
+  const tab = TABS.includes(view);
+  $('#tabBar').hidden = !tab;
+  document.body.classList.toggle('tabs', tab);
+  document.body.classList.toggle('act', view === 'viewHome');
+  document.querySelectorAll('#tabBar [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === view));
   window.scrollTo(0, 0);
 }
 function go(view, extra = {}) {
   history.pushState({ view, ...extra }, '');
+  show(view);
+}
+// 메뉴 화면으로 이동: 홈에서 가면 기록을 쌓고(뒤로가기 = 홈), 메뉴끼리는 바꿔치기(뒤로가기 한 번에 홈)
+function goTab(view, extra = {}) {
+  const cur = history.state?.view || 'viewHome';
+  if (view === 'viewHome') { if (cur !== 'viewHome' && TABS.includes(cur)) history.back(); else backToHome(); return; }
+  if (cur === view) { history.replaceState({ view, ...extra }, ''); show(view); return; }
+  if (TABS.includes(cur) && cur !== 'viewHome') history.replaceState({ view, ...extra }, ''); else history.pushState({ view, ...extra }, '');
   show(view);
 }
 window.addEventListener('popstate', e => {
@@ -601,13 +616,14 @@ function fitSheet() {
   const s = $('#sheet'); if (!s || $('#viewMonth').hidden) return;
   // 두 번째 고정 칸(뒤4)은 첫 칸 실제 너비만큼 띄움 (화면에 보일 때만 잴 수 있음)
   const f1 = s.querySelector('th.fz1'); if (f1) s.style.setProperty('--fz2', f1.offsetWidth + 'px');
-  s.style.maxHeight = Math.max(240, innerHeight - s.getBoundingClientRect().top - 34) + 'px';
+  const tb = $('#tabBar').hidden ? 0 : $('#tabBar').offsetHeight;
+  s.style.maxHeight = Math.max(240, innerHeight - s.getBoundingClientRect().top - tb - 30) + 'px';
 }
 addEventListener('resize', fitSheet);
 async function openMonth(month, mode = 'list') {
   monthView.filter = 'all'; monthView.y = 0; monthView.mode = mode; monthView.sx = monthView.sy = 0;
   await renderMonth(month || ymNow(0));
-  go('viewMonth', { month: monthView.month });
+  goTab('viewMonth', { month: monthView.month });
   fitSheet();
 }
 const moveMonth = async step => {
@@ -634,8 +650,7 @@ document.querySelector('.mtabs').onclick = e => {
   scrollTo(0, 0); renderMonth(monthView.month);
 };
 $('#monthStrip').onclick = e => { if (e.target.closest('#btnStripMail')) $('#btnMonthMail').click(); };
-$('#btnSheet').onclick = () => openMonth(ymNow(0), 'table');
-$('#btnMonthMail').onclick = async () => { openSettings(); await fillReport(monthView.month); $('#reportSection').scrollIntoView(); };
+$('#btnMonthMail').onclick = () => openSend(monthView.month);
 $('#earnCard').addEventListener('click', e => { if (e.target.closest('#settleInfo')) return; openMonth(ymNow(0), localStorage.getItem('monthMode') || 'list'); });
 
 $('#results').addEventListener('click', e => {
@@ -992,7 +1007,6 @@ $('#btnBatchSave').onclick = async () => {
 };
 
 /* ---------- 설정 ---------- */
-$('#btnSettings').onclick = openSettings;
 function openSettings() {
   $('#setKey').value = settings.apiKey;
   $('#setModel').value = settings.model;
@@ -1001,9 +1015,24 @@ function openSettings() {
   $('#setScriptUrl').value = localStorage.getItem('mailScriptUrl') || '';
   $('#setScriptToken').value = localStorage.getItem('mailScriptToken') || '';
   updateBackupInfo();
-  fillReport();
-  go('viewSettings');
+  goTab('viewSettings');
 }
+// 📧 보내기 화면 (달을 정해서 열 수 있음)
+async function openSend(month) {
+  $('#setScriptUrl').value = localStorage.getItem('mailScriptUrl') || '';
+  $('#setScriptToken').value = localStorage.getItem('mailScriptToken') || '';
+  await fillReport(month);
+  goTab('viewSend');
+}
+// 아래 메뉴
+$('#tabBar').onclick = e => {
+  const b = e.target.closest('[data-tab]'); if (!b) return;
+  const t = b.dataset.tab;
+  if (t === 'viewHome') goTab('viewHome');
+  else if (t === 'viewMonth') openMonth(history.state?.view === 'viewMonth' ? monthView.month : ymNow(0), localStorage.getItem('monthMode') || 'list');
+  else if (t === 'viewSend') openSend(history.state?.view === 'viewSend' ? $('#repMonth').value : undefined);
+  else openSettings();
+};
 
 /* ---------- 월 내역 엑셀 (정산일 기준) ---------- */
 const ymNow = (k = 0) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + k); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
@@ -1175,7 +1204,7 @@ async function refreshReportNudge(all) {
   const has = all.some(r => { const d = new Date(settleTimeOf(r)); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === prev; });
   b.hidden = !(new Date().getDate() <= 7 && has && !localStorage.getItem('reportSent_' + prev));
   b.textContent = `📊 ${ymLabel(prev)} 내역 엑셀 보내기 ›`;
-  b.onclick = async () => { openSettings(); await fillReport(prev); $('#reportSection').scrollIntoView(); };
+  b.onclick = () => openSend(prev);
 }
 
 async function updateBackupInfo() {
@@ -1224,14 +1253,13 @@ $('#btnSaveSettings').onclick = () => {
   localStorage.setItem('backupEmail', $('#setEmail').value.trim());
   localStorage.setItem('mailScriptUrl', $('#setScriptUrl').value.trim());
   localStorage.setItem('mailScriptToken', $('#setScriptToken').value.trim());
-  toast('설정을 저장했어요');
-  backToHome();
+  toast('✅ 설정을 저장했어요');
 };
 
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-16'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-17'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -1312,6 +1340,7 @@ updateOnline();
 
 /* ---------- 시작 ---------- */
 history.replaceState({ view: 'viewHome' }, '');
+show('viewHome'); // 아래 메뉴 '홈' 표시
 // 한 번만: 12.16-1에서 정산 화면으로 채운 주소(address_src=settle)는 지움 — 주소는 접수 화면 것만 씀
 (async () => {
   try {
