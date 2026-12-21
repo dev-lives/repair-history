@@ -957,7 +957,7 @@ function scriptCode() {
     token = 'rh-' + [...a].map(x => x.toString(36).padStart(2, '0')).join('').slice(0, 16);
     $('#setScriptToken').value = token; localStorage.setItem('mailScriptToken', token);
   }
-  const code = MAIL_SCRIPT.replace("const TOKEN = '여기에-비밀번호';", `const TOKEN = '${token}';`);
+  const code = MAIL_SCRIPT.replace('%TOKEN%', token);
   const box = $('#scriptCode'); box.value = code; box.hidden = false; // 복사가 안 되는 폰은 여기서 길게 눌러 복사
   return code;
 }
@@ -1066,7 +1066,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-9'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-10'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

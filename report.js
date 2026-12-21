@@ -251,7 +251,7 @@ export const MAIL_SCRIPT = `// 수리이력 앱 → 내 Gmail로 엑셀 발송 (
 // 배포 → 새 배포 → 유형: 웹 앱 → 실행: 나 / 액세스: 모든 사용자 → 배포 → 권한 허용
 // 나온 웹 앱 주소(…/exec)를 앱 설정 5번 칸에 붙여넣기
 
-const TOKEN = '여기에-비밀번호';
+const TOKEN = '%TOKEN%';
 
 function doPost(e) {
   try {
