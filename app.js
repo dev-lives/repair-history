@@ -48,6 +48,7 @@ function show(view) {
   document.body.classList.toggle('tabs', tab);
   document.body.classList.toggle('act', view === 'viewHome');
   document.querySelectorAll('#tabBar [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === view));
+  if (view === 'viewHome' && photoQueue.length && !queueRunning) setTimeout(runQueue, 400); // 여러 장: 다음 사진
   window.scrollTo(0, 0);
 }
 function go(view, extra = {}) {
@@ -141,10 +142,49 @@ $('#fileCamera').addEventListener('change', async e => {
   await handleImage(file);
 });
 $('#fileGallery').addEventListener('change', async e => {
-  const file = e.target.files?.[0];
+  // 여러 장 고르면 오래된 사진부터 한 장씩: 확인 화면에서 저장(또는 취소)하면 다음 사진이 이어서 열림
+  const files = [...(e.target.files || [])].sort((x, y) => (x.lastModified || 0) - (y.lastModified || 0));
   e.target.value = ''; // 같은 파일 다시 선택 가능하게
-  if (file) await handleImage(file);
+  if (!files.length) return;
+  photoQueue = files.slice(1); queueTotal = files.length; queueDone = 0;
+  updateQueuePill();
+  await handleImage(files[0]);
+  if (!$('#viewHome').hidden) runQueue(); // 첫 장이 건너뛰어졌으면 바로 다음
 });
+
+/* 여러 장 차례로 처리 */
+let photoQueue = [], queueTotal = 0, queueDone = 0, queueRunning = false;
+function updateQueuePill() {
+  const p = $('#queuePill');
+  p.hidden = !photoQueue.length;
+  p.querySelector('span').textContent = `📚 사진 ${queueTotal - photoQueue.length}/${queueTotal}장째 · 남은 ${photoQueue.length}장`;
+}
+async function runQueue() {
+  if (queueRunning || !photoQueue.length) return;
+  queueRunning = true;
+  try {
+    while (photoQueue.length) {
+      const f = photoQueue.shift(); updateQueuePill();
+      await handleImage(f);
+      if ($('#viewHome').hidden) break; // 확인 화면이 열림 → 저장·취소 뒤 홈으로 오면 이어서
+    }
+  } finally { queueRunning = false; updateQueuePill(); }
+}
+$('#btnQueueStop').onclick = () => { const n = photoQueue.length; photoQueue = []; updateQueuePill(); toast(`남은 사진 ${n}장은 넣지 않았어요`); };
+
+/* 같은 사진 두 번 읽기 막기: 읽은 사진의 지문(SHA-256)을 최근 500장까지 기억 */
+async function photoKey(file) {
+  try { const d = await crypto.subtle.digest('SHA-256', await file.arrayBuffer()); return [...new Uint8Array(d)].slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join(''); }
+  catch { return null; }
+}
+function seenPhotos() { try { return JSON.parse(localStorage.getItem('seenPhotos') || '{}'); } catch { return {}; } }
+function rememberPhoto(key, info) {
+  if (!key) return;
+  const s = seenPhotos(); s[key] = { t: Date.now(), ...info };
+  const keys = Object.keys(s).sort((x, y) => s[y].t - s[x].t);
+  for (const k of keys.slice(500)) delete s[k];
+  localStorage.setItem('seenPhotos', JSON.stringify(s));
+}
 
 // 다시 찍기 안내: true = 다시 찍기, false = 그래도 읽기
 function askRetake(why, m) {
@@ -198,7 +238,12 @@ async function handleImage(file) {
     openSettings();
     return;
   }
-  busy(true, '인식 중…');
+  const key = await photoKey(file), seen = key && seenPhotos()[key];
+  if (seen && !confirm(`이 사진은 ${fmtDate(seen.t)}에 이미 읽었어요${seen.what ? ` (${seen.what})` : ''}.\n다시 읽을까요?`)) {
+    toast('같은 사진이라 건너뛰었어요');
+    return;
+  }
+  busy(true, photoQueue.length || queueTotal > 1 ? `인식 중… (${queueTotal - photoQueue.length}/${queueTotal})` : '인식 중…');
   lastShot = await shotDate(file); // 정산 화면이면 이 날짜로 실적월을 정함
   let blob;
   try {
@@ -243,6 +288,7 @@ async function handleImage(file) {
     }));
   }
   busy(false);
+  if (!error) rememberPhoto(key, { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' });
   if (!error && extracted.screen_type === 'settlement') {
     await openBatch(extracted.rows || [], used, extracted.missing || 0, (used === 'ocr-fallback' ? `⚠ Claude 인식 안 됨(${extracted.claude_fail}) → ` : '') + (extracted.diag || ''));
     return;
@@ -282,8 +328,36 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
   pending.unsure = unsure;
   for (const k of FIELDS) f[k].classList.toggle('unsure', unsure.has(k));
   updateNotice(error);
+  renderRevisit();
   go('viewConfirm');
 }
+
+/* 재방문 고객: 같은 전화 뒤 4자리나 같은 건물(도로명+건물번호)의 지난 기록을 확인 화면 위에 보여줌 */
+const addrKey = a => { const m = String(a || '').match(/([가-힣0-9]+(?:로|길))\s*(\d+(?:-\d+)?)/); return m ? m[1] + m[2] : ''; };
+async function renderRevisit() {
+  const box = $('#revisit'); box.hidden = true;
+  if (pending?.mode !== 'capture') return;
+  const f = $('#form'), p4 = f.phone_last4.value.replace(/\D/g, ''), ak = addrKey(f.address.value), no = f.order_no.value.replace(/\D/g, '');
+  if (p4.length !== 4 && !ak) return;
+  const tid = pending.target?.id;
+  const hits = (await allRecords()).filter(r => r.id !== tid && (!no || r.order_no !== no))
+    .map(r => ({ r, phone: p4.length === 4 && r.phone_last4 === p4, addr: !!ak && addrKey(r.address) === ak }))
+    .filter(x => x.phone || x.addr)
+    .sort((x, y) => (y.phone && y.addr) - (x.phone && x.addr) || _rt(y.r) - _rt(x.r));
+  if (!hits.length) return;
+  const both = hits.some(x => x.phone && x.addr);
+  const line = ({ r, phone, addr }) => {
+    const what = [r.symptom, r.result || r.action].filter(Boolean).map(esc).join(' → ');
+    const tag = phone && addr ? '' : phone ? ' <i>같은 뒤4·다른 주소</i>' : ' <i>같은 건물·다른 번호</i>';
+    return `<li><b>${shortDate(r)}</b> ${what || '(내용 없음)'}${r.amount != null ? ' · ' + won(r.amount) : ''}${tag}${r.memo ? `<br><span>📝 ${esc(r.memo)}</span>` : ''}</li>`;
+  };
+  box.innerHTML = `<div class="rv-title">🔁 ${both ? '재방문 고객' : '지난 기록 있음'} · ${hits.length}건</div><ul>${hits.slice(0, 3).map(line).join('')}</ul>`
+    + (hits.length > 3 ? `<div class="rv-more">외 ${hits.length - 3}건 (저장 뒤 홈에서 ${p4.length === 4 ? p4 + '로' : ''} 검색)</div>` : '');
+  box.hidden = false;
+}
+// 전화 뒤4·주소를 고치면 다시 찾음
+let rvTimer;
+['phone_last4', 'address'].forEach(k => $('#form')[k].addEventListener('input', () => { clearTimeout(rvTimer); rvTimer = setTimeout(renderRevisit, 400); }));
 
 const ADDR_OK = new Set(['verified', 'corrected']);
 // 다시 찍으면 새 값으로 덮어씀. 단, 새 값이 의심스러운(노란) 칸이면 기존 값을 지킴:
@@ -457,8 +531,18 @@ let pendingMode = false;
 
 async function refreshHome() {
   refreshEarn();
+  refreshBackupNudge();
   const v = q.value;
   let list, title;
+  const qa = $('#qAddr').hidden ? '' : $('#qAddr').value.replace(/\s/g, '');
+  if (qa.length >= 2 && !v) {
+    list = (await allRecords()).filter(r => [r.address, r.tech_address].some(a => String(a || '').replace(/\s/g, '').includes(qa)))
+      .sort((x, y) => _rt(y) - _rt(x));
+    $('#homeFilter').hidden = true;
+    $('#resultTitle').textContent = list.length ? `주소 '${$('#qAddr').value.trim()}' · ${list.length}건 (최근 순)` : `주소 '${$('#qAddr').value.trim()}' 기록 없음`;
+    $('#results').innerHTML = list.map(itemHTML).join('');
+    return;
+  }
   if (pendingMode && v.length !== 4 && v.length !== 6) {
     list = pendingSettle(await allRecords());
     title = list.length ? `정산에 아직 안 나온 오더 ${list.length}건 — 지난정산 화면을 페이지마다 찍으면 들어가요. 정말 처리 안 한 오더는 취소 표시 (전체 목록은 위 카드를 다시 누르세요)` : '정산에 안 나온 오더가 없어요.';
@@ -504,6 +588,26 @@ function byOrderNo(list) {
   });
 }
 $('#showDone').onchange = $('#showCanceled').onchange = () => refreshHome();
+$('#btnAddrSearch').onclick = () => {
+  const i = $('#qAddr'), open = i.hidden;
+  i.hidden = !open; i.value = ''; q.value = '';
+  $('#btnAddrSearch').textContent = open ? '✕ 주소 찾기 닫기' : '🏢 주소로 찾기';
+  if (open) i.focus();
+  refreshHome();
+};
+$('#qAddr').addEventListener('input', () => { if (q.value) q.value = ''; refreshHome(); });
+q.addEventListener('focus', () => { if (!$('#qAddr').hidden && $('#qAddr').value) { $('#qAddr').value = ''; refreshHome(); } });
+
+/* 백업 알림: 기록은 폰 안에만 있으니, 백업한 지 7일 넘으면(또는 기록 10건 넘게 한 번도 안 했으면) 홈에 알림 */
+async function refreshBackupNudge() {
+  const n = (await allRecords()).length, last = Number(localStorage.getItem('lastBackupAt') || 0);
+  const days = last ? Math.floor((Date.now() - last) / 86400e3) : null;
+  const b = $('#backupNudge');
+  const need = last ? days >= 7 && n > 0 : n >= 10;
+  b.hidden = !need;
+  if (need) b.textContent = last ? `💾 백업한 지 ${days}일 됐어요 · 지금 백업하기` : `💾 기록 ${n}건 · 아직 백업 안 했어요 · 지금 백업하기`;
+}
+$('#backupNudge').onclick = () => { openSettings(); setTimeout(() => $('#btnMailBackup').scrollIntoView({ block: 'center' }), 60); };
 $('#settleInfo').onclick = () => { pendingMode = !pendingMode; refreshHome(); };
 
 const STATUS_BADGE = {
@@ -1259,7 +1363,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-17'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-18'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

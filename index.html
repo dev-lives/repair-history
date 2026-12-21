@@ -39,11 +39,13 @@
       </div>
       <input id="q" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]*"
              placeholder="전화 뒤 4자리" autocomplete="off">
-      <p class="muted hint">4자리 = 전화번호 뒤 4자리 · 6자리 = 접수번호</p>
+      <p class="muted hint">4자리 = 전화번호 뒤 4자리 · 6자리 = 접수번호 · <button id="btnAddrSearch" class="linkbtn" type="button">🏢 주소로 찾기</button></p>
+      <input id="qAddr" type="search" placeholder="건물명·도로명·동 (예: 행복빌라)" autocomplete="off" hidden>
       <div id="homeFilter" class="filters">
         <label class="check"><input type="checkbox" id="showDone"> 완료 보기</label>
         <label class="check"><input type="checkbox" id="showCanceled"> 취소 보기</label>
       </div>
+      <button id="backupNudge" class="big" hidden></button>
       <button id="reportNudge" class="big" hidden></button>
       <p id="resultTitle" class="muted"></p>
       <div id="results"></div>
@@ -52,6 +54,7 @@
     <!-- 인식 결과 확인/수정 -->
     <section id="viewConfirm" hidden>
       <div id="mergeNotice" class="notice" hidden></div>
+      <div id="revisit" class="revisit" hidden></div>
       <img id="preview" alt="캡처 미리보기">
       <form id="form" autocomplete="off">
         <label>접수번호<input name="order_no" inputmode="numeric"></label>
@@ -203,6 +206,9 @@
     </section>
   </main>
 
+  <!-- 여러 장 불러오기: 남은 사진 수 -->
+  <div id="queuePill" class="queue-pill" hidden><span></span><button id="btnQueueStop" type="button">그만</button></div>
+
   <!-- 아래 메뉴: 한 손 엄지로 4칸 -->
   <nav id="tabBar">
     <button data-tab="viewHome"><span>🏠</span>홈</button>
@@ -246,7 +252,7 @@
     </div>
   </div>
   <input id="fileCamera" type="file" accept="image/*" capture="environment" hidden>
-  <input id="fileGallery" type="file" accept="image/*" hidden>
+  <input id="fileGallery" type="file" accept="image/*" multiple hidden>
 
   <!-- 사용 설명서: 앱 위에 겹쳐 열어서, 닫으면 보던 화면 그대로 -->
   <div id="manualView" class="manual-view" hidden>

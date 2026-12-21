@@ -205,6 +205,19 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
     <li>읽은 내용이 칸마다 들어간 <b>확인 화면</b>이 나와요. <b>노란색 칸</b>은 앱이 자신 없는 칸이니 꼭 눈으로 확인하세요.</li>
     <li>틀린 곳은 눌러서 고치고 <b class="k">저장</b>.</li>
   </ol>
+  <h3>여러 장 한 번에 넣기</h3>
+  <ul>
+    <li><b class="k">🖼 캡처 불러오기</b>에서 사진을 <b>여러 장 골라도</b> 돼요(사진을 길게 눌러 여러 개 선택). 오래된 사진부터 한 장씩 확인 화면이 열려요.</li>
+    <li>저장하거나 취소하면 <b>다음 사진이 자동으로</b> 열려요. 위쪽 <b>📚 남은 사진</b> 표시의 <b class="k">그만</b>을 누르면 남은 사진은 넣지 않아요.</li>
+    <li>정산 화면 여러 페이지도 한꺼번에 골라 넣으면 돼요.</li>
+  </ul>
+  <div class="tip">이미 읽은 <b>같은 사진</b>을 다시 고르면 "이미 읽었어요. 다시 읽을까요?"라고 물어요. Claude 요금이 두 번 나가지 않게요.</div>
+  <h3>재방문 고객 알림</h3>
+  <p>접수 화면을 찍었을 때 <b>같은 전화 뒤 4자리</b>나 <b>같은 건물</b>(도로명+건물번호)의 지난 기록이 있으면, 확인 화면 맨 위에 노란 칸으로 보여 줘요.</p>
+  <ul>
+    <li><b>🔁 재방문 고객</b>: 번호와 건물이 다 같은 기록이 있어요. 지난번 증상·처리·금액·메모를 보고 가세요.</li>
+    <li><b>지난 기록 있음</b>: 번호만 같거나(다른 주소) 건물만 같은(다른 번호) 기록이에요. 다른 고객일 수도 있어요.</li>
+  </ul>
   <div class="tip">같은 접수번호가 이미 있으면 위쪽에 <b>"기존 기록에 반영"</b>이 떠요. 새로 만들지 않고 빈 칸만 채워 넣어요. <b>"주소 일치"</b>가 같이 붙으면 주소까지 같아서 더 확실하다는 뜻이에요.</div>
   <p class="back"><a href="#toc">▲ 목차</a></p>
 </section>
@@ -244,6 +257,8 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
     <figure class="shot" data-img="search" data-m="1,2"><figcaption>① 1234 입력 → ② 같은 번호의 지난 오더가 최신순으로</figcaption></figure>
     <figure class="shot" data-img="detail"><figcaption>상세 화면 (그림의 주소·번호는 예시)</figcaption></figure>
   </div>
+  <h3>주소로 찾기</h3>
+  <p>번호를 모를 때는 검색칸 아래 <b class="k">🏢 주소로 찾기</b>를 누르고 <b>건물명·도로명·동</b>을 두 글자 이상 넣으세요. 예: <code>행복빌라</code>, <code>행복로</code>. 같은 건물의 다른 집 기록도 같이 나와요. 다시 4자리로 찾으려면 위 칸을 누르면 돼요.</p>
   <div class="tip">처음 홈 화면엔 이번 달 진행 중인 오더만 보여요. <b>완료 보기</b>, <b>취소 보기</b>를 켜면 나머지도 보여요.</div>
   <p class="back"><a href="#toc">▲ 목차</a></p>
 </section>
@@ -532,6 +547,7 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
     <li>아래 메뉴 <b class="k">⚙ 설정</b> → <b>백업 / 복원</b> → <b class="k">📧 메일로 백업 보내기</b>. 백업 파일(.json)이 첨부된 메일 화면이 떠요. 내 메일로 보내 두세요. <b>일주일에 한 번</b> 권해요.</li>
     <li>새 폰: 앱을 설치하고 백업 메일의 첨부파일을 <b>다운로드</b> → 앱 <b class="k">📂 백업 파일로 복원</b> → 그 파일 고르기.</li>
   </ol>
+  <div class="tip">백업한 지 <b>7일</b>이 넘으면(한 번도 안 했으면 기록 10건부터) 홈에 <b>💾 지금 백업하기</b> 버튼이 떠요. 누르면 백업 칸으로 바로 가요.</div>
   <div class="tip">월별 엑셀은 보관용이고, <b>복원은 백업 파일(.json)로만</b> 돼요.</div>
   <p class="back"><a href="#toc">▲ 목차</a></p>
 </section>
