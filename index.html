@@ -136,8 +136,13 @@
       <div class="rstep"><b>③ 보내는 방법 고르기</b>
         <button id="btnRepSend" class="big primary">⚡ 바로 발송</button>
         <p class="muted" id="repDirectNote">버튼 한 번이면 끝. 처음 한 번 설정이 필요해요 (아래 '바로 발송 설정하기').</p>
-        <button id="btnRepGmail" class="big">✉️ Gmail 바로 열기</button>
-        <p class="muted">받는 사람·제목은 채워져서 열려요. Gmail에서 <b>📎 → 파일 첨부 → 맨 위 '수리이력_○○○○-○○.xlsx'</b> 누르고 보내기.</p>
+        <button id="btnRepGmail" class="big">✉️ Gmail로 보내기</button>
+        <div id="repGmailNext" class="nextstep" hidden>
+          <p><b>엑셀을 저장하고 있어요.</b> 다운로드 창이 뜨면 <b>다운로드</b>를 누르고, 끝나면 아래 버튼을 누르세요.</p>
+          <button id="btnRepGmail2" class="big primary">✉️ 다운로드 끝, Gmail 열기</button>
+          <button id="btnRepGmailAgain" class="big">⬇️ 다시 다운로드</button>
+        </div>
+        <p class="muted">① 엑셀 저장 → ② Gmail 열기(받는 사람·제목 채워짐) → Gmail에서 <b>📎 → 파일 첨부 → 맨 위 '수리이력_○○○○-○○.xlsx'</b> → 보내기.</p>
         <button id="btnRepShare" class="big">📤 공유창으로 보내기</button>
         <p class="muted">파일은 첨부돼서 열려요. <b>Gmail</b> 고르고 → 받는 사람 칸 <b>길게 눌러 붙여넣기</b> → 보내기.</p>
         <button id="btnRepSave" class="big">💾 엑셀 파일만 저장</button></div>

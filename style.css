@@ -199,3 +199,4 @@ body.camOpen { overflow: hidden; }
 .btnlink { display: block; text-align: center; text-decoration: none; color: inherit; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--card); }
 .rstep select, .rstep input, #autoMail input { font-size: 18px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); box-sizing: border-box; width: 100%; margin-top: 4px; }
 .btnlink { font-size: 18px; font-weight: 600; min-height: 60px; box-sizing: border-box; }
+.nextstep { border: 2px solid var(--primary); border-radius: 12px; padding: 8px 10px; margin-top: 8px; } .nextstep p { margin: 4px 0; }

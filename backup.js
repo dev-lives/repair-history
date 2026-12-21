@@ -37,7 +37,7 @@ export async function sendBackupByMail(email) {
   const a = Object.assign(document.createElement('a'), { href: url, download: file.name });
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}` +
+  location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}` +
                   `&body=${encodeURIComponent(body + '\n\n※ 다운로드 폴더의 ' + file.name + ' 을 첨부해 주세요.')}`;
   return { method: 'download', count };
 }

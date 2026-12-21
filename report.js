@@ -204,17 +204,17 @@ export async function shareReport(r, email) {
     catch (err) { if (err.name === 'AbortError') return 'cancel'; }
   }
   downloadFile(r.file);
-  if (email) location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body + '\n\n※ 다운로드 폴더의 ' + r.file.name + ' 을 첨부해 주세요.')}`;
+  if (email) location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body + '\n\n※ 다운로드 폴더의 ' + r.file.name + ' 을 첨부해 주세요.')}`;
   return 'download';
 }
 
 // Gmail(기본 메일 앱) 바로 열기: 엑셀은 다운로드 폴더에 저장하고, 받는 사람·제목·내용이 채워진 메일 화면을 엶.
 // 웹 앱에서는 메일 앱에 파일을 직접 붙일 수 없어서 첨부는 사람이 📎로 함
-export async function openGmailWithReport(r, email) {
+// 받는 사람·제목·내용이 채워진 메일 화면(Gmail 등 기본 메일 앱)을 엶. 웹 앱은 메일 앱에 파일을 붙일 수 없어서 첨부는 📎로.
+// (12.21-6) 저장과 동시에 열면 안드로이드 다운로드 확인 창이 사라져 파일이 안 받아졌음 → 저장과 열기를 두 단계로 나눔
+export function openMailCompose(r, email) {
   const { subject, body } = mailText(r);
-  downloadFile(r.file);
-  await new Promise(res => setTimeout(res, 700)); // 저장이 시작된 뒤에 메일 앱으로
-  location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}`
+  location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}`
     + `&body=${encodeURIComponent(body + '\n\n(📎 → 파일 첨부 → 다운로드 → ' + r.file.name + ')')}`;
 }
 

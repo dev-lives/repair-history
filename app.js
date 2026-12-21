@@ -9,7 +9,7 @@ import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, earnOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
-import { reportMonths, buildMonthReport, shareReport, downloadFile, sendReportByScript, openGmailWithReport } from './report.js';
+import { reportMonths, buildMonthReport, shareReport, downloadFile, sendReportByScript, openMailCompose } from './report.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
@@ -910,17 +910,31 @@ $('#btnRepSend').onclick = async () => {
     markSent(month);
   } catch (e) {
     busy(false);
-    if (confirm(`바로 발송이 안 됐어요.\n${e.message}\n\nGmail을 열어서 보낼까요?`)) { await openGmailWithReport(r, email); markSent(month); }
+    if (confirm(`바로 발송이 안 됐어요.\n${e.message}\n\nGmail로 보낼까요? (엑셀 저장 → Gmail 열기)`)) $('#btnRepGmail').click();
   }
 };
-// ✉️ Gmail 바로 열기: 엑셀은 다운로드 폴더에 저장, 받는 사람·제목·내용이 채워진 메일 화면을 엶 (첨부는 📎로)
+// ✉️ Gmail로 보내기 — 두 단계: ① 엑셀 저장(다운로드 확인 창) → 다 받은 뒤 ② Gmail 열기
+let gmailReport = null;
+const hideGmailNext = () => { gmailReport = null; $('#repGmailNext').hidden = true; };
 $('#btnRepGmail').onclick = async () => {
   const email = reportEmail(); if (!email) return;
-  const month = $('#repMonth').value, r = await makeReport(); if (!r) return;
-  await openGmailWithReport(r, email);
-  toast(`Gmail에서 📎 → 파일 첨부 → '${r.file.name}' 고르고 보내세요.`, 6000);
-  markSent(month);
+  const r = await makeReport(); if (!r) return;
+  gmailReport = { r, email, month: $('#repMonth').value };
+  downloadFile(r.file);
+  $('#repGmailNext').hidden = false;
+  $('#repGmailNext').scrollIntoView({ behavior: 'smooth', block: 'center' });
 };
+$('#btnRepGmailAgain').onclick = () => { if (gmailReport) downloadFile(gmailReport.r.file); };
+$('#btnRepGmail2').onclick = () => {
+  if (!gmailReport) return;
+  const { r, email, month } = gmailReport;
+  const to = $('#repEmail').value.trim(); // 그사이 주소를 고쳤으면 고친 주소로
+  hideGmailNext();
+  markSent(month);
+  toast(`Gmail에서 📎 → 파일 첨부 → '${r.file.name}' 고르고 보내세요.`, 6000);
+  openMailCompose(r, validEmail(to) ? to : email);
+};
+$('#repMonth').addEventListener('change', hideGmailNext);
 // 📤 공유창
 $('#btnRepShare').onclick = async () => {
   const email = reportEmail(); if (!email) return;
@@ -1031,7 +1045,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
