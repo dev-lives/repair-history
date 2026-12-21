@@ -11,6 +11,7 @@
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:64px}
 body{margin:0;font:17px/1.7 -apple-system,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;color:var(--tx);background:var(--bg);word-break:keep-all}
+header.top[hidden]{display:none}
 header.top{position:sticky;top:0;z-index:10;background:var(--b);color:#fff;display:flex;align-items:center;gap:10px;padding:10px 14px}
 header.top b{font-size:18px;flex:1}
 header.top a{color:#fff;text-decoration:none;border:1px solid #ffffff88;border-radius:20px;padding:4px 12px;font-size:15px;white-space:nowrap}
@@ -116,6 +117,7 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
   <h2><span class="n">0.</span>먼저 알아둘 것</h2>
   <ul>
     <li><b>개인 폰</b>에 설치해서 <b>업무폰 화면을 찍는</b> 앱이에요. 업무폰에 깔 필요 없어요. (업무폰에서 화면 캡처를 해서 개인폰으로 옮겨도 돼요.)</li>
+    <li>앱 맨 위 <b class="k">📖</b> 버튼으로 언제든 이 설명서를 열 수 있어요. 설정 화면의 <b>❓그림 설명</b>을 누르면 그 부분으로 바로 열려요.</li>
     <li>저장한 기록은 <b>내 폰 안에만</b> 있어요. 서버로 올라가지 않아요. 그래서 <a href="#backup">백업</a>이 중요해요.</li>
     <li>사진 자체는 저장하지 않아요. 글자만 뽑아서 저장해요.</li>
     <li>전화번호는 업무폰에서 가려져 있어서 <b>뒤 4자리만</b> 저장돼요.</li>
@@ -519,6 +521,20 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
 <a href="../">← 수리이력 앱으로</a></footer>
 </main>
 <script>
+// 앱 안에서 열렸을 때: 위 막대는 앱이 그려 주니 숨기고, '앱으로' 링크는 설명서 닫기로
+const IN_APP = new URLSearchParams(location.search).has('app') && window.parent !== window;
+if (IN_APP) {
+  document.querySelector('header.top').hidden = true;
+  document.documentElement.style.scrollPaddingTop = '10px';
+  document.querySelectorAll('a[href="../"]').forEach(a => a.onclick = e => { e.preventDefault(); parent.postMessage('closeManual', location.origin); });
+  // 목차·단계 이동이 앱의 뒤로가기 기록에 쌓이지 않게 직접 스크롤
+  document.addEventListener('click', e => {
+    const a = e.target.closest('a[href^="#"]'); if (!a) return;
+    const t = document.querySelector(a.getAttribute('href')); if (!t) return;
+    e.preventDefault(); t.scrollIntoView({ behavior: 'smooth' });
+  });
+  if (location.hash) addEventListener('load', () => document.querySelector(location.hash)?.scrollIntoView());
+}
 document.getElementById('shareMan').onclick = async () => {
   const url = 'https://dev-lives.github.io/repair-history/manual/';
   const text = '수리이력 앱 설명서 (설치부터 따라하기)';

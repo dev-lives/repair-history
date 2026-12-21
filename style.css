@@ -205,3 +205,11 @@ body.camOpen { overflow: hidden; }
 /* 설명서 링크 */
 a.help{font-size:13px;font-weight:600;color:var(--primary);text-decoration:none;margin-left:6px;white-space:nowrap}
 .btnlink.manual{margin-bottom:14px}
+
+/* 사용 설명서 겹쳐 보기 */
+.manual-view{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;flex-direction:column}
+.manual-view[hidden]{display:none}
+.manual-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;padding-top:max(8px,env(safe-area-inset-top));background:var(--card);border-bottom:1px solid var(--line)}
+.manual-bar b{font-size:18px}
+.manual-bar .big{width:auto;min-height:48px;padding:0 18px;margin:0;font-size:17px}
+#manualFrame{flex:1;width:100%;border:0;background:#f4f6fa}

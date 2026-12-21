@@ -49,10 +49,32 @@ function go(view, extra = {}) {
 }
 window.addEventListener('popstate', e => {
   const st = e.state || { view: 'viewHome' };
+  // 설명서를 열면 기록을 하나 쌓음 → 뒤로가기·닫기는 설명서만 닫고 보던 화면(스크롤 포함)은 그대로
+  if (st.manual) { $('#manualView').hidden = false; return; }
+  if (!$('#manualView').hidden) { $('#manualView').hidden = true; if (!$('#' + st.view).hidden) { scrollTo(0, manualY); return; } }
   if (st.view === 'viewDetail' && st.id != null) renderDetail(st.id);
   if (st.view === 'viewHome') refreshHome();
   show(st.view);
 });
+
+/* ---------- 사용 설명서 (앱 안에서 열기) ---------- */
+let manualY = 0;
+function openManual(hash = '') {
+  const v = $('#manualView'), old = $('#manualFrame');
+  // 매번 새 칸을 만들어야 설명서 안 이동이 앱의 뒤로가기 기록에 섞이지 않음
+  const f = old.cloneNode(); f.src = 'manual/?app=1' + (hash ? '#' + hash : ''); old.replaceWith(f);
+  if (v.hidden) { manualY = scrollY; history.pushState({ ...(history.state || { view: 'viewHome' }), manual: true }, ''); }
+  v.hidden = false;
+}
+const closeManual = () => { if (!$('#manualView').hidden) history.back(); };
+$('#btnManual').onclick = () => openManual();
+$('#btnManualClose').onclick = closeManual;
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[data-manual]'); if (!a) return;
+  e.preventDefault(); e.stopPropagation();
+  openManual((a.getAttribute('href').split('#')[1]) || '');
+}, true);
+window.addEventListener('message', e => { if (e.origin === location.origin && e.data === 'closeManual') closeManual(); });
 
 /* ---------- 공통 UI ---------- */
 let toastTimer;
@@ -1080,7 +1102,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-13'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-14'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

@@ -16,6 +16,7 @@
     <h1>수리이력</h1>
     <div class="head-right">
       <button id="btnInstall" class="install" hidden>📲 앱 설치</button>
+      <button id="btnManual" class="icon" aria-label="사용 설명서">📖</button>
       <button id="btnSettings" class="icon" aria-label="설정">⚙</button>
     </div>
   </header>
@@ -96,7 +97,7 @@
 
     <!-- 설정 -->
     <section id="viewSettings" hidden>
-      <a class="big btnlink manual" href="manual/" target="_blank" rel="noopener">📖 사용 설명서 (그림으로 따라하기)</a>
+      <a class="big btnlink manual" href="manual/" data-manual>📖 사용 설명서 (그림으로 따라하기)</a>
       <label>인식 방식
         <select id="setEngine">
           <option value="auto">자동 (API 키 있으면 Claude, 없으면 무료 OCR)</option>
@@ -104,7 +105,7 @@
           <option value="ocr">무료 OCR (폰 안에서 처리, 키 불필요)</option>
         </select>
       </label>
-      <label>Claude API 키 (선택) <a class="help" href="manual/#api" target="_blank" rel="noopener">❓그림 설명</a><input id="setKey" type="password" placeholder="sk-ant-... 없으면 무료 OCR 사용"></label>
+      <label>Claude API 키 (선택) <a class="help" href="manual/#api" data-manual>❓그림 설명</a><input id="setKey" type="password" placeholder="sk-ant-... 없으면 무료 OCR 사용"></label>
       <label>Claude 모델
         <select id="setModel">
           <option value="claude-sonnet-5-5">Sonnet 5.5 (정확도 우선)</option>
@@ -114,11 +115,11 @@
       <p class="muted">API 키는 이 폰 안에만 저장됩니다. 촬영·캡처 사진은 인식에만 쓰고 저장하지 않습니다.</p>
       <button id="btnSaveSettings" class="big primary">설정 저장</button>
 
-      <h2 class="section" id="installSection">앱 설치 <a class="help" href="manual/#install" target="_blank" rel="noopener">❓그림 설명</a></h2>
+      <h2 class="section" id="installSection">앱 설치 <a class="help" href="manual/#install" data-manual>❓그림 설명</a></h2>
       <div id="installGuide" class="guide"></div>
       <button id="btnInstallSettings" class="big primary" hidden>📲 지금 설치하기</button>
 
-      <h2 class="section">백업 / 복원 <a class="help" href="manual/#backup" target="_blank" rel="noopener">❓그림 설명</a></h2>
+      <h2 class="section">백업 / 복원 <a class="help" href="manual/#backup" data-manual>❓그림 설명</a></h2>
       <p id="backupInfo" class="muted"></p>
       <label>받을 이메일 <span class="muted">(백업·월 내역 엑셀 기본 주소)</span><input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
       <button id="btnMailBackup" class="big primary">📧 메일로 백업 보내기</button>
@@ -127,7 +128,7 @@
       <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
       <input id="fileRestore" type="file" accept=".json,application/json" hidden>
 
-      <h2 class="section" id="reportSection">월 내역 엑셀 메일 <a class="help" href="manual/#report" target="_blank" rel="noopener">❓그림 설명</a></h2>
+      <h2 class="section" id="reportSection">월 내역 엑셀 메일 <a class="help" href="manual/#report" data-manual>❓그림 설명</a></h2>
       <div class="rstep"><b>① 어느 달?</b> <span class="muted">(정산일 기준)</span>
         <select id="repMonth"></select>
         <p id="repInfo" class="muted"></p></div>
@@ -150,7 +151,7 @@
 
       <details id="autoMail" class="guide">
         <summary>⚡ 바로 발송 설정하기 (처음 한 번, 약 10분)</summary>
-        <a class="big btnlink manual" href="manual/#automail" target="_blank" rel="noopener">📖 그림으로 따라하기 (처음이면 꼭)</a>
+        <a class="big btnlink manual" href="manual/#automail" data-manual>📖 그림으로 따라하기 (처음이면 꼭)</a>
         <p class="muted">메일은 내 구글 계정(Gmail)에서 나가고, 파일은 어디에도 남지 않아요. <b>PC에서 하면 쉬워요</b> (폰이면 크롬 메뉴 → '데스크톱 사이트').</p>
         <ol class="steps">
           <li><button id="btnCopyScript" class="big">1. 📋 발송 코드 복사</button>
@@ -159,13 +160,13 @@
             <textarea id="scriptCode" rows="6" readonly hidden></textarea></li>
           <li><a class="big btnlink" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">2. 🌐 구글 스크립트 새 프로젝트 열기</a>
             <span class="muted">구글 계정으로 로그인. 화면에 있는 글을 <b>전부 지우고 붙여넣기</b> → 💾 저장(Ctrl+S).</span></li>
-          <li><b>3. 배포하기</b> <a class="help" href="manual/#am-3" target="_blank" rel="noopener">❓그림 설명</a>
+          <li><b>3. 배포하기</b> <a class="help" href="manual/#am-3" data-manual>❓그림 설명</a>
             <span class="muted">오른쪽 위 파란 <b>배포</b> → <b>새 배포</b> → 왼쪽 톱니바퀴 → <b>웹 앱</b> →
               '다음 사용자로 실행' = <b>나</b>, '액세스 권한' = <b>모든 사용자</b> → <b>배포</b>.</span></li>
-          <li><b>4. 권한 허용</b> <a class="help" href="manual/#am-4" target="_blank" rel="noopener">❓그림 설명</a>
+          <li><b>4. 권한 허용</b> <a class="help" href="manual/#am-4" data-manual>❓그림 설명</a>
             <span class="muted"><b>액세스 승인</b> → 내 계정 선택 → '확인되지 않은 앱' 화면이 나오면 <b>고급</b> → <b>(안전하지 않음)으로 이동</b> → <b>허용</b>.
               (내가 만든 코드라 괜찮아요. 내 Gmail로 메일 보내는 권한만 씀)</span></li>
-          <li><b>5. 주소 넣기</b> <a class="help" href="manual/#am-5" target="_blank" rel="noopener">❓그림 설명</a>
+          <li><b>5. 주소 넣기</b> <a class="help" href="manual/#am-5" data-manual>❓그림 설명</a>
             <span class="muted">'웹 앱' 주소 아래 <b>복사</b> → 여기 붙여넣기.</span>
             <input id="setScriptUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
             <button id="btnPasteUrl" class="big">📋 붙여넣기</button></li>
@@ -216,6 +217,12 @@
   </div>
   <input id="fileCamera" type="file" accept="image/*" capture="environment" hidden>
   <input id="fileGallery" type="file" accept="image/*" hidden>
+
+  <!-- 사용 설명서: 앱 위에 겹쳐 열어서, 닫으면 보던 화면 그대로 -->
+  <div id="manualView" class="manual-view" hidden>
+    <div class="manual-bar"><b>📖 사용 설명서</b><button id="btnManualClose" class="big">✕ 닫기</button></div>
+    <iframe id="manualFrame" title="사용 설명서" allow="web-share; clipboard-write"></iframe>
+  </div>
 
   <!-- 사용 중 인터넷이 끊기면 화면을 막음 -->
   <div id="offline" class="offline" hidden>
