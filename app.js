@@ -978,7 +978,7 @@ $('#btnCopyScript').onclick = async () => {
 $('#btnShareScript').onclick = async () => {
   const code = scriptCode();
   if (navigator.share) {
-    try { await navigator.share({ title: '수리이력 발송 코드', text: code }); return; }
+    try { await navigator.share({ text: code }); /* 제목을 넣으면 카톡이 코드 앞에 붙여 붙여넣을 때 오류가 났음 */ return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
   toast('공유가 안 돼요. 아래 칸을 길게 눌러 복사해 주세요.', 4000);
@@ -1066,7 +1066,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
