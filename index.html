@@ -34,6 +34,7 @@
           <div><div class="earn-label" id="earnMonth">이번 달 기사순익</div><div class="earn-big" id="earnSum">-</div></div>
           <div class="earn-right"><div class="earn-label">단가</div><div class="earn-big" id="earnUnit">-</div></div>
         </div>
+        <div id="settleInfo" class="earn-sub settle-info"></div>
       </div>
       <input id="q" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]*"
              placeholder="전화 뒤 4자리" autocomplete="off">
@@ -69,6 +70,7 @@
           <select name="pay_method"><option value=""></option><option>카드</option><option>통장</option><option>현금</option><option>미수</option></select>
         </label>
         <label>방문일<input name="visit_date" placeholder="2026-12-02"></label>
+        <label>정산 확인일 <span class="muted">(실적월 기준 · 지난정산에 처음 보인 날)</span><input name="settle_seen" placeholder="2026-12-02"></label>
         <label>메모 (직접 작성)<textarea name="memo" rows="3"></textarea></label>
         <button type="button" id="btnVoiceForm" class="big voice" hidden>🎤 말로 입력</button>
       </form>

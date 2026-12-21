@@ -2,7 +2,8 @@
 //  - 순익 = 매출(정산 금액 맨 윗줄, 부가세 뺀 금액) − 자재금액
 //  - 기사순익 = 순익 ÷ 2 (회사와 50:50)
 //  - 단가 = 이번 달 기사순익 합 ÷ 오더 수. P콜·N콜·PC콜은 오더 수에서 뺌 (기사순익 합에는 넣음)
-//  - 기간: 이번 달 1일 ~ 말일 (방문일 기준, 방문일이 없으면 저장한 때)
+//  - 기간: 이번 달 1일 ~ 말일. 정산일 기준(사용자 2026.12.21) = 지난정산 화면에 처음 보인 사진의 촬영일(settle_seen).
+//    정산 확인일이 없는 예전 기록은 방문일(없으면 저장한 때)
 //  - 취소 표시한 오더는 빼고, 정산 금액이 아직 없는 오더(접수만 저장)는 '정산 전'으로 따로 셈
 
 export const SPECIAL_CALLS = new Set(['P', 'N', 'PC']);
@@ -14,6 +15,12 @@ export function recordTime(r) {
 }
 
 // 매출(공급가). 예전 기록처럼 처리금액(매출+부가)만 있으면 부가세 10%로 되돌려 계산
+// 실적월을 정하는 날짜: 정산 확인일 → 없으면 방문일 → 저장한 때
+export function settleTime(r) {
+  const t = r.settle_seen ? new Date(r.settle_seen + 'T00:00:00').getTime() : NaN;
+  return Number.isFinite(t) ? t : recordTime(r);
+}
+
 export function salesOf(r) {
   if (r.sales != null) return r.sales;
   if (r.amount == null) return null;
@@ -39,7 +46,7 @@ export function monthStats(records, now = new Date()) {
   const to = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
   const out = { month: now.getMonth() + 1, earn: 0, unitPrice: null, normal: 0, special: 0, unsettled: 0, settled: 0 };
   for (const r of records) {
-    const t = recordTime(r);
+    const t = settleTime(r);
     if (t < from || t >= to || r.status === 'canceled' || r.canceled === true) continue;
     const e = earnOf(r);
     if (e == null) { out.unsettled++; continue; }

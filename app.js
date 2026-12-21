@@ -6,12 +6,13 @@ import { checkPhoto, MIN_PX, MIN_SHARP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
-import { monthStats, earnOf } from './stats.js';
+import { monthStats, earnOf, isSettled, recordTime as _rt } from './stats.js';
+import { shotDate, today } from './shot.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
-const FIELDS = ['order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'result', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
+const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'result', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
 const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
   tech_address: '기사 입력 주소', call_type: '콜 구분', result: '처리결과', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모' };
@@ -158,6 +159,7 @@ async function handleImage(file) {
     return;
   }
   busy(true, '인식 중…');
+  lastShot = await shotDate(file); // 정산 화면이면 이 날짜로 실적월을 정함
   let blob;
   try {
     blob = await prepareImage(file);
@@ -387,16 +389,42 @@ q.addEventListener('input', () => {
 
 // 첫 화면 맨 위 카드: 이번 달 기사순익·단가. 저장·삭제·취소 뒤 첫 화면으로 올 때마다 다시 계산
 async function refreshEarn() {
-  const s = monthStats(await allRecords());
+  const all = await allRecords();
+  const s = monthStats(all);
+  // 빠짐 방지: 마지막 정산 촬영일과, 정산 화면에 아직 안 나온 오더
+  const last = [localStorage.lastSettleShot, ...all.map(r => r.settle_seen)].filter(Boolean).sort().pop();
+  const days = last ? Math.round((Date.parse(today()) - Date.parse(last)) / 86400e3) : null;
+  const pend = pendingSettle(all), old = pend.filter(r => r.old).length;
+  const el = $('#settleInfo');
+  el.className = 'earn-sub settle-info' + (days == null || days >= 12 || old ? ' bad' : days >= 4 ? ' warn' : '');
+  el.innerHTML = (last ? `마지막 정산 촬영 ${last.slice(5).replace('-', '/')} (${days ? days + '일 전' : '오늘'})` : '정산 화면을 아직 안 찍었어요')
+    + (days != null && days >= 12 ? ' · 15일이 지나면 지난정산에서 사라져요' : days != null && days >= 4 ? ' · 정산 화면을 찍어 주세요' : '')
+    + (pend.length ? `<br><u>정산에 아직 안 나온 오더 ${pend.length}건${old ? ` (13일 넘음 ${old}건)` : ''} ›</u>` : '');
   $('#earnMonth').textContent = `${s.month}월 기사순익`;
   $('#earnSum').textContent = won(s.earn);
   $('#earnUnit').textContent = s.unitPrice != null ? won(s.unitPrice) : '-';
 }
 
+// 정산 화면에 아직 안 나온 오더: 취소 아님 + 정산 금액 없음 + 최근 45일 안. old = 방문(저장) 13일 넘음 → 지난정산에서 곧 사라짐
+function pendingSettle(all) {
+  const now = Date.parse(today() + 'T00:00:00');
+  return all.filter(r => r.status !== 'canceled' && r.canceled !== true && !isSettled(r) && now - _rt(r) < 45 * 86400e3)
+    .map(r => Object.assign(r, { old: now - _rt(r) > 13 * 86400e3 }));
+}
+let pendingMode = false;
+
 async function refreshHome() {
   refreshEarn();
   const v = q.value;
   let list, title;
+  if (pendingMode && v.length !== 4 && v.length !== 6) {
+    list = pendingSettle(await allRecords());
+    title = list.length ? `정산에 아직 안 나온 오더 ${list.length}건 — 지난정산 화면을 페이지마다 찍으면 들어가요. 정말 처리 안 한 오더는 취소 표시 (전체 목록은 위 카드를 다시 누르세요)` : '정산에 안 나온 오더가 없어요.';
+    $('#homeFilter').hidden = true;
+    $('#resultTitle').textContent = title;
+    $('#results').innerHTML = byOrderNo(list).map(itemHTML).join('');
+    return;
+  }
   if (v.length === 4) {
     list = await searchByLast4(v);
     title = list.length ? `전화 뒤 ${v} · ${list.length}건` : `${v} 기록 없음 (접수번호는 6자리로 검색)`;
@@ -434,6 +462,7 @@ function byOrderNo(list) {
   });
 }
 $('#showDone').onchange = $('#showCanceled').onchange = () => refreshHome();
+$('#settleInfo').onclick = () => { pendingMode = !pendingMode; refreshHome(); };
 
 const STATUS_BADGE = {
   complete: '<span class="badge complete">완료</span>',
@@ -541,11 +570,12 @@ async function renderDetail(id) {
 }
 
 /* ---------- 정산 표 일괄 반영 (지난정산·처리실적) ---------- */
-let batch = null; // { rows, engine }
+let batch = null; // { rows, engine, shot }
+let lastShot = null; // 방금 넣은 사진을 찍은 날
 const PAYS = ['', '카드', '통장', '현금', '미수'];
 
 async function openBatch(rows, engine, missing = 0, diag = '') {
-  batch = { rows: rows.map(r => ({ ...r })), engine, missing, diag };
+  batch = { rows: rows.map(r => ({ ...r })), engine, missing, diag, shot: lastShot || { date: today(), src: 'now' } };
   for (const r of batch.rows) for (const k of ['address', 'addr_raw', 'address_ocr']) if (r[k]) r[k] = stripJibun(r[k]);
   await matchExisting(batch.rows);
   await crossCheckAddress(batch.rows);
@@ -657,6 +687,7 @@ async function renderBatch() {
     ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 줄 ${flagged}건은 값을 확인해 주세요. 접번·금액이 의심스러운 줄은 체크를 꺼 뒀어요.` : '')
       + (batch.missing ? `\n⚠ 사이에 ${batch.missing}줄을 못 읽은 것 같아요. 빠진 오더는 다시 찍어 주세요.` : '')
       + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
+      + `\n촬영일 ${batch.shot.date}${batch.shot.src === 'now' ? '(촬영 시각을 못 읽어 오늘로)' : ''} — 처음 보이는 오더는 ${Number(batch.shot.date.slice(5, 7))}월 실적으로 들어가요.`
       + (batch.diag ? `\n진단: ${batch.diag}` : '')
     : '표에서 행을 찾지 못했어요. 표 전체가 나오게 다시 찍어 주세요.';
   n.classList.toggle('error', !rows.length);
@@ -766,6 +797,13 @@ $('#btnBatchSave').onclick = async () => {
     else { rec = { ...incoming, created_at: now }; created++; }
     if (callSet) rec.call_type = r.call_type || null;
     if (incoming.amount != null) rec.amount_src = 'settle'; // 정산 금액 표시 — 접수·결제 화면 금액으로 덮지 않음
+    // 정산 확인일 (사용자 결정 2026.12.21): 지난정산 화면에 이 오더가 처음 보인 사진의 촬영일. 실적월은 이 날짜로 정함.
+    // 나중에 다시 찍어도 더 이른 날짜를 유지 (지난정산은 15일 동안 계속 보이므로). 방문일보다 앞설 수는 없음
+    if (rec.amount != null) {
+      let d = batch.shot.date;
+      if (rec.visit_date && d < rec.visit_date) d = rec.visit_date;
+      if (!rec.settle_seen || d < rec.settle_seen) rec.settle_seen = d;
+    }
     // 주소 (2026.12.16-2 사용자 결정): 주소 기준은 접수 화면. 정산 화면 주소는 접번 확인 대조에만 쓰고 저장하지 않음
     // (정산 문자 칸은 시·도 없이 도로명부터 나와서 전체 주소가 아님)
     if (rec.amount != null) rec.canceled = false; // 정산에 금액이 있으면 실제로 처리된 오더
@@ -773,6 +811,7 @@ $('#btnBatchSave').onclick = async () => {
     rec.updated_at = now;
     await saveRecord(rec);
   }
+  try { if (!localStorage.lastSettleShot || batch.shot.date > localStorage.lastSettleShot) localStorage.lastSettleShot = batch.shot.date; } catch {}
   batch = null;
   toast(`기존 기록 반영 ${merged}건 · 새 기록 ${created}건` + (skipped ? ` · 제외 ${skipped}건` : ''), 4000);
   backToHome();
@@ -840,7 +879,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -931,6 +970,21 @@ history.replaceState({ view: 'viewHome' }, '');
         await saveRecord(r);
       }
       localStorage.setItem('mig_settle_addr', '1');
+    }
+  } catch {}
+  // (2026.12.21-2) 정산 확인일이 생기기 전에 정산 금액이 들어간 기록: 그 금액을 저장한 날을 정산 확인일로 한 번만 넣음.
+  // 안 넣으면 다음 달 초에 같은 오더를 다시 찍었을 때 다음 달 실적으로 넘어감
+  try {
+    if (!localStorage.getItem('mig_settle_seen')) {
+      const d2 = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+      for (const r of await allRecords()) {
+        if (r.settle_seen || !isSettled(r) || !(r.updated_at || r.created_at)) continue;
+        let d = d2(r.updated_at || r.created_at);
+        if (r.visit_date && d < r.visit_date) d = r.visit_date;
+        r.settle_seen = d;
+        await saveRecord(r);
+      }
+      localStorage.setItem('mig_settle_seen', '1');
     }
   } catch {}
   refreshHome();

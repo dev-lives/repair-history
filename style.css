@@ -185,3 +185,5 @@ body.camOpen { overflow: hidden; }
 .earn-big { font-size: 30px; font-weight: 800; letter-spacing: -0.5px; line-height: 1.15; }
 .earn-sub { font-size: 14px; opacity: .85; margin-top: 8px; }
 .callbadge { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 8px; background: #8250df; color: #fff; margin-left: 6px; }
+
+.settle-info { cursor: pointer; } .settle-info.warn { color: #ffe08a; opacity: 1; } .settle-info.bad { color: #ffb4a8; opacity: 1; font-weight: 700; }
