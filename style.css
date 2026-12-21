@@ -213,3 +213,25 @@ a.help{font-size:13px;font-weight:600;color:var(--primary);text-decoration:none;
 .manual-bar b{font-size:18px}
 .manual-bar .big{width:auto;min-height:48px;padding:0 18px;margin:0;font-size:17px}
 #manualFrame{flex:1;width:100%;border:0;background:#f4f6fa}
+
+/* 월별 내역 */
+#earnCard { cursor: pointer; }
+.earn-more { margin-top: 8px; padding-top: 8px; border-top: 1px solid #ffffff40; font-size: 15px; font-weight: 600; text-align: right; }
+.mtop { display: flex; align-items: center; gap: 6px; margin: 4px 0 12px; }
+.mtop select { flex: 1; font-size: 20px; font-weight: 700; text-align: center; min-height: 52px; }
+.mtop .icon { font-size: 30px; min-width: 52px; min-height: 52px; }
+.mtop .icon:disabled { opacity: .25; }
+.msum { background: linear-gradient(135deg, #1f6feb, #174fb0); color: #fff; border-radius: 16px; padding: 14px 16px; }
+.msum .earn-row { display: flex; justify-content: space-between; align-items: flex-end; }
+.msum .earn-label { font-size: 14px; opacity: .9; } .msum .earn-big { font-size: 26px; font-weight: 800; }
+.msum .earn-right { text-align: right; }
+.mgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.mgrid div { background: #ffffff1f; border-radius: 10px; padding: 7px 10px; display: flex; flex-direction: column; }
+.mgrid span { font-size: 13px; opacity: .9; } .mgrid b { font-size: 17px; } .mgrid small { font-size: 12px; opacity: .85; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; }
+.chip { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 22px; padding: 8px 13px; font-size: 15px; min-height: 44px; }
+.chip.on { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 700; }
+h3.mgroup { font-size: 16px; margin: 18px 2px 8px; color: var(--text); }
+h3.mgroup small { font-weight: 400; color: var(--muted); font-size: 13px; }
+p.center { text-align: center; padding: 20px 0; }
+#btnMonthMail { margin: 18px 0 24px; }

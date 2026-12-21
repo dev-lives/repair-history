@@ -139,12 +139,22 @@ const COLS = [
   ['수정일시', 16, r => ymdhm(r.updated_at)],
 ];
 
-export async function buildMonthReport(month) {
+// 한 달치 기록과 합계 (앱 '월별 내역' 화면과 엑셀이 같은 계산을 씀)
+export async function monthData(month) {
   const all = await allRecords();
   const list = all.filter(r => monthOf(r) === month)
     .sort((a, b) => (settleTime(a) - settleTime(b)) || String(a.order_no || '').localeCompare(String(b.order_no || '')));
   const [y, m] = month.split('-').map(Number);
   const st = monthStats(all, new Date(y, m - 1, 15));
+  const settled = list.filter(r => !isCanceled(r) && earnOf(r) != null);
+  const pend = list.filter(r => !isCanceled(r) && !isSettled(r));
+  const sum = (arr, f) => arr.reduce((t, r) => t + (f(r) || 0), 0);
+  return { list, st, settled, pend, canceled: list.filter(isCanceled), y, m,
+    sales: sum(settled, salesOf), material: sum(settled, r => r.material), amount: sum(settled, r => r.amount) };
+}
+
+export async function buildMonthReport(month) {
+  const { list, st, y, m } = await monthData(month);
   const head = COLS.map(c => ({ v: c[0], s: 1 }));
   const body = list.map(r => COLS.map(([, , f, money]) => { const v = f(r); return money ? { v: v == null ? null : Math.round(v), s: 2 } : v; }));
   const n = list.length, sumRow = COLS.map(([t, , , money], i) => (i === 0 ? { v: '합계', s: 1 } : money ? { v: n ? { f: `SUM(${colName(i)}2:${colName(i)}${n + 1})` } : 0, s: 3 } : { v: '', s: 1 }));

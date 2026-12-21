@@ -36,6 +36,7 @@
           <div class="earn-right"><div class="earn-label">단가</div><div class="earn-big" id="earnUnit">-</div></div>
         </div>
         <div id="settleInfo" class="earn-sub settle-info"></div>
+        <div class="earn-more">📋 월별 내역 보기 ›</div>
       </div>
       <input id="q" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]*"
              placeholder="전화 뒤 4자리" autocomplete="off">
@@ -92,6 +93,19 @@
       </div>
     </section>
 
+    <!-- 월별 내역: 정산일 기준 한 달 목록 -->
+    <section id="viewMonth" hidden>
+      <div class="mtop">
+        <button id="btnMonthPrev" class="icon" aria-label="이전 달">‹</button>
+        <select id="monthSel" aria-label="달 선택"></select>
+        <button id="btnMonthNext" class="icon" aria-label="다음 달">›</button>
+      </div>
+      <div id="monthSum" class="msum"></div>
+      <div id="monthChips" class="chips"></div>
+      <div id="monthList"></div>
+      <button id="btnMonthMail" class="big">📊 이 달 엑셀 메일 보내기</button>
+    </section>
+
     <!-- 상세 -->
     <section id="viewDetail" hidden></section>
 
@@ -131,7 +145,8 @@
       <h2 class="section" id="reportSection">월 내역 엑셀 메일 <a class="help" href="manual/#report" data-manual>❓그림 설명</a></h2>
       <div class="rstep"><b>① 어느 달?</b> <span class="muted">(정산일 기준)</span>
         <select id="repMonth"></select>
-        <p id="repInfo" class="muted"></p></div>
+        <p id="repInfo" class="muted"></p>
+        <button id="btnRepList" class="big">📋 앱에서 목록으로 보기</button></div>
       <div class="rstep"><b>② 누구에게?</b>
         <input id="repEmail" type="email" inputmode="email" placeholder="me@gmail.com">
         <p class="muted">설정에 저장한 메일이 기본으로 들어가 있어요.</p></div>

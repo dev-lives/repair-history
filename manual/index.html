@@ -106,7 +106,7 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
   <a href="#settle"><span class="n">4</span>정산 화면 찍기 (실적 계산)<small>주 2회 이상</small></a>
   <a href="#search"><span class="n">5</span>지난 이력 찾기<small>현장에서</small></a>
   <a href="#api"><span class="n">6</span>Claude API 키 넣기 (더 정확하게)<small>PC · 15분</small></a>
-  <a href="#report"><span class="n">7</span>월별 내역 엑셀 메일로 받기<small>매달</small></a>
+  <a href="#report"><span class="n">7</span>월별 내역 보기 · 엑셀 메일<small>매달</small></a>
   <a href="#automail"><span class="n">8</span>⚡ 바로 발송 설정 (버튼 한 번 발송)<small>PC · 10분</small></a>
   <a href="#backup"><span class="n">9</span>백업 · 폰 바꿀 때<small>중요</small></a>
   <a href="#faq"><span class="n">?</span>막힐 때 (자주 묻는 질문)</a>
@@ -325,8 +325,23 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
 
 <!-- 7 -->
 <section class="ch" id="report">
-  <h2><span class="n">7.</span>월별 내역 엑셀 메일로 받기</h2>
-  <p>한 달치 정산 내역을 <b>엑셀 파일</b>로 만들어 메일로 보내요. 회사 정산과 맞춰 보거나 보관할 때 쓰세요.</p>
+  <h2><span class="n">7.</span>월별 내역 보기 · 엑셀 메일</h2>
+  <p>한 달치 정산 내역을 <b>앱에서 목록으로 보거나</b>, <b>엑셀 파일</b>로 만들어 메일로 보내요. 회사 정산과 맞춰 보거나 보관할 때 쓰세요.</p>
+
+  <h3 id="r-list">앱에서 바로 보기 (📋 월별 내역)</h3>
+  <p>메일로 보내기 전에 <b>앱 안에서 한 달치 목록</b>을 볼 수 있어요.</p>
+  <ol class="steps">
+    <li>홈 화면 맨 위 파란 카드(또는 카드 아래 <b class="k">📋 월별 내역 보기 ›</b>)를 누르세요. 설정의 월 내역 칸에서 <b class="k">📋 앱에서 목록으로 보기</b>를 눌러도 돼요.</li>
+    <li>맨 위 <b class="k">‹</b> <b class="k">›</b> 또는 가운데 달 칸으로 달을 바꾸세요. (정산일 기준)</li>
+    <li>파란 칸에 그 달 <b>기사순익·단가·정산 오더 수·매출·자재·처리금액</b>이 나와요. 엑셀 '요약'과 같은 계산이에요.</li>
+    <li><b>전체 / 정산됨 / 정산 전 / 취소</b>를 눌러 골라 보세요. 목록은 <b>정산일별로</b> 묶여서 날짜마다 기사순익 합계가 붙어요.</li>
+    <li>오더를 누르면 상세, 뒤로가기를 누르면 보던 자리로 돌아와요. 맨 아래 <b class="k">📊 이 달 엑셀 메일 보내기</b>로 바로 메일 화면으로 가요.</li>
+  </ol>
+  <div class="shots">
+    <figure class="shot" data-img="home" data-m="6"><figcaption>⑥ 홈 카드를 누르면 월별 내역</figcaption></figure>
+    <figure class="shot" data-img="month" data-m="1,2,3,4"><figcaption>① 달 바꾸기 ② 그 달 합계 ③ 정산됨·정산 전·취소 골라 보기 ④ 정산일별 묶음</figcaption></figure>
+  </div>
+  <div class="tip"><b>정산 전</b>에 오래된 오더가 있으면 회사 정산에서 빠졌을 수 있어요. 지난정산 화면을 다시 찍거나 회사에 확인하세요.</div>
 
   <h3>엑셀에 들어가는 것</h3>
   <table class="t">
@@ -542,7 +557,7 @@ document.getElementById('shareMan').onclick = async () => {
   try { await navigator.clipboard.writeText(url); alert('주소를 복사했어요. 카톡에 붙여넣어 보내세요.\n' + url); } catch { prompt('이 주소를 복사해서 보내세요', url); }
 };
 // 앱 화면 캡처 위에 빨간 번호 표시 (위치는 캡처할 때 잰 값)
-const MARKS = {"home":[[50.0,17.6,92.8,16.2],[50.0,31.6,92.8,8.4],[25.9,95.0,45.6,7.1],[74.1,95.0,45.6,7.1],[90.6,3.6,10.6,4.9]],"search":[[50.0,31.6,92.8,8.4],[50.0,51.6,92.8,14.3]],"detail":[],"set-key":[[50.0,15.9,92.8,5.7],[50.0,25.5,92.8,5.5],[50.0,35.2,92.8,5.7],[50.0,50.6,92.8,7.1]],"set-report":[[50.0,25.8,86.2,5.7],[50.0,44.5,86.2,5.6],[50.0,62.1,86.2,7.1],[50.0,75.4,86.2,7.1],[50.0,90.8,86.2,7.1]],"set-report2":[[50.0,38.1,86.2,7.1],[50.0,53.5,86.2,7.1],[50.0,66.8,86.2,7.1]],"auto1":[[51.7,29.6,81.8,7.1],[51.7,37.7,81.8,7.1],[51.7,52.8,81.8,7.1]],"auto2":[[51.7,50.0,81.8,5.6],[51.7,57.3,81.8,7.1],[51.7,68.0,81.8,7.1]],"set-email":[[50.0,50.0,92.8,5.5]]};
+const MARKS = {"home":[[50.0,19.9,92.8,20.8],[50.0,36.1,92.8,8.4],[25.9,95.0,45.6,7.1],[74.1,95.0,45.6,7.1],[90.6,3.6,10.6,4.9],[50.0,26.6,83.6,3.6],[77.3,3.6,12.8,4.9]],"month":[[50.0,12.6,92.8,6.2],[50.0,31.7,92.8,29.4],[50.0,50.7,92.8,5.2],[50.0,56.8,91.8,2.7],[50.0,67.7,92.8,16.7]],"search":[[50.0,36.1,92.8,8.4],[50.0,56.2,92.8,14.3]],"detail":[],"set-key":[[50.0,23.5,92.8,5.7],[50.0,33.1,92.8,5.5],[50.0,42.8,92.8,5.7],[50.0,58.2,92.8,7.1]],"set-report":[[50.0,25.8,86.2,5.7],[50.0,52.5,86.2,5.6],[50.0,70.2,86.2,7.1],[50.0,83.4,86.2,7.1],[50.0,98.9,86.2,7.1]],"set-report2":[[50.0,38.1,86.2,7.1],[50.0,53.5,86.2,7.1],[50.0,66.8,86.2,7.1]],"auto1":[[51.7,36.7,81.8,7.1],[51.7,44.8,81.8,7.1],[50.0,17.7,85.1,7.1]],"auto2":[[51.7,50.0,81.8,5.6],[51.7,57.3,81.8,7.1],[51.7,68.0,81.8,7.1]],"set-email":[[50.0,50.0,92.8,5.5]]};
 document.querySelectorAll('figure.shot').forEach(f => {
   const name = f.dataset.img, fr = document.createElement('div'); fr.className = 'fr';
   const img = new Image(); img.src = 'img/' + name + '.webp'; img.alt = f.querySelector('figcaption')?.textContent || ''; img.loading = 'lazy'; img.width = 780; img.height = 1688;
