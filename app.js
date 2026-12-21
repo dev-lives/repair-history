@@ -983,17 +983,31 @@ $('#btnShareScript').onclick = async () => {
   }
   toast('공유가 안 돼요. 아래 칸을 길게 눌러 복사해 주세요.', 4000);
 };
+// 웹 앱 주소 꺼내기: 앞뒤 글·줄바꿈이 섞여 있어도 주소만 뽑고, 틀린 종류면 이유를 알려 줌
+function pickScriptUrl(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t) return { err: '5번 칸이 비어 있어요. 배포를 마치면 나오는 \'웹 앱\' 주소를 복사해서 붙여넣어 주세요.' };
+  const m = t.match(/https:\/\/script\.google\.com\/(?:a\/macros\/[^\/\s]+|macros)\/s\/[A-Za-z0-9_-]+\/exec/);
+  if (m) return { url: m[0] };
+  if (/\/dev\b/.test(t)) return { err: '이건 \'테스트 배포\' 주소(/dev)예요. [배포] → [새 배포]로 만든 웹 앱 주소(/exec)를 넣어 주세요.' };
+  if (/script\.google\.com\/(home|d\/)/.test(t)) return { err: '이건 코드 편집 화면 주소예요. [배포] → [새 배포] → [배포]를 누른 뒤 나오는 \'웹 앱\' 주소를 복사해 주세요.' };
+  if (/script\.googleusercontent\.com/.test(t)) return { err: '이건 실행 결과 화면 주소예요. 배포 화면의 \'웹 앱\' 주소(…/exec)를 복사해 주세요.' };
+  if (/^[A-Za-z0-9_-]{30,}$/.test(t)) return { err: '이건 \'배포 ID\'예요. 그 아래 \'웹 앱\' 주소(https://…/exec) 옆 [복사]를 눌러 주세요.' };
+  return { err: '웹 앱 주소가 아니에요. 배포 화면의 \'웹 앱\' 주소(https://script.google.com/macros/s/…/exec) 옆 [복사]를 눌러 주세요.' };
+}
 $('#btnPasteUrl').onclick = async () => {
   try {
-    const t = (await navigator.clipboard.readText()).trim();
-    if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(t)) { toast('복사한 글이 웹 앱 주소(…/exec)가 아니에요. 배포 화면에서 웹 앱 주소를 복사해 주세요.', 5000); return; }
-    $('#setScriptUrl').value = t; localStorage.setItem('mailScriptUrl', t); updateRepInfo(); toast('✅ 주소를 넣었어요. 6번 시험 발송을 눌러 주세요.');
+    const p = pickScriptUrl(await navigator.clipboard.readText());
+    if (p.err) { toast(p.err, 6000); return; }
+    const t = p.url; $('#setScriptUrl').value = t; localStorage.setItem('mailScriptUrl', t); updateRepInfo(); toast('✅ 주소를 넣었어요. 6번 시험 발송을 눌러 주세요.');
   } catch { toast('붙여넣기 권한이 없어요. 주소 칸을 길게 눌러 붙여넣기 해 주세요.', 4000); }
 };
 $('#btnTestScript').onclick = async () => {
   const email = reportEmail(); if (!email) return;
+  const p = pickScriptUrl($('#setScriptUrl').value || localStorage.getItem('mailScriptUrl'));
+  if (p.err) { toast(p.err, 6000); $('#setScriptUrl').focus(); return; }
+  $('#setScriptUrl').value = p.url; localStorage.setItem('mailScriptUrl', p.url);
   const c = scriptCfg();
-  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(c.url)) { toast('발송 주소는 https://script.google.com/… 으로 시작해서 /exec 로 끝나야 해요', 4000); return; }
   if (!c.token) { toast('1번 \'발송 코드 복사\'부터 해 주세요 (비밀번호가 그때 만들어져요)', 4000); return; }
   busy(true, '시험 발송 중…');
   try {
@@ -1066,7 +1080,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-11'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-12'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
