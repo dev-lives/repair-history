@@ -178,6 +178,8 @@
     // 앱 파일을 못 불러오는 경우(업로드 빠짐 등)에도 이유가 화면에 보이게
     addEventListener('error', e => {
       if (!e.target || e.target === window) return; // 실행 중 오류는 app.js가 따로 보여 줌
+      // 주소 확인 서버(juso.go.kr)가 안 될 때는 앱 파일 문제가 아님 → 주소만 '확인 안 됨'으로 남고 나머지는 정상
+      if (/juso\.go\.kr/.test(e.target.src || '')) return;
       const t = document.getElementById('toast'); if (!t) return;
       t.textContent = '앱 파일을 불러오지 못했어요: ' + (e.target.src || e.target.href || '') + '\nGitHub에 파일이 다 올라갔는지 확인해 주세요.';
       t.hidden = false;

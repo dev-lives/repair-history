@@ -108,11 +108,15 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
 /* 정산 표 일괄 반영 */
 .brow { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin: 10px 0; }
 .brow.flagged { border-color: #e3b341; background: color-mix(in srgb, var(--card) 88%, #e3b341); }
-.bhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bhead { display: flex; align-items: center; justify-content: space-between; gap: 6px 8px; flex-wrap: wrap; }
+/* 상태 표시는 자리가 모자라면 접번 아래 줄로 내려감 (글자 크기를 키운 폰에서 화면 밖으로 나가던 문제) */
+.bstates { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; min-width: 0; max-width: 100%; margin-left: auto; }
 .bhead label.check { margin: 0; }
 .bno { width: 8.5em; font-size: 20px; font-weight: 700; padding: 6px 8px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--card); color: var(--text); letter-spacing: 1px; }
-.bstate { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
+.bstate { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.bstate.solid { background: var(--ok); color: #fff; border-color: var(--ok); }
+.bstate.muted { color: var(--muted, #8b949e); }
 .bstate.ok { color: var(--ok); } .bstate.new { color: var(--primary); } .bstate.warn { color: #b26b00; }
 .bflags { font-size: 13px; color: #8a5a00; margin-top: 6px; }
 .bgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }

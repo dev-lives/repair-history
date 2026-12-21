@@ -546,6 +546,7 @@ const PAYS = ['', '카드', '통장', '현금', '미수'];
 
 async function openBatch(rows, engine, missing = 0, diag = '') {
   batch = { rows: rows.map(r => ({ ...r })), engine, missing, diag };
+  for (const r of batch.rows) for (const k of ['address', 'addr_raw', 'address_ocr']) if (r[k]) r[k] = stripJibun(r[k]);
   await matchExisting(batch.rows);
   await crossCheckAddress(batch.rows);
   await renderBatch();
@@ -595,6 +596,11 @@ async function matchExisting(rows) {
 // - 기존 기록이 없거나 주소가 다르면, 주소가 닮고 번호도 그럴듯한(한 자리 차이·코드 일치) 기존 기록을 찾아 제안(체크 끔)
 // 주의: 같은 건물에서 오더가 여러 번 나옴(큰 아파트·상가 등) → 주소만으로 번호를 정하지 않고 번호 근거와 함께 씀
 const ADDR_SAME = 0.55, ADDR_DIFF = 0.25;
+// 정산 문자 칸은 도로명 주소 뒤에 지번이 붙어 나옴("…2층 사무실괴안동99-42") → 대조·표시 전에 뗌 (붙어 있으면 닮은 정도가 낮게 나옴)
+export function stripJibun(s) {
+  const t = String(s || '').replace(/\s*[가-힣]{2}동\s?\d{1,4}(?:-\d{1,4})?\s*$/, '');
+  return /(로|길)\s?\d/.test(t) ? t : s;
+}
 async function crossCheckAddress(rows, { manual = false } = {}) {
   const all = await allRecords();
   const byNo = new Map(all.map(x => [x.order_no, x]));
@@ -605,14 +611,14 @@ async function crossCheckAddress(rows, { manual = false } = {}) {
   const taken = new Set(rows.map(r => r.order_no).filter(Boolean));
   const sim = (raw, rec) => Math.max(addrSim(raw, rec.address) ?? -1, addrSim(raw, rec.tech_address) ?? -1);
   for (const r of rows) {
-    r.flags = (r.flags || []).filter(f => !f.startsWith('접번 확인: ')); r.addr_match = false;
+    r.flags = (r.flags || []).filter(f => !f.startsWith('접번 확인: ')); r.addr_match = false; r.addr_note = 'none';
     const raw = r.addr_raw || r.address_ocr || r.address;
     if (!raw) continue;
     const ex = r.order_no && byNo.get(r.order_no);
     if (ex && (ex.address || ex.tech_address)) {
       const s = sim(raw, ex);
       if (s >= ADDR_SAME) { r.addr_match = true; continue; }
-      if (s >= ADDR_DIFF || s < 0) continue; // 애매하면 아무 표시도 안 함
+      if (s >= ADDR_DIFF || s < 0) { r.addr_note = 'unsure'; continue; } // 애매하면 경고는 안 하고 '주소 애매'만
     } else if (ex) continue; // 기존 기록에 주소가 없으면 확인할 수 없음
     // 기존 기록이 없거나 주소가 확실히 다름 → 주소가 닮고 번호도 그럴듯한 다른 기존 기록 찾기
     const cand = all.filter(x => x.order_no && x.order_no !== r.order_no && !taken.has(x.order_no) && near(x.order_no)
@@ -622,16 +628,26 @@ async function crossCheckAddress(rows, { manual = false } = {}) {
       r.order_no = cand[0].order_no; taken.add(r.order_no); r.addr_match = true;
       r.flags.push(`접번 확인: 주소가 같은 기존 기록으로 바꿨어요 (읽은 번호 ${read}, 기존 주소 ${cand[0].address || cand[0].tech_address})`);
     } else if (ex) {
+      r.addr_note = 'diff';
       r.flags.push(`접번 확인: 기존 기록 주소와 달라요 (기존: ${ex.address || ex.tech_address})`);
     }
   }
 }
 
+// 줄 상태 표시. 접번 상태와 주소 대조 결과를 따로 보여줌 (한 줄로 붙이면 폰 화면 밖으로 나갔음)
+//  - 기존 기록에 반영: 같은 접번 기록이 이미 있어 거기에 금액·조치를 넣음 (번호로만 맞춘 것)
+//  - 주소 일치: 정산 문자 칸 주소가 그 기록의 접수 주소와도 닮음 → 번호가 맞다는 두 번째 근거
+//  - 주소 대조 못 함: 기존 기록이나 정산 줄에 주소가 없음 / 주소 애매: 닮은 정도가 어중간함
 async function rowState(r) {
   if (!r.order_no || !/^\d{6}$/.test(r.order_no)) return { cls: 'warn', text: '접번 확인' };
   const ex = await findByOrderNo(r.order_no);
-  return ex ? { cls: 'ok', text: r.addr_match ? '기존 기록에 반영 · 주소 일치' : '기존 기록에 반영' } : { cls: 'new', text: '새 기록' };
+  if (!ex) return { cls: 'new', text: '새 기록' };
+  const addr = r.addr_match ? { cls: 'ok solid', text: '주소 일치' }
+    : r.addr_note === 'diff' ? { cls: 'warn', text: '주소 다름' }
+    : r.addr_note === 'unsure' ? { cls: 'muted', text: '주소 애매' } : { cls: 'muted', text: '주소 대조 못 함' };
+  return { cls: 'ok', text: '기존 기록에 반영', addr };
 }
+const stateHtml = st => `<span class="bstate ${st.cls}">${st.text}</span>` + (st.addr ? `<span class="bstate ${st.addr.cls}">${st.addr.text}</span>` : '');
 
 async function renderBatch() {
   const n = $('#batchNotice');
@@ -657,7 +673,7 @@ async function renderBatch() {
       <div class="bhead">
         <label class="check"><input type="checkbox" data-k="use" ${r.order_no && !risky ? 'checked' : ''}> 
           <input class="bno" data-k="order_no" inputmode="numeric" maxlength="6" value="${esc(r.order_no || '')}" placeholder="접번"></label>
-        <span class="bstate ${st.cls}">${st.text}</span>
+        <span class="bstates">${stateHtml(st)}</span>
       </div>
       ${r.flags?.length ? `<div class="bflags">확인: ${esc(r.flags.join(', '))}</div>` : ''}
       <div class="bgrid">
@@ -701,8 +717,7 @@ $('#batchList').addEventListener('input', async e => {
       fl.textContent = '확인: ' + r.flags.join(', ');
     } else fl?.remove();
     const st = await rowState(r);
-    const tag = box.querySelector('.bstate');
-    tag.className = `bstate ${st.cls}`; tag.textContent = st.text;
+    box.querySelector('.bstates').innerHTML = stateHtml(st);
     // 접번 말고 다른 의심 표시(금액·자재 등)가 남아 있으면 자동으로 체크하지 않음 — 값을 보고 직접 체크 (검수 2026.12.15)
     const otherRisk = (r.flags || []).some(f => /금액|자재|매출|부가|^주소 다름|보정|^접번 확인: 기존 기록 주소와/.test(f));
     if (r.order_no?.length === 6 && !otherRisk) box.querySelector('input[data-k=use]').checked = true;
@@ -825,7 +840,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.18-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
