@@ -15,7 +15,7 @@ const $ = s => document.querySelector(s);
 const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'result', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
 const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
-  tech_address: '기사 입력 주소', call_type: '콜 구분', result: '처리결과', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모' };
+  tech_address: '기사 입력 주소', call_type: '콜 구분', result: '처리결과', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모', settle_seen: '정산일' };
 // 새로 읽은 값이 기존 값을 덮어쓰는 항목 (나머지는 빈 칸일 때만 채움)
 const OVERWRITE = new Set(['tech_address', 'result', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
 const MONEY = new Set(['sales', 'vat', 'amount', 'material']);
@@ -360,6 +360,7 @@ $('#btnSave').onclick = async () => {
   // 주소 출처: 접수·결제 화면이나 사람이 쓴 주소. 예전 정산 주소를 그대로 둔 경우만 settle 유지
   if (!v.address) delete rec.address_src;
   else if (!(pending.target?.address_src === 'settle' && v.address === pending.target.address)) rec.address_src = 'intake';
+  if (pending.target && (v.settle_seen ?? null) !== (pending.target.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
   rec.status = computeStatus(rec);
   rec.updated_at = now;
   rec.id = await saveRecord(rec);
@@ -504,7 +505,7 @@ async function renderDetail(id) {
   const box = $('#viewDetail');
   if (!r) { box.innerHTML = '<p class="muted">기록이 없어요.</p>'; return; }
 
-  const rows = FIELDS.filter(k => k !== 'memo').map(k => {
+  const rows = FIELDS.filter(k => k !== 'memo' && k !== 'settle_seen').map(k => {
     let val = MONEY.has(k) ? won(r[k]) : esc(r[k] ?? '');
     if (k === 'address' && r.address) {
       val += ` <a href="https://map.naver.com/p/search/${encodeURIComponent(r.address)}" target="_blank" rel="noopener">지도</a>`;
@@ -523,6 +524,9 @@ async function renderDetail(id) {
     <label>고객 휴대폰 번호 (직접 입력, 숫자만)
       <input id="detailPhone" type="tel" inputmode="numeric" autocomplete="off" placeholder="01012345678" value="${esc(r.phone ?? '')}">
     </label>
+    <label>정산일 <span class="muted">(이 날짜의 달 실적으로 셈 · 지난정산에 처음 보인 촬영일)</span>
+      <input id="detailSettle" type="date" value="${esc(r.settle_seen ?? '')}">
+    </label>
     <button class="big primary" id="btnMemo" hidden>저장</button>
     <div class="row">
       <button class="big danger" id="btnDelete">삭제</button>
@@ -534,7 +538,9 @@ async function renderDetail(id) {
   // 메모·휴대폰 번호를 고치면 저장 버튼이 나타남
   const memoBox = $('#detailMemo');
   const phoneBox = $('#detailPhone');
-  const changed = () => ($('#btnMemo').hidden = memoBox.value.trim() === (r.memo ?? '') && phoneBox.value === (r.phone ?? ''));
+  const settleBox = $('#detailSettle');
+  const changed = () => ($('#btnMemo').hidden = memoBox.value.trim() === (r.memo ?? '') && phoneBox.value === (r.phone ?? '') && settleBox.value === (r.settle_seen ?? ''));
+  settleBox.oninput = settleBox.onchange = changed;
   memoBox.oninput = changed;
   // 휴대폰 번호: 숫자 말고는 입력 즉시 지움 (하이픈·공백 붙여넣기도 숫자만 남김)
   phoneBox.oninput = () => { const d = phoneBox.value.replace(/\D/g, '').slice(0, 11); if (d !== phoneBox.value) phoneBox.value = d; changed(); };
@@ -546,6 +552,10 @@ async function renderDetail(id) {
     r.phone = phone || null;
     // 전화 뒤 4자리가 비어 있으면 입력한 번호로 채움 (뒤 4자리 검색에 걸리도록). 업무폰에서 읽은 값은 바꾸지 않음
     if (phone && empty(r.phone_last4)) r.phone_last4 = phone.slice(-4);
+    // 정산일을 직접 고치면 그 값을 고정 (나중에 정산 화면을 다시 찍어도 바꾸지 않음). 비우면 다시 자동
+    if (settleBox.value !== (r.settle_seen ?? '')) {
+      r.settle_seen = settleBox.value || null; r.settle_manual = !!settleBox.value;
+    }
     r.updated_at = Date.now();
     await saveRecord(r);
     toast('저장했어요');
@@ -687,10 +697,21 @@ async function renderBatch() {
     ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 줄 ${flagged}건은 값을 확인해 주세요. 접번·금액이 의심스러운 줄은 체크를 꺼 뒀어요.` : '')
       + (batch.missing ? `\n⚠ 사이에 ${batch.missing}줄을 못 읽은 것 같아요. 빠진 오더는 다시 찍어 주세요.` : '')
       + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
-      + `\n촬영일 ${batch.shot.date}${batch.shot.src === 'now' ? '(촬영 시각을 못 읽어 오늘로)' : ''} — 처음 보이는 오더는 ${Number(batch.shot.date.slice(5, 7))}월 실적으로 들어가요.`
       + (batch.diag ? `\n진단: ${batch.diag}` : '')
     : '표에서 행을 찾지 못했어요. 표 전체가 나오게 다시 찍어 주세요.';
   n.classList.toggle('error', !rows.length);
+  // 정산일(촬영일): 이 표에서 처음 보이는 오더의 정산일. 사진 날짜가 틀렸으면 여기서 바꿈
+  if (rows.length) {
+    const sd = document.createElement('label'); sd.className = 'shotdate';
+    sd.innerHTML = `정산일 (촬영일${batch.shot.src === 'now' ? ' 못 읽어 오늘로' : ''}) <input type="date" id="batchShot" value="${batch.shot.date}">
+      <span class="muted" id="batchShotNote">처음 보이는 오더는 ${Number(batch.shot.date.slice(5, 7))}월 실적으로 들어가요 (방문일보다 앞설 수는 없음)</span>`;
+    n.appendChild(sd);
+    $('#batchShot').onchange = e => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) { e.target.value = batch.shot.date; return; }
+      batch.shot = { date: e.target.value, src: 'manual' };
+      $('#batchShotNote').textContent = `처음 보이는 오더는 ${Number(e.target.value.slice(5, 7))}월 실적으로 들어가요`;
+    };
+  }
 
   const html = [];
   for (const [i, r] of rows.entries()) {
@@ -802,7 +823,7 @@ $('#btnBatchSave').onclick = async () => {
     if (rec.amount != null) {
       let d = batch.shot.date;
       if (rec.visit_date && d < rec.visit_date) d = rec.visit_date;
-      if (!rec.settle_seen || d < rec.settle_seen) rec.settle_seen = d;
+      if (!rec.settle_manual && (!rec.settle_seen || d < rec.settle_seen)) rec.settle_seen = d;
     }
     // 주소 (2026.12.16-2 사용자 결정): 주소 기준은 접수 화면. 정산 화면 주소는 접번 확인 대조에만 쓰고 저장하지 않음
     // (정산 문자 칸은 시·도 없이 도로명부터 나와서 전체 주소가 아님)
@@ -879,7 +900,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
