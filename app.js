@@ -9,6 +9,7 @@ import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
+import { keepPhoto, pendingCount, pendingFiles, dropPending } from './pending.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, downloadFile, sendReportByScript, openMailCompose, MAIL_SCRIPT } from './report.js';
 
@@ -131,15 +132,22 @@ $('#fileCamera').addEventListener('change', async e => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
+  if (!navigator.onLine) return keepForLater([file]); // 지하 등: 보관했다가 연결되면 읽음
+  lastSource = 'camera';
   busy(true, '사진 확인 중…');
   const m = await checkPhoto(file).catch(() => null);
   busy(false);
   // 업무폰 화면을 못 찾았거나, 폭이 900px 안 되거나, 흐리면 다시 찍기를 권함 (그래도 읽기 가능)
+  // 반사(glare): 정상 사진 49장 모두 0, 반사 사진 0.054 이상 → 0.03부터 안내. 어두움(dark): 정상 186 이상, 밤 차 안 60 안팎
+  const dark = m && m.dark < 110;
   const why = !m ? null
     : !m.found ? '사진에서 업무폰 화면을 찾지 못했어요.'
     : m.px < MIN_PX ? '업무폰 화면이 작게 찍혔어요. 글자를 못 읽을 수 있어요.'
-    : m.sharp < MIN_SHARP ? '사진이 흐려요(초점·흔들림). 글자를 못 읽을 수 있어요.' : null;
-  if (why && await askRetake(why, m)) return $('#fileCamera').click();
+    : m.glare >= 0.03 ? '화면에 빛이 반사돼 하얗게 뜬 곳이 있어요. 그 부분 글자는 못 읽어요.'
+    : m.sharp < MIN_SHARP ? (dark ? '어두워서 사진이 흔들렸어요. 글자를 못 읽을 수 있어요.' : '사진이 흐려요(초점·흔들림). 글자를 못 읽을 수 있어요.') : null;
+  const tip = !m ? '' : m.glare >= 0.03 && m.found && m.px >= MIN_PX ? '폰을 조금 기울이거나 몸으로 빛을 가리고 찍어 주세요. (차 안이면 햇빛 반대쪽으로)'
+    : dark ? '업무폰 밝기를 올리고, 밤 차 안이면 실내등을 켠 뒤 폰을 고정해서 찍어 주세요.' : '';
+  if (why && await askRetake(why, m, tip)) return $('#fileCamera').click();
   await handleImage(file);
 });
 $('#fileGallery').addEventListener('change', async e => {
@@ -147,11 +155,47 @@ $('#fileGallery').addEventListener('change', async e => {
   const files = [...(e.target.files || [])].sort((x, y) => (x.lastModified || 0) - (y.lastModified || 0));
   e.target.value = ''; // 같은 파일 다시 선택 가능하게
   if (!files.length) return;
+  if (!navigator.onLine) return keepForLater(files);
+  lastSource = 'gallery';
   photoQueue = files.slice(1); queueTotal = files.length; queueDone = 0;
   updateQueuePill();
   await handleImage(files[0]);
   if (!$('#viewHome').hidden) runQueue(); // 첫 장이 건너뛰어졌으면 바로 다음
 });
+
+/* 인터넷이 없을 때 찍은 사진 보관 → 연결되면 홈에서 '지금 읽기' */
+let lastSource = 'gallery';
+async function keepForLater(files) {
+  let ok = 0;
+  for (const f of files) { try { await keepPhoto(f); ok++; } catch {} }
+  const n = await pendingCount();
+  $('#keepInfo').textContent = n ? `찍어 둔 사진 ${n}장 · 연결되면 홈에서 읽어요` : '';
+  toast(ok ? `📥 사진 ${ok}장을 보관했어요 (모두 ${n}장). 인터넷이 연결되면 읽어요.` : '사진을 보관하지 못했어요. 폰 저장 공간을 확인해 주세요.', 4000);
+}
+$('#btnKeepShot').onclick = () => $('#fileCamera').click();
+$('#btnKeepGallery').onclick = () => $('#fileGallery').click();
+async function refreshPendingNudge() {
+  const n = await pendingCount(), b = $('#pendingNudge');
+  b.hidden = !n || !navigator.onLine;
+  if (n) b.textContent = `📥 연결 없을 때 찍어 둔 사진 ${n}장 · 지금 읽기`;
+}
+$('#pendingNudge').onclick = async () => {
+  const files = await pendingFiles();
+  if (!files.length) return refreshPendingNudge();
+  photoQueue = files.slice(1); queueTotal = files.length; queueDone = 0; lastSource = 'pending';
+  updateQueuePill();
+  await handleImage(files[0]); dropPending(files[0]._pid);
+  refreshPendingNudge();
+  if (!$('#viewHome').hidden) runQueue();
+};
+
+let nextShotTimer;
+function showNextShot() {
+  const b = $('#nextShot'); b.hidden = false;
+  clearTimeout(nextShotTimer); nextShotTimer = setTimeout(() => { b.hidden = true; }, 15000);
+}
+$('#nextShot').onclick = () => { $('#nextShot').hidden = true; $('#fileCamera').click(); };
+['#btnCamera', '#btnGallery', '#q'].forEach(s => $(s).addEventListener('click', () => { $('#nextShot').hidden = true; }));
 
 /* 여러 장 차례로 처리 */
 let photoQueue = [], queueTotal = 0, queueDone = 0, queueRunning = false;
@@ -167,6 +211,7 @@ async function runQueue() {
     while (photoQueue.length) {
       const f = photoQueue.shift(); updateQueuePill();
       await handleImage(f);
+      if (f._pid) { await dropPending(f._pid); refreshPendingNudge(); }
       if ($('#viewHome').hidden) break; // 확인 화면이 열림 → 저장·취소 뒤 홈으로 오면 이어서
     }
   } finally { queueRunning = false; updateQueuePill(); }
@@ -188,10 +233,10 @@ function rememberPhoto(key, info) {
 }
 
 // 다시 찍기 안내: true = 다시 찍기, false = 그래도 읽기
-function askRetake(why, m) {
+function askRetake(why, m, tip = '') {
   const box = $('#retake');
   box.querySelector('.rtWhy').textContent = why;
-  box.querySelector('.rtTip').textContent = '업무폰을 화면 가득 차게, 초점이 맞을 때 찍어 주세요. (화면을 눌러 초점을 맞추면 좋아요)';
+  box.querySelector('.rtTip').textContent = tip || '업무폰을 화면 가득 차게, 초점이 맞을 때 찍어 주세요. (화면을 눌러 초점을 맞추면 좋아요)';
   box.querySelector('.rtNum').textContent = m?.found ? `업무폰 화면 폭 ${Math.round(m.px)}px (필요 ${MIN_PX}px) · 선명도 ${Math.round(m.sharp)} (필요 ${MIN_SHARP})` : '';
   box.hidden = false;
   return new Promise(resolve => {
@@ -547,6 +592,7 @@ let pendingMode = false;
 async function refreshHome() {
   refreshEarn();
   refreshBackupNudge();
+  refreshPendingNudge();
   const v = q.value;
   let list, title;
   const qa = $('#qAddr').hidden ? '' : $('#qAddr').value.replace(/\s/g, '');
@@ -1132,6 +1178,8 @@ $('#btnBatchSave').onclick = async () => {
   batch = null;
   toast(`기존 기록 반영 ${merged}건 · 새 기록 ${created}건` + (skipped ? ` · 제외 ${skipped}건` : ''), 4000);
   backToHome();
+  // 카메라로 찍은 정산 화면이면 다음 페이지를 바로 찍을 수 있게 (여러 장 불러오기 중이면 다음 장이 알아서 열림)
+  if (lastSource === 'camera' && !photoQueue.length) showNextShot();
 };
 
 /* ---------- 설정 ---------- */
@@ -1388,7 +1436,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-19'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.22-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -1461,7 +1509,8 @@ renderInstallGuide();
 function updateOnline() {
   const off = !navigator.onLine;
   $('#offline').hidden = !off;
-  if (off) busy(false);
+  if (off) { busy(false); pendingCount().then(n => { $('#keepInfo').textContent = n ? `찍어 둔 사진 ${n}장 · 연결되면 홈에서 읽어요` : ''; }); }
+  else refreshPendingNudge();
 }
 window.addEventListener('online', updateOnline);
 window.addEventListener('offline', updateOnline);

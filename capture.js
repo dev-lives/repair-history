@@ -66,9 +66,34 @@ export async function checkPhoto(blob) {
   const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   try {
     const { g, w, h } = grayOf(bmp, bmp.width, bmp.height), m = measure(g, w, h);
-    return { ...m, px: m.width * bmp.width, sharp: sharpness(bmp, bmp.width, bmp.height) };
+    return { ...m, px: m.width * bmp.width, sharp: sharpness(bmp, bmp.width, bmp.height), ...light(g, w, h) };
   }
   finally { bmp.close?.(); }
+}
+
+// 빛 상태 (2026.12.22 현장 조건): 화면 안에서
+//  - glare: 화면의 보통 흰 바탕보다 더 하얗고 글자 없이 매끈한 덩어리 비율 (햇빛·형광등 반사로 하얗게 뜬 곳)
+//  - dark: 화면 밝기 중간값 (밤 차 안, 업무폰 밝기 낮음)
+export function light(g, w, h) {
+  const q = findQuad(g, w, h);
+  const xs = q ? q.map(p => p[0]) : [w * 0.1, w * 0.9], ys = q ? q.map(p => p[1]) : [h * 0.1, h * 0.9];
+  const x0 = Math.max(0, Math.round(Math.min(...xs) + w * 0.02)), x1 = Math.min(w, Math.round(Math.max(...xs) - w * 0.02));
+  const y0 = Math.max(0, Math.round(Math.min(...ys) + h * 0.02)), y1 = Math.min(h, Math.round(Math.max(...ys) - h * 0.02));
+  const vals = [];
+  for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) vals.push(g[y * w + x]);
+  if (!vals.length) return { glare: 0, dark: 255 };
+  vals.sort((a, b) => a - b);
+  const p50 = vals[vals.length >> 1], p90 = vals[Math.floor(vals.length * 0.9)];
+  // 6×6 칸: 평균이 화면 흰 바탕(상위 10%)보다 확실히 밝고(+12) 거의 255에 붙었으며, 얼룩이 거의 없음
+  const B = 6, lim = Math.min(250, p90 + 12);
+  let n = 0, hit = 0;
+  for (let by = y0; by + B <= y1; by += B) for (let bx = x0; bx + B <= x1; bx += B) {
+    let s = 0, s2 = 0;
+    for (let y = by; y < by + B; y++) for (let x = bx; x < bx + B; x++) { const v = g[y * w + x]; s += v; s2 += v * v; }
+    const mu = s / (B * B), sd = Math.sqrt(Math.max(0, s2 / (B * B) - mu * mu));
+    n++; if (mu >= lim && mu >= 238 && sd < 4) hit++;
+  }
+  return { glare: n ? hit / n : 0, dark: p50 };
 }
 
 // 카메라를 열고, 찍은 사진(Blob)을 돌려줌. 닫으면 'closed', 캡처 불러오기는 'gallery', 기본 카메라 앱으로는 'native'

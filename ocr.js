@@ -539,6 +539,10 @@ function combineSettlement(main, other) {
 
 function combine(a, b) {
   const [main, other] = score(b) > score(a) ? [b, a] : [a, b];
+  return fillFrom(main, other);
+}
+// main을 기준으로 빈 칸만 other로 채움 (main이 바뀌지 않음)
+function fillFrom(main, other) {
   if (main.screen_type === 'settlement' && other.screen_type === 'settlement') return combineSettlement(main, other);
   if (main.screen_type === 'settlement' || main.screen_type !== other.screen_type) return main;
   if (main.order_no && other.order_no && main.order_no !== other.order_no) return main;
@@ -564,31 +568,95 @@ function shrink(src, w) {
   return c;
 }
 
+// 사진 한 장을 여러 방법으로 읽어서 가장 잘 읽힌 결과 (1 반듯하게 펴서 → 2 사진 그대로 → 3 크게)
+async function readPhoto(worker, bmp, onStatus) {
+  // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
+  const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
+  const flat = hi && shrink(hi, 1300);
+  if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
+  let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
+  if (best && isFull(best)) return best;
+  // 2) 못 폈거나 빠진 항목이 있으면 사진 그대로 읽어서 합침
+  const plain = await readCanvas(worker, grayCanvas(bmp, baseScale(bmp)), onStatus);
+  best = best ? combine(best, plain) : plain;
+  // 3) 그래도 빠지면 화면 부분만 더 높은 해상도로 (멀리서 찍어 글자가 작은 사진)
+  if (!isFull(best)) {
+    onStatus?.({ status: 'detail', progress: 0 });
+    const again = await readCanvas(worker, detailCanvas(bmp), onStatus);
+    best = combine(best, again);
+  }
+  return best;
+}
+
+// 사진을 돌린 비트맵 (deg: 90 = 시계 방향)
+async function rotated(bmp, deg) {
+  const c = document.createElement('canvas');
+  const side = deg % 180 !== 0;
+  c.width = side ? bmp.height : bmp.width; c.height = side ? bmp.width : bmp.height;
+  const x = c.getContext('2d');
+  x.translate(c.width / 2, c.height / 2); x.rotate(deg * Math.PI / 180); x.drawImage(bmp, -bmp.width / 2, -bmp.height / 2);
+  return createImageBitmap(c);
+}
+// 살짝 흐리게 한 비트맵: 화면을 가까이 찍을 때 생기는 물결무늬(모아레)·밤 사진 노이즈를 눌러 줌
+async function smoothed(bmp, px) {
+  const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+  const x = c.getContext('2d'); x.filter = `blur(${px}px)`; x.drawImage(bmp, 0, 0);
+  return createImageBitmap(c);
+}
+// 정산 표가 그럴듯한지: 접번이 서로 가까운(가운데 값 ±3000) 6자리이고 처리금액이 있는 줄 수
+// (물결무늬 사진은 줄 수는 맞는데 접번이 000010·555993처럼 엉뚱하게 읽힘 → 칸 수만 세면 '다 읽음'으로 보임)
+function plausibleRows(r) {
+  const rows = (r?.rows || []).filter(x => /^\d{6}$/.test(x.order_no || ''));
+  if (!rows.length) return 0;
+  const ns = rows.map(x => Number(x.order_no)).sort((a, b) => a - b), mid = ns[ns.length >> 1];
+  return rows.filter(x => Math.abs(Number(x.order_no) - mid) <= 3000 && x.amount != null).length;
+}
+const settleShaky = r => r?.screen_type === 'settlement' && plausibleRows(r) < (r.rows || []).length * 0.8;
+// 주소 칸이 잡문(같은 기호가 줄줄이, 너무 김)이면 비움 → 노란 칸으로 직접 입력
+function dropJunkAddress(r) {
+  if (r?.address && (r.address.length > 70 || /[\\]{3,}|(.)\1{4,}/.test(r.address))) {
+    r.address = null; r.unsure = [...new Set([...(r.unsure || []), 'address'])];
+  }
+  return r;
+}
+// 화면 종류를 알아냈고 핵심 칸(접번)이 있으면 읽힌 것으로 봄
+const readable = r => r && r.screen_type !== 'unknown' && (r.screen_type === 'settlement' ? (r.rows || []).length > 0 : !!r.order_no);
+
 export async function extractOcr(file, onStatus) {
   statusCb = onStatus;
   try {
     const worker = await getWorker();
     onStatus?.({ status: 'recognizing text', progress: 0 });
-    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const extra = [];
+    if (window.__forceSmooth) { const s = await smoothed(bmp, window.__forceSmooth); bmp.close?.(); bmp = s; }
     try {
-      // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
-      const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
-      const flat = hi && shrink(hi, 1300);
-      if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
-      let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
-      if (best && isFull(best)) return best;
-      // 2) 못 폈거나 빠진 항목이 있으면 사진 그대로 읽어서 합침
-      const plain = await readCanvas(worker, grayCanvas(bmp, baseScale(bmp)), onStatus);
-      best = best ? combine(best, plain) : plain;
-      // 3) 그래도 빠지면 화면 부분만 더 높은 해상도로 (멀리서 찍어 글자가 작은 사진)
-      if (!isFull(best)) {
-        onStatus?.({ status: 'detail', progress: 0 });
-        const again = await readCanvas(worker, detailCanvas(bmp), onStatus);
-        best = combine(best, again);
+      let best = await readPhoto(worker, bmp, onStatus);
+      // 4) 거의 못 읽었으면 사진이 옆으로·거꾸로 누운 것일 수 있음 (가로로 들고 찍음, 회전 정보가 없는 사진)
+      //    → 돌려서 다시 읽고 더 잘 읽힌 쪽. 가로 사진이면 90°부터, 세로 사진이면 180°부터 (2026.12.22 현장 조건 시험)
+      if (!readable(best) && !window.__noRotate) {
+        const tries = bmp.width > bmp.height ? [90, 270, 180] : [180, 90, 270];
+        for (const deg of tries) {
+          onStatus?.({ status: 'detail', progress: 0 });
+          const rb = await rotated(bmp, deg); extra.push(rb);
+          const r = await readPhoto(worker, rb, onStatus);
+          if (score(r) > score(best)) best = r;
+          if (readable(best)) break;
+        }
       }
-      return best;
+      // 5) 빠진 게 많거나 정산 접번이 엉뚱하면 살짝 흐리게 해서 한 번 더 (물결무늬·노이즈)
+      //    시험(물결무늬 사진): 그대로 45% → 흐리게 2px 92%. 정상 사진은 흐리게 하면 작은 글자가 뭉개져서 기본은 그대로 읽음
+      if ((!isFull(best) || settleShaky(best)) && !window.__noSmooth) {
+        onStatus?.({ status: 'detail', progress: 0 });
+        const sb = await smoothed(bmp, Math.max(1, Math.round(Math.max(bmp.width, bmp.height) / 2000))); extra.push(sb);
+        const r = await readPhoto(worker, sb, onStatus);
+        if (best?.screen_type === 'settlement' && r?.screen_type === 'settlement')
+          best = plausibleRows(r) > plausibleRows(best) ? combineSettlement(r, best) : combineSettlement(best, r);
+        else best = readable(best) ? fillFrom(best, r) : (score(r) > score(best) ? r : best);
+      }
+      return dropJunkAddress(best);
     } finally {
-      bmp.close?.();
+      bmp.close?.(); extra.forEach(b => b.close?.());
     }
   } finally {
     statusCb = null;

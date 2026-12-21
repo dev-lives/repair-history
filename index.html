@@ -45,6 +45,7 @@
         <label class="check"><input type="checkbox" id="showDone"> 완료 보기</label>
         <label class="check"><input type="checkbox" id="showCanceled"> 취소 보기</label>
       </div>
+      <button id="pendingNudge" class="big primary" hidden></button>
       <button id="backupNudge" class="big" hidden></button>
       <button id="reportNudge" class="big" hidden></button>
       <p id="resultTitle" class="muted"></p>
@@ -207,6 +208,9 @@
     </section>
   </main>
 
+  <!-- 정산 화면 연속 촬영: 저장 뒤 잠깐 뜨는 '다음 페이지 찍기' -->
+  <button id="nextShot" class="big primary next-shot" hidden>📷 정산 다음 페이지 찍기</button>
+
   <!-- 여러 장 불러오기: 남은 사진 수 -->
   <div id="queuePill" class="queue-pill" hidden><span></span><button id="btnQueueStop" type="button">그만</button></div>
 
@@ -265,7 +269,10 @@
   <div id="offline" class="offline" hidden>
     <div class="offline-icon">📶</div>
     <b>인터넷 연결이 끊겼어요</b>
-    <p>연결되면 자동으로 다시 쓸 수 있어요.</p>
+    <p>연결되면 자동으로 다시 쓸 수 있어요.<br>지금 찍어 두면 <b>연결된 뒤에 읽어요</b>.</p>
+    <button id="btnKeepShot" class="big primary">📷 찍어 두기</button>
+    <button id="btnKeepGallery" class="big">🖼 캡처 넣어 두기</button>
+    <p id="keepInfo" class="keep-info"></p>
   </div>
 
   <div id="busy" hidden><div class="spinner"></div><p id="busyText">인식 중…</p></div>
