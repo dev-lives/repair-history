@@ -204,7 +204,7 @@ export async function shareReport(r, email) {
     catch (err) { if (err.name === 'AbortError') return 'cancel'; }
   }
   downloadFile(r.file);
-  if (email) location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body + '\n\n※ 다운로드 폴더의 ' + r.file.name + ' 을 첨부해 주세요.')}`;
+  // 저장과 동시에 메일 앱을 열면 다운로드 확인 창이 사라짐 → 저장만 하고 안내 (메일은 'Gmail로 보내기' 버튼으로)
   return 'download';
 }
 

@@ -941,6 +941,7 @@ $('#btnRepShare').onclick = async () => {
   const month = $('#repMonth').value, r = await makeReport(); if (!r) return;
   const how = await shareReport(r, email);
   if (how === 'cancel') return;
+  if (how === 'download') toast('공유창을 쓸 수 없어 엑셀만 저장했어요. ✉️ Gmail로 보내기를 이용해 주세요.', 5000);
   if (how === 'share') toast('Gmail 고르고, 받는 사람 칸을 길게 눌러 붙여넣기 하세요. (주소가 복사되어 있어요)', 5000);
   markSent(month);
 };
