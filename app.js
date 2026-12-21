@@ -8,6 +8,7 @@ import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
+import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, downloadFile, sendReportByScript, openMailCompose, MAIL_SCRIPT } from './report.js';
 
@@ -208,7 +209,7 @@ function pickEngine() {
 
 // OCR 진행 상태를 로딩 화면 문구로
 function ocrStatus(m) {
-  if (/loading|initializ/.test(m.status)) busy(true, 'OCR 준비 중…\n(처음 한 번 약 5MB 받아요)');
+  if (/loading|initializ/.test(m.status)) busy(true, 'OCR 준비 중…\n(처음 한 번만 받아요 · 정산 표용 정밀 글자는 약 11MB)');
   else if (m.status === 'detail') busy(true, '글자가 작아서 더 자세히 읽는 중…\n(몇 초 더 걸려요)');
   else if (m.status === 'recognizing text' && !/자세히/.test($('#busyText').textContent))
     busy(true, `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%`);
@@ -265,6 +266,14 @@ async function handleImage(file) {
       try { extracted = await runOcr(file); used = 'ocr-fallback'; extracted.claude_fail = failReason(err); error = null; } catch {}
     }
   }
+  // 내가 전에 고친 글자 기억 적용 (무료 OCR만): 같은 글자를 또 틀리면 자동으로 고침
+  if (!error && used !== 'claude') {
+    let n = 0;
+    const fix = (o, k) => { if (o?.[k]) { const r = applyLearned(o[k]); o[k] = r.text; n += r.n; } };
+    for (const k of ['address', 'symptom', 'result']) fix(extracted, k);
+    for (const r of extracted.rows || []) fix(r, 'action');
+    extracted.learned_n = n;
+  }
   // 증상 단어장 보정: 저장해 둔 기록의 증상으로 만든 단어장에서 가장 가까운 분류명으로 고침
   // Claude 인식은 글자를 그대로 읽으므로 고치지 않음(고치면 "엑셀,한글 문제/데탑"이 "엑셀"로 잘렸음). 무료 OCR만 보정
   if (extracted?.symptom && used !== 'claude') {
@@ -278,6 +287,7 @@ async function handleImage(file) {
     extracted.address_read = extracted.address;
     extracted.address = v.address;
     extracted.address_status = v.status;
+    extracted.address_building = v.building || null;
   }
   // 정산 표: 줄마다 문자 칸에서 뽑은 주소를 확인 (동시에)
   if (!error && extracted.screen_type === 'settlement' && (extracted.rows || []).some(r => r.address)) {
@@ -290,6 +300,7 @@ async function handleImage(file) {
   busy(false);
   if (!error) rememberPhoto(key, { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' });
   if (!error && extracted.screen_type === 'settlement') {
+    learnedBatch = extracted.learned_n || 0;
     await openBatch(extracted.rows || [], used, extracted.missing || 0, (used === 'ocr-fallback' ? `⚠ Claude 인식 안 됨(${extracted.claude_fail}) → ` : '') + (extracted.diag || ''));
     return;
   }
@@ -398,8 +409,9 @@ function updateNotice(error) {
       msgs.push('이 접수번호의 접수 기록이 없어서 새 기록으로 저장해요. 전화 뒤 4자리를 넣어두면 검색돼요.');
     else if (pending.extracted.screen_type === 'unknown') msgs.push('오더 화면인지 확인이 안 됐어요. 값을 확인해 주세요.');
     const ex = pending.extracted, f = $('#form');
+    if (ex.learned_n) msgs.push(`전에 고친 글자를 기억해서 ${ex.learned_n}곳을 자동으로 고쳤어요.`);
     if (ex.address_status === 'corrected' && f.address.value === ex.address)
-      msgs.push(`주소의 도로명을 실제 주소에 맞게 고쳤어요. (읽은 글자: ${ex.address_read})`);
+      msgs.push(`주소의 ${ex.address_building ? '건물 이름' : '도로명'}을 실제 주소 자료에 맞게 고쳤어요. (읽은 글자: ${ex.address_read})`);
     if (pending.target?.address_ok && f.address.value === pending.target.address && !empty(ex.address) && ex.address !== pending.target.address)
       msgs.push('새로 읽은 주소가 확인되지 않아서 기존 주소를 그대로 뒀어요.');
     const names = { order_no: '접수번호', address: '주소', amount: '처리금액' };
@@ -478,6 +490,9 @@ $('#btnSave').onclick = async () => {
   rec.status = computeStatus(rec);
   rec.updated_at = now;
   rec.id = await saveRecord(rec);
+  // 무료 OCR이 읽은 글자를 사람이 고쳤으면 기억 (다음에 같은 글자를 또 틀리면 자동으로 고침)
+  if (pending.mode === 'capture' && pending.engine !== 'claude')
+    for (const k of ['address', 'symptom', 'result']) if (pending.extracted?.[k] && v[k]) learn(pending.extracted[k], v[k]);
   toast(pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
   pending = null;
   // 저장 후에는 첫 화면(검색)으로. 방금 저장한 기록이 최근 기록 맨 위에 보임
@@ -598,6 +613,11 @@ $('#btnAddrSearch').onclick = () => {
 $('#qAddr').addEventListener('input', () => { if (q.value) q.value = ''; refreshHome(); });
 q.addEventListener('focus', () => { if (!$('#qAddr').hidden && $('#qAddr').value) { $('#qAddr').value = ''; refreshHome(); } });
 
+function updateLearnInfo() {
+  const n = learnedCount();
+  $('#learnInfo').innerHTML = n ? `무료 OCR: 내가 고친 글자 ${n}개를 기억하고 있어요. 같은 글자를 또 틀리면 자동으로 고쳐요. <button id="btnClearLearn" class="linkbtn" type="button">기억 지우기</button>` : '무료 OCR: 확인 화면에서 글자를 고쳐 저장하면 기억해 두고, 다음에 같은 글자를 또 틀리면 자동으로 고쳐요.';
+  const b = $('#btnClearLearn'); if (b) b.onclick = () => { if (confirm('기억한 고친 글자를 모두 지울까요?')) { clearLearned(); updateLearnInfo(); toast('지웠어요'); } };
+}
 /* 백업 알림: 기록은 폰 안에만 있으니, 백업한 지 7일 넘으면(또는 기록 10건 넘게 한 번도 안 했으면) 홈에 알림 */
 async function refreshBackupNudge() {
   const n = (await allRecords()).length, last = Number(localStorage.getItem('lastBackupAt') || 0);
@@ -856,8 +876,10 @@ let batch = null; // { rows, engine, shot }
 let lastShot = null; // 방금 넣은 사진을 찍은 날
 const PAYS = ['', '카드', '통장', '현금', '미수'];
 
+let learnedBatch = 0;
 async function openBatch(rows, engine, missing = 0, diag = '') {
-  batch = { rows: rows.map(r => ({ ...r })), engine, missing, diag, shot: lastShot || { date: today(), src: 'now' } };
+  batch = { rows: rows.map(r => ({ ...r, action_read: r.action })), engine, missing, diag, shot: lastShot || { date: today(), src: 'now' }, learned_n: learnedBatch };
+  learnedBatch = 0;
   for (const r of batch.rows) for (const k of ['address', 'addr_raw', 'address_ocr']) if (r[k]) r[k] = stripJibun(r[k]);
   await matchExisting(batch.rows);
   await crossCheckAddress(batch.rows);
@@ -970,6 +992,7 @@ async function renderBatch() {
       + (batch.missing ? `\n⚠ 사이에 ${batch.missing}줄을 못 읽은 것 같아요. 빠진 오더는 다시 찍어 주세요.` : '')
       + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
       + (batch.diag ? `\n진단: ${batch.diag}` : '')
+      + (batch.learned_n ? `\n전에 고친 글자를 기억해서 ${batch.learned_n}곳을 자동으로 고쳤어요.` : '')
     : '표에서 행을 찾지 못했어요. 표 전체가 나오게 다시 찍어 주세요.';
   n.classList.toggle('error', !rows.length);
   // 정산일(촬영일): 이 표에서 처음 보이는 오더의 정산일. 사진 날짜가 틀렸으면 여기서 바꿈
@@ -1103,6 +1126,7 @@ $('#btnBatchSave').onclick = async () => {
     rec.status = computeStatus(rec);
     rec.updated_at = now;
     await saveRecord(rec);
+    if (batch.engine !== 'claude' && r.action_read && r.action) learn(r.action_read, r.action);
   }
   try { if (!localStorage.lastSettleShot || batch.shot.date > localStorage.lastSettleShot) localStorage.lastSettleShot = batch.shot.date; } catch {}
   batch = null;
@@ -1119,6 +1143,7 @@ function openSettings() {
   $('#setScriptUrl').value = localStorage.getItem('mailScriptUrl') || '';
   $('#setScriptToken').value = localStorage.getItem('mailScriptToken') || '';
   updateBackupInfo();
+  updateLearnInfo();
   goTab('viewSettings');
 }
 // 📧 보내기 화면 (달을 정해서 열 수 있음)
@@ -1363,7 +1388,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-18'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-19'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

@@ -43,9 +43,45 @@ export function pickMatch(parts, list) {
     const dist = editDist(parts.road, rn);
     // 도로명 글자 수의 1/4까지(최소 1자) 틀린 것만 같은 도로로 인정
     if (dist > Math.max(1, Math.floor(rn.length / 4))) continue;
-    if (!best || dist < best.dist) best = { dist, rn, bno, roadAddr: j.roadAddr };
+    if (!best || dist < best.dist) best = { dist, rn, bno, roadAddr: j.roadAddr, bdNm: j.bdNm || '' };
   }
   return best;
+}
+
+// 시·도 이름을 두 글자로 맞춤 (인천광역 → 인천, 충청북도 → 충북, 전북특별자치도 → 전북)
+const SIDO2 = { 충청북도: '충북', 충청남도: '충남', 전라북도: '전북', 전북특별자치도: '전북', 전라남도: '전남', 경상북도: '경북', 경상남도: '경남' };
+export function sidoOf(text) {
+  const w = String(text || '').trim().split(/\s+/)[0] || '';
+  if (!/^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남|제주)/.test(w)) return '';
+  return SIDO2[w] || w.slice(0, 2);
+}
+
+// 건물 이름 고치기: 주소 자료의 건물명(bdNm)과 비슷한 글자 덩어리가 있으면 그 이름으로 바꿈
+// 예: "화영패스" → "화영팰리스", "일스 콜테이트소사역" → "힐스테이트소사역", "부평\\1타워" → "부평MH타워"
+// 동·호·층 앞까지만 보고, 기호 잡티는 빼고 비교. 글자 수의 40%까지 틀린 것만 고침
+const keep = s => s.replace(/[^가-힣A-Za-z0-9]/g, '');
+export function fixBuilding(rest, bdNm) {
+  const bd = keep(bdNm || '');
+  if (bd.length < 3 || keep(rest).includes(bd)) return null;
+  const cut = rest.search(/\s[A-Za-z0-9^]{1,4}\s?(?:동|호|층)(?![가-힣])/);
+  const region = cut < 0 ? rest : rest.slice(0, cut);
+  const limit = Math.max(1, Math.floor(bd.length * 0.4));
+  // 낱말 경계(띄어쓰기)에서 시작하고 끝나는 덩어리만 후보
+  const starts = [], ends = [];
+  for (let i = 0; i < region.length; i++) {
+    if (!/\s/.test(region[i]) && (i === 0 || /\s/.test(region[i - 1]))) starts.push(i);
+    if (!/\s/.test(region[i]) && (i === region.length - 1 || /\s/.test(region[i + 1]))) ends.push(i + 1);
+  }
+  let best = null;
+  for (const i of starts) for (const e of ends) {
+    if (e <= i) continue;
+    const w = keep(region.slice(i, e));
+    if (Math.abs(w.length - bd.length) > limit) continue;
+    const d = editDist(w, bd);
+    if (d <= limit && (!best || d < best.d)) best = { d, i, e };
+  }
+  if (!best || best.d === 0) return null;
+  return rest.slice(0, best.i) + bdNm.replace(/\s+/g, '') + rest.slice(best.e);
 }
 
 const bnoOf = j => (j.buldSlno && j.buldSlno !== '0' ? `${j.buldMnnm}-${j.buldSlno}` : `${j.buldMnnm}`);
@@ -82,19 +118,32 @@ async function call(keyword) {
 }
 
 // 결과: { status: 'verified' | 'corrected' | 'unverified' | 'error', address, official }
-export async function verifyAddress(addr) {
+export async function verifyAddress(addr, callFn = call) {
   addr = dedupRoad(addr);
   const parts = splitAddress(addr);
   if (!parts) return { status: 'unverified', address: addr };
+  const call = callFn;
+  const sido = sidoOf(addr);
+  // 시·도가 다르면 같은 도로명이라도 다른 주소 (예: 거제 청마로)
+  const sameSido = list => (list || []).filter(j => !sido || sidoOf(j.roadAddr) === sido);
   try {
     // 1) 읽은 그대로 검색
     let res = await call(`${parts.city} ${parts.road} ${parts.bno}`.trim());
     if (res?.common?.errorCode && res.common.errorCode !== '0') return { status: 'error', address: addr, message: res.common.errorMessage };
     let hit = pickMatch(parts, res?.juso);
+    // 1-1) 구 이름이 바뀐 곳(2026.7 인천 서구 → 서해구·검단구 등)은 구 이름을 빼고 도로명+번호로 다시 (같은 시·도만)
+    if (!hit && parts.city) {
+      res = await call(`${parts.road} ${parts.bno}`);
+      hit = pickMatch(parts, sameSido(res?.juso));
+    }
     // 2) 없으면 도로명 앞 2글자 + 건물번호로 넓혀서 비슷한 도로명 찾기 (OCR이 도로명 일부를 틀린 경우)
     if (!hit && parts.road.length >= 3) {
       res = await call(`${parts.city} ${parts.road.slice(0, 2)} ${parts.bno}`.trim());
       hit = pickMatch(parts, res?.juso);
+      if (!hit && parts.city) {
+        res = await call(`${sido} ${parts.road.slice(0, 2)} ${parts.bno}`.trim());
+        hit = pickMatch(parts, sameSido(res?.juso));
+      }
     }
     // 3) 도로명을 많이 틀린 경우: 건물 이름(예: "금호타운")으로 찾아서, 건물번호가 같거나 한 자리만 다르고
     //    도로명도 비슷한 후보가 딱 하나면 그 주소로 봄 (예: "햄복도 212 …행복타운" → "행복로 272")
@@ -102,15 +151,19 @@ export async function verifyAddress(addr) {
       const bld = buildingName(addr.slice(parts.end));
       if (bld) {
         res = await call(`${parts.city} ${bld}`.trim());
-        const near = (res?.juso || []).filter(j => (j.bdNm || '').replace(/\s/g, '').includes(bld) && bnoClose(parts.bno, j));
+        if (!res?.juso?.length && parts.city) res = await call(`${sido} ${bld}`.trim());
+        const near = sameSido(res?.juso).filter(j => (j.bdNm || '').replace(/\s/g, '').includes(bld) && bnoClose(parts.bno, j));
         const names = new Set(near.map(j => `${j.rn} ${bnoOf(j)}`));
-        if (names.size === 1) { const j = near[0]; hit = { dist: 99, rn: j.rn.replace(/\s+/g, ''), bno: bnoOf(j), roadAddr: j.roadAddr }; }
+        if (names.size === 1) { const j = near[0]; hit = { dist: 99, rn: j.rn.replace(/\s+/g, ''), bno: bnoOf(j), roadAddr: j.roadAddr, bdNm: j.bdNm || '' }; }
       }
     }
     if (!hit) return { status: 'unverified', address: addr };
     const s = addr.trim();
-    const fixed = hit.rn === parts.road ? s : s.slice(0, parts.start) + `${hit.rn} ${hit.bno}` + s.slice(parts.end);
-    return { status: hit.rn === parts.road ? 'verified' : 'corrected', address: fixed, official: hit.roadAddr };
+    const head = hit.rn === parts.road ? s.slice(0, parts.end) : s.slice(0, parts.start) + `${hit.rn} ${hit.bno}`;
+    const rest = s.slice(parts.end);
+    const bfix = fixBuilding(rest, hit.bdNm);
+    const fixed = head + (bfix ?? rest);
+    return { status: hit.rn === parts.road && !bfix ? 'verified' : 'corrected', address: fixed, official: hit.roadAddr, building: bfix ? hit.bdNm : undefined };
   } catch (e) {
     return { status: 'error', address: addr, message: e.message };
   }

@@ -1,5 +1,5 @@
 // 무료 OCR 버전: 폰 안에서 Tesseract(한국어)로 읽음. API 키·비용 없음.
-// 엔진 파일은 앱과 같은 주소의 vendor/tesseract/ 에서 받음 (처음 한 번 약 5.5MB, 이후 폰에 저장).
+// 엔진 파일은 앱과 같은 주소의 vendor/tesseract/ 에서 받음 (처음 한 번 약 5.5MB + 정산 표를 처음 읽을 때 정밀 한글 약 11MB, 이후 폰에 저장).
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
@@ -25,6 +25,20 @@ function loadScript(src) {
   });
 }
 
+// 한글 두 가지 (2026.12.21 시험: 원본 49장 + 흐림·비뚤 47장)
+// - 빠른(fast, lang): 기본. 접수 화면의 주소·증상은 이쪽이 더 나았음 (정밀로 바꾸면 증상 77→66%)
+// - 정밀(best, lang2, 약 11MB): 정산 표가 훨씬 잘 읽힘 (접번 97.5→100%, 매출 94→99%, 자재 93→98%, 빠진 줄 복구)
+//   → 1차 읽기에서 정산 표로 보이면 정밀로 처음부터 다시 읽음. 정밀 데이터를 못 받으면 빠른 것으로 그대로
+let bestWorkerPromise = null;
+function getBestWorker() {
+  if (!bestWorkerPromise) {
+    bestWorkerPromise = getWorker().then(() => window.Tesseract.createWorker('kor', 1, {
+      workerPath: BASE + 'worker.min.js', corePath: BASE + 'core', langPath: BASE + 'lang2', cachePath: 'best',
+      workerBlobURL: false, gzip: true, logger: m => statusCb?.(m),
+    })).catch(err => { bestWorkerPromise = null; throw err; });
+  }
+  return bestWorkerPromise;
+}
 function getWorker() {
   if (!workerPromise) {
     workerPromise = (async () => {
@@ -180,8 +194,17 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   const cut = (r, scale) => cropEnhance(hi || canvas, { x0: r.x0 * hk, x1: r.x1 * hk, y0: r.y0 * hk, y1: r.y1 * hk }, scale / hk);
   // 1차: 화면 전체를 읽어 각 항목의 위치를 찾음
   await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
-  const { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
-  const lines = flattenLines(data.blocks);
+  let { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
+  let lines = flattenLines(data.blocks);
+  // 정산 표면 정밀 한글로 처음부터 다시 (위 설명)
+  if (isSettlementScreen(lines) && !window.__noBestOcr) {
+    try {
+      const bw = await getBestWorker();
+      await bw.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
+      const again = flattenLines((await bw.recognize(canvas, {}, { blocks: true, text: true })).data.blocks);
+      if (isSettlementScreen(again)) { worker = bw; lines = again; }
+    } catch { /* 정밀 데이터를 못 받음 → 빠른 것으로 */ }
+  }
   const crop = async (r, target, psm = '6', blocks = false, whitelist = '', fixed = null) => {
     const scale = fixed || scaleFor(r.h, target);
     await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1', tessedit_char_whitelist: whitelist });
@@ -297,8 +320,11 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     rows.forEach(r => delete r.band);
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
     const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
+    // 자재가 1~4,999원이면 잘못 읽었을 가능성 (시험: 0원을 1,000원으로 읽음) → 확인 표시
+    for (const r of rows) if (r.material > 0 && r.material < 5000 && !(r.flags || []).includes('자재 확인')) (r.flags = r.flags || []).push('자재 확인');
     return { screen_type: 'settlement', rows, missing, diag };
   }
+
 
   // 결제 화면: 접수번호 + 최종 결제 금액(처리금액)만 읽음
   if (isPaymentScreen(lines)) return parsePaymentScreen(lines);
