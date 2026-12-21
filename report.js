@@ -248,19 +248,15 @@ export async function sendReportByScript(r, { url, token, email }) {
 
 // 구글 Apps Script 발송 코드 (앱 안에 넣어 둠: 파일을 내려받는 사이 복사 권한이 사라져 '아무 반응 없음'이 되던 문제, 12.21-7)
 export const MAIL_SCRIPT = `// 수리이력 앱 → 내 Gmail로 엑셀 발송 (Google Apps Script 웹 앱)
-// 설정 방법
-//  1. https://script.google.com → 새 프로젝트 → 이 코드를 전부 붙여넣기
-//  2. 아래 TOKEN을 나만 아는 문자로 바꾸기 (앱 설정의 '발송 비밀번호'와 같게)
-//  3. 배포 → 새 배포 → 유형: 웹 앱 → 실행: 나 / 액세스: 모든 사용자 → 배포 → 권한 허용
-//  4. 나온 웹 앱 주소(…/exec)를 앱 설정의 '자동 발송 주소'에 붙여넣기
-// 메일은 내 구글 계정에서 나가고, 파일은 어디에도 저장되지 않음.
+// 배포 → 새 배포 → 유형: 웹 앱 → 실행: 나 / 액세스: 모든 사용자 → 배포 → 권한 허용
+// 나온 웹 앱 주소(…/exec)를 앱 설정 5번 칸에 붙여넣기
 
 const TOKEN = '여기에-비밀번호';
 
 function doPost(e) {
   try {
     const d = JSON.parse(e.postData.contents);
-    if (TOKEN === '여기에-비밀번호' || d.token !== TOKEN) return out({ ok: false, error: '발송 비밀번호가 달라요' });
+    if (d.token !== TOKEN) return out({ ok: false, error: '발송 비밀번호가 달라요' });
     if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(d.to || '')) return out({ ok: false, error: '받는 메일 주소를 확인해 주세요' });
     const blob = Utilities.newBlob(Utilities.base64Decode(d.b64),
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', d.filename || '수리이력.xlsx');
