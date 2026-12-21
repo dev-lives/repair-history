@@ -235,3 +235,35 @@ h3.mgroup { font-size: 16px; margin: 18px 2px 8px; color: var(--text); }
 h3.mgroup small { font-weight: 400; color: var(--muted); font-size: 13px; }
 p.center { text-align: center; padding: 20px 0; }
 #btnMonthMail { margin: 18px 0 24px; }
+
+/* 월별: 목록/표 전환, 표 보기 */
+.mtabs { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.mtabs button { border: 0; background: var(--card); color: var(--text); font-size: 17px; font-weight: 600; min-height: 48px; }
+.mtabs button.on { background: var(--primary); color: #fff; }
+.mstrip { display: flex; align-items: center; gap: 6px; background: linear-gradient(135deg, #1f6feb, #174fb0); color: #fff; border-radius: 12px; padding: 8px 10px; }
+.mstrip span { flex: 1; display: flex; flex-direction: column; line-height: 1.25; }
+.mstrip small { font-size: 12px; opacity: .9; } .mstrip b { font-size: 17px; white-space: nowrap; }
+.mstrip button { flex: none; background: #ffffff26; border: 0; color: #fff; font-size: 22px; border-radius: 10px; min-width: 46px; min-height: 46px; }
+#viewMonth.is-table .chips { margin: 10px 0 8px; }
+#viewMonth.is-table .chip { min-height: 38px; padding: 5px 12px; font-size: 14px; }
+#viewMonth.is-table #btnMonthMail { display: none; }
+.xsheet { overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--card); -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.xsheet table { border-collapse: separate; border-spacing: 0; font-size: 13.5px; white-space: nowrap; }
+.xsheet th, .xsheet td { padding: 7px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); background: var(--card); text-align: left; }
+.xsheet tr.odd td { background: color-mix(in srgb, var(--card) 94%, var(--primary)); }
+.xsheet thead th { position: sticky; top: 0; z-index: 2; background: color-mix(in srgb, var(--card) 85%, var(--primary)); font-weight: 700; cursor: pointer; user-select: none; }
+.xsheet tfoot td { position: sticky; bottom: 0; z-index: 2; background: color-mix(in srgb, var(--card) 85%, var(--primary)); font-weight: 800; border-top: 2px solid var(--primary); }
+.xsheet .fz1 { position: sticky; left: 0; z-index: 1; min-width: 3.4em; }
+.xsheet .fz2 { position: sticky; left: var(--fz2, 4.9em); z-index: 1; min-width: 2.6em; box-shadow: 2px 0 0 var(--line); }
+.xsheet thead .fz1, .xsheet thead .fz2, .xsheet tfoot .fz1, .xsheet tfoot .fz2 { z-index: 3; }
+.xsheet .c-n { text-align: right; font-variant-numeric: tabular-nums; }
+.xsheet .c-earn { font-weight: 700; }
+.xsheet .c-addr { max-width: 11em; overflow: hidden; text-overflow: ellipsis; }
+.xsheet .c-act { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+.xsheet .c-call, .xsheet .c-pay { text-align: center; }
+.xsheet tbody tr { cursor: pointer; }
+.xsheet tbody tr:active td { background: color-mix(in srgb, var(--card) 75%, var(--primary)); }
+.xsheet .t-pend { color: var(--warn); font-style: normal; font-weight: 700; }
+.xsheet .t-cancel { color: var(--muted); font-style: normal; }
+.xsheet tr.k-cancel td:not(.fz1) { color: var(--muted); text-decoration: line-through; }
+.xsheet-hint { font-size: 12px; text-align: center; margin: 6px 0 0; }

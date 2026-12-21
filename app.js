@@ -6,7 +6,7 @@ import { checkPhoto, MIN_PX, MIN_SHARP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
-import { monthStats, earnOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
+import { monthStats, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, downloadFile, sendReportByScript, openMailCompose, MAIL_SCRIPT } from './report.js';
@@ -56,7 +56,7 @@ window.addEventListener('popstate', e => {
   if (st.view === 'viewHome') refreshHome();
   show(st.view);
   // 상세에서 돌아오면 목록을 다시 그리고(고친 내용 반영) 보던 자리로
-  if (st.view === 'viewMonth') renderMonth(st.month || monthView.month).then(() => scrollTo(0, monthView.y));
+  if (st.view === 'viewMonth') renderMonth(st.month || monthView.month).then(() => { scrollTo(0, monthView.y); fitSheet(); const sh = $('#sheet'); if (sh) { sh.scrollLeft = monthView.sx; sh.scrollTop = monthView.sy; } });
 });
 
 /* ---------- 사용 설명서 (앱 안에서 열기) ---------- */
@@ -512,7 +512,7 @@ function itemHTML(r) {
 }
 
 /* ---------- 월별 내역 (정산일 기준) ---------- */
-const monthView = { month: '', filter: 'all', y: 0 };
+const monthView = { month: '', filter: 'all', y: 0, mode: 'list', sort: 'settle', dir: 1, sx: 0, sy: 0 };
 const WD = '일월화수목금토';
 const md = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} (${WD[d.getDay()]})`; };
 async function renderMonth(month) {
@@ -534,6 +534,12 @@ async function renderMonth(month) {
       <div><span>자재</span><b>${won(d.material)}</b></div>
       <div><span>처리금액</span><b>${won(d.amount)}</b><small>부가세 포함</small></div>
     </div>`;
+  $('#monthStrip').innerHTML = `<span><small>${d.m}월 기사순익</small><b>${won(s.earn)}</b></span><span><small>단가</small><b>${s.unitPrice != null ? won(s.unitPrice) : '-'}</b></span>`
+    + `<span><small>정산</small><b>${d.settled.length}건</b></span><button id="btnStripMail" aria-label="엑셀 메일">📧</button>`;
+  const table = monthView.mode === 'table';
+  $('#monthSum').hidden = table; $('#monthStrip').hidden = !table;
+  document.querySelectorAll('.mtabs button').forEach(b => b.classList.toggle('on', b.dataset.mode === monthView.mode));
+  $('#viewMonth').classList.toggle('is-table', table);
   const groups = { all: d.list, settled: d.settled, pend: d.pend, canceled: d.canceled };
   if (!groups[monthView.filter]?.length && monthView.filter !== 'all') monthView.filter = 'all';
   const names = { all: '전체', settled: '정산됨', pend: '정산 전', canceled: '취소' };
@@ -541,6 +547,7 @@ async function renderMonth(month) {
     .map(k => `<button data-f="${k}" class="chip${monthView.filter === k ? ' on' : ''}">${names[k]} ${groups[k].length}</button>`).join('');
   const list = groups[monthView.filter];
   if (!list.length) { $('#monthList').innerHTML = `<p class="muted center">${ymLabel(month)} 기록이 없어요.</p>`; return; }
+  if (table) { renderSheet(list, d); return; }
   // 정산일별로 묶음 (최근 날짜가 위). 정산 전·취소는 따로 맨 아래
   const by = new Map();
   for (const r of list) {
@@ -556,28 +563,80 @@ async function renderMonth(month) {
     return `<h3 class="mgroup">${title}</h3>` + rs.map(itemHTML).join('');
   }).join('');
 }
-async function openMonth(month) {
-  monthView.filter = 'all'; monthView.y = 0;
+// 표 보기: 엑셀처럼 한 줄에 한 오더. 머리줄·정산일·뒤4는 고정, 아래 합계줄 고정, 제목 누르면 정렬
+const num = n => (n == null || n === '' ? '' : Math.round(n).toLocaleString('ko-KR'));
+const mdd = t => { const x = new Date(t); return `${x.getMonth() + 1}/${x.getDate()}`; };
+const SHEET = [
+  // [제목, 칸 class, 보이는 값, 정렬 값]
+  ['정산일', 'c-date fz1', (r, k) => k === 'pend' ? '<i class="t-pend">정산 전</i>' : k === 'cancel' ? '<i class="t-cancel">취소</i>' : mdd(settleTimeOf(r)), (r, k) => (k === 'pend' ? 9e15 : k === 'cancel' ? 9.1e15 : settleTimeOf(r))],
+  ['뒤4', 'c-p4 fz2', r => esc(r.phone_last4 || ''), r => r.phone_last4 || ''],
+  ['방문', 'c-date', r => (r.visit_date ? mdd(r.visit_date + 'T00:00:00') : ''), r => r.visit_date || ''],
+  ['접수번호', 'c-no', r => esc(r.order_no || ''), r => Number(r.order_no) || 0],
+  ['주소', 'c-addr', r => esc(r.address || ''), r => r.address || ''],
+  ['조치', 'c-act', r => esc(r.action || r.result || r.symptom || ''), r => r.action || r.result || r.symptom || ''],
+  ['콜', 'c-call', r => esc(r.call_type || ''), r => r.call_type || ''],
+  ['매출', 'c-n', r => num(salesOf(r)), r => salesOf(r) ?? -1],
+  ['자재', 'c-n', r => num(r.material), r => r.material ?? -1],
+  ['기사순익', 'c-n c-earn', r => num(earnOf(r)), r => earnOf(r) ?? -1],
+  ['결제', 'c-pay', r => esc(r.pay_method || ''), r => r.pay_method || ''],
+];
+function renderSheet(list, d) {
+  const kind = r => (d.pend.includes(r) ? 'pend' : d.canceled.includes(r) ? 'cancel' : '');
+  const ci = Math.max(0, SHEET.findIndex(c => c[0] === monthView.sort)), dir = monthView.dir;
+  const rows = [...list].sort((a, b) => {
+    const x = SHEET[ci][3](a, kind(a)), y = SHEET[ci][3](b, kind(b));
+    return (x < y ? -1 : x > y ? 1 : 0) * dir || (Number(a.order_no) || 0) - (Number(b.order_no) || 0);
+  });
+  const live = rows.filter(r => kind(r) !== 'cancel'), sum = f => live.reduce((t, r) => t + (f(r) || 0), 0);
+  const foot = { '정산일': `합계`, '뒤4': `${rows.length}건`, '매출': num(sum(salesOf)), '자재': num(sum(r => r.material)), '기사순익': num(sum(earnOf)) };
+  $('#monthList').innerHTML = `<div class="xsheet" id="sheet"><table>
+    <thead><tr>${SHEET.map(([t, c], i) => `<th class="${c}" data-sort="${t}">${t}${i === ci ? (dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((r, n) => { const k = kind(r); return `<tr data-id="${r.id}" class="${k ? 'k-' + k : ''}${n % 2 ? ' odd' : ''}">${SHEET.map(([, c, f]) => `<td class="${c}">${f(r, k)}</td>`).join('')}</tr>`; }).join('')}</tbody>
+    <tfoot><tr>${SHEET.map(([t, c]) => `<td class="${c}">${foot[t] ?? ''}</td>`).join('')}</tr></tfoot>
+  </table></div><p class="muted xsheet-hint">← 옆으로 밀면 금액이 보여요 · 줄을 누르면 상세 · 제목을 누르면 정렬</p>`;
+  fitSheet();
+}
+// 표가 화면 아래까지만 차게 (페이지는 안 움직이고 표 안에서 위아래·옆으로 스크롤)
+function fitSheet() {
+  const s = $('#sheet'); if (!s || $('#viewMonth').hidden) return;
+  // 두 번째 고정 칸(뒤4)은 첫 칸 실제 너비만큼 띄움 (화면에 보일 때만 잴 수 있음)
+  const f1 = s.querySelector('th.fz1'); if (f1) s.style.setProperty('--fz2', f1.offsetWidth + 'px');
+  s.style.maxHeight = Math.max(240, innerHeight - s.getBoundingClientRect().top - 34) + 'px';
+}
+addEventListener('resize', fitSheet);
+async function openMonth(month, mode = 'list') {
+  monthView.filter = 'all'; monthView.y = 0; monthView.mode = mode; monthView.sx = monthView.sy = 0;
   await renderMonth(month || ymNow(0));
   go('viewMonth', { month: monthView.month });
+  fitSheet();
 }
 const moveMonth = async step => {
   const months = await reportMonths(), i = months.indexOf(monthView.month) - step;
   if (months[i]) { await renderMonth(months[i]); history.replaceState({ view: 'viewMonth', month: months[i] }, ''); scrollTo(0, 0); }
 };
 $('#monthSel').onchange = async e => { await renderMonth(e.target.value); history.replaceState({ view: 'viewMonth', month: monthView.month }, ''); scrollTo(0, 0); };
-$('#btnRepList').onclick = () => openMonth($('#repMonth').value);
+$('#btnRepList').onclick = () => openMonth($('#repMonth').value, localStorage.getItem('monthMode') || 'list');
 $('#btnMonthPrev').onclick = () => moveMonth(-1);
 $('#btnMonthNext').onclick = () => moveMonth(1);
 $('#monthChips').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; monthView.filter = b.dataset.f; renderMonth(monthView.month); };
 $('#monthList').addEventListener('click', e => {
-  const el = e.target.closest('.item'); if (!el) return;
+  const th = e.target.closest('th[data-sort]');
+  if (th) { const t = th.dataset.sort; monthView.dir = monthView.sort === t ? -monthView.dir : 1; monthView.sort = t; renderMonth(monthView.month); return; }
+  const el = e.target.closest('.item, tr[data-id]'); if (!el) return;
   monthView.y = scrollY;
+  const sh = $('#sheet'); if (sh) { monthView.sx = sh.scrollLeft; monthView.sy = sh.scrollTop; }
   const id = Number(el.dataset.id);
   renderDetail(id).then(() => go('viewDetail', { id }));
 });
+document.querySelector('.mtabs').onclick = e => {
+  const b = e.target.closest('[data-mode]'); if (!b || b.dataset.mode === monthView.mode) return;
+  monthView.mode = b.dataset.mode; monthView.sx = monthView.sy = 0; localStorage.setItem('monthMode', monthView.mode);
+  scrollTo(0, 0); renderMonth(monthView.month);
+};
+$('#monthStrip').onclick = e => { if (e.target.closest('#btnStripMail')) $('#btnMonthMail').click(); };
+$('#btnSheet').onclick = () => openMonth(ymNow(0), 'table');
 $('#btnMonthMail').onclick = async () => { openSettings(); await fillReport(monthView.month); $('#reportSection').scrollIntoView(); };
-$('#earnCard').addEventListener('click', e => { if (e.target.closest('#settleInfo')) return; openMonth(ymNow(0)); });
+$('#earnCard').addEventListener('click', e => { if (e.target.closest('#settleInfo')) return; openMonth(ymNow(0), localStorage.getItem('monthMode') || 'list'); });
 
 $('#results').addEventListener('click', e => {
   const el = e.target.closest('.item');
@@ -1172,7 +1231,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-15'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-16'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
