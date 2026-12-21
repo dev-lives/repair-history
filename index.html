@@ -152,7 +152,9 @@
         <p class="muted">메일은 내 구글 계정(Gmail)에서 나가고, 파일은 어디에도 남지 않아요. <b>PC에서 하면 쉬워요</b> (폰이면 크롬 메뉴 → '데스크톱 사이트').</p>
         <ol class="steps">
           <li><button id="btnCopyScript" class="big">1. 📋 발송 코드 복사</button>
-            <span class="muted">비밀번호까지 들어간 코드가 복사돼요. PC에서 하실 거면 이 앱을 PC에서 열거나, 복사한 코드를 카톡 '나에게 보내기'로 보내세요.</span></li>
+            <button id="btnShareScript" class="big">📤 코드를 나에게 보내기 (카톡·메일 → PC에서 열기)</button>
+            <span class="muted">비밀번호까지 들어간 코드예요. 복사가 안 되면 아래 칸을 <b>길게 눌러 → 모두 선택 → 복사</b>.</span>
+            <textarea id="scriptCode" rows="6" readonly hidden></textarea></li>
           <li><a class="big btnlink" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">2. 🌐 구글 스크립트 새 프로젝트 열기</a>
             <span class="muted">구글 계정으로 로그인. 화면에 있는 글을 <b>전부 지우고 붙여넣기</b> → 💾 저장(Ctrl+S).</span></li>
           <li><b>3. 배포하기</b>

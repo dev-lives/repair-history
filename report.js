@@ -227,7 +227,7 @@ export function downloadFile(file) {
 
 const toB64 = async blob => { const b = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
 
-// B: 내 구글 계정의 Apps Script 웹 앱으로 바로 발송 (mail-script.gs 참고)
+// B: 내 구글 계정의 Apps Script 웹 앱으로 바로 발송 (아래 MAIL_SCRIPT 코드)
 // content-type을 text/plain으로 보내야 브라우저가 사전 확인(CORS preflight)을 하지 않음
 export async function sendReportByScript(r, { url, token, email }) {
   const { subject, body } = mailText(r);
@@ -245,3 +245,33 @@ export async function sendReportByScript(r, { url, token, email }) {
     throw e;
   } finally { clearTimeout(timer); }
 }
+
+// 구글 Apps Script 발송 코드 (앱 안에 넣어 둠: 파일을 내려받는 사이 복사 권한이 사라져 '아무 반응 없음'이 되던 문제, 12.21-7)
+export const MAIL_SCRIPT = `// 수리이력 앱 → 내 Gmail로 엑셀 발송 (Google Apps Script 웹 앱)
+// 설정 방법
+//  1. https://script.google.com → 새 프로젝트 → 이 코드를 전부 붙여넣기
+//  2. 아래 TOKEN을 나만 아는 문자로 바꾸기 (앱 설정의 '발송 비밀번호'와 같게)
+//  3. 배포 → 새 배포 → 유형: 웹 앱 → 실행: 나 / 액세스: 모든 사용자 → 배포 → 권한 허용
+//  4. 나온 웹 앱 주소(…/exec)를 앱 설정의 '자동 발송 주소'에 붙여넣기
+// 메일은 내 구글 계정에서 나가고, 파일은 어디에도 저장되지 않음.
+
+const TOKEN = '여기에-비밀번호';
+
+function doPost(e) {
+  try {
+    const d = JSON.parse(e.postData.contents);
+    if (TOKEN === '여기에-비밀번호' || d.token !== TOKEN) return out({ ok: false, error: '발송 비밀번호가 달라요' });
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(d.to || '')) return out({ ok: false, error: '받는 메일 주소를 확인해 주세요' });
+    const blob = Utilities.newBlob(Utilities.base64Decode(d.b64),
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', d.filename || '수리이력.xlsx');
+    MailApp.sendEmail({ to: d.to, subject: d.subject || '수리이력', body: d.body || '', attachments: [blob] });
+    return out({ ok: true, left: MailApp.getRemainingDailyQuota() });
+  } catch (err) {
+    return out({ ok: false, error: String(err) });
+  }
+}
+
+function out(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+`;

@@ -9,7 +9,7 @@ import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, earnOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { sendBackupByMail, restoreFromFile } from './backup.js';
-import { reportMonths, buildMonthReport, shareReport, downloadFile, sendReportByScript, openMailCompose } from './report.js';
+import { reportMonths, buildMonthReport, shareReport, downloadFile, sendReportByScript, openMailCompose, MAIL_SCRIPT } from './report.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
@@ -949,19 +949,39 @@ $('#btnRepSave').onclick = async () => {
   try { downloadFile((await buildMonthReport($('#repMonth').value)).file); toast('다운로드 폴더에 저장했어요'); }
   catch (e) { toast('엑셀을 못 만들었어요: ' + e.message, 4000); }
 };
+// 발송 코드: 비밀번호를 앱이 만들어 코드에 넣음. 누르는 즉시(기다림 없이) 복사해야 폰에서 복사 권한이 유지됨
+function scriptCode() {
+  let token = ($('#setScriptToken').value || '').trim();
+  if (!token) {
+    const a = new Uint8Array(12); crypto.getRandomValues(a);
+    token = 'rh-' + [...a].map(x => x.toString(36).padStart(2, '0')).join('').slice(0, 16);
+    $('#setScriptToken').value = token; localStorage.setItem('mailScriptToken', token);
+  }
+  const code = MAIL_SCRIPT.replace("const TOKEN = '여기에-비밀번호';", `const TOKEN = '${token}';`);
+  const box = $('#scriptCode'); box.value = code; box.hidden = false; // 복사가 안 되는 폰은 여기서 길게 눌러 복사
+  return code;
+}
+// 1) 숨은 칸을 선택해 execCommand로 복사(누른 순간 바로 됨) 2) 클립보드 API도 함께
+function copyNow(text, box) {
+  let ok = false;
+  try { box.removeAttribute('readonly'); box.focus(); box.select(); box.setSelectionRange(0, text.length); ok = document.execCommand('copy'); }
+  catch {} finally { box.setAttribute('readonly', ''); box.blur(); }
+  const p = navigator.clipboard?.writeText ? navigator.clipboard.writeText(text).then(() => true, () => ok) : Promise.resolve(ok);
+  return p;
+}
 $('#btnCopyScript').onclick = async () => {
-  try {
-    // 비밀번호를 앱이 만들어 코드에 넣어 줌 (직접 고칠 필요 없음)
-    let token = ($('#setScriptToken').value || '').trim();
-    if (!token) {
-      const a = new Uint8Array(12); crypto.getRandomValues(a);
-      token = 'rh-' + [...a].map(x => x.toString(36).padStart(2, '0')).join('').slice(0, 16);
-      $('#setScriptToken').value = token; localStorage.setItem('mailScriptToken', token);
-    }
-    const code = (await (await fetch('mail-script.gs', { cache: 'no-store' })).text()).replace("const TOKEN = '여기에-비밀번호';", `const TOKEN = '${token}';`);
-    await navigator.clipboard.writeText(code);
-    toast('✅ 코드를 복사했어요. 2번 버튼을 눌러 새 프로젝트에 붙여넣으세요.', 4000);
-  } catch { toast('복사를 못 했어요. 다시 눌러 주세요.'); }
+  const code = scriptCode(), btn = $('#btnCopyScript');
+  const ok = await copyNow(code, $('#scriptCode'));
+  btn.textContent = ok ? '✅ 복사됨 — 2번으로' : '1. 📋 발송 코드 복사 (아래 칸에서 직접 복사)';
+  toast(ok ? '✅ 코드를 복사했어요. 2번 버튼을 눌러 새 프로젝트에 붙여넣으세요.' : '복사가 막혔어요. 아래 칸을 길게 눌러 → 모두 선택 → 복사 해 주세요.', 5000);
+};
+$('#btnShareScript').onclick = async () => {
+  const code = scriptCode();
+  if (navigator.share) {
+    try { await navigator.share({ title: '수리이력 발송 코드', text: code }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  toast('공유가 안 돼요. 아래 칸을 길게 눌러 복사해 주세요.', 4000);
 };
 $('#btnPasteUrl').onclick = async () => {
   try {
@@ -1046,7 +1066,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.21-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.21-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
