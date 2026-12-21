@@ -201,3 +201,7 @@ body.camOpen { overflow: hidden; }
 .btnlink { font-size: 18px; font-weight: 600; min-height: 60px; box-sizing: border-box; }
 .nextstep { border: 2px solid var(--primary); border-radius: 12px; padding: 8px 10px; margin-top: 8px; } .nextstep p { margin: 4px 0; }
 #scriptCode { width: 100%; font-family: monospace; font-size: 12px; box-sizing: border-box; margin-top: 6px; }
+
+/* 설명서 링크 */
+a.help{font-size:13px;font-weight:600;color:var(--primary);text-decoration:none;margin-left:6px;white-space:nowrap}
+.btnlink.manual{margin-bottom:14px}
