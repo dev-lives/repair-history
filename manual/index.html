@@ -269,7 +269,7 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
   </div>
   <h3>주소로 찾기</h3>
   <p>번호를 모를 때는 검색칸 아래 <b class="k">🏢 주소로 찾기</b>를 누르고 <b>건물명·도로명·동</b>을 두 글자 이상 넣으세요. 예: <code>행복빌라</code>, <code>행복로</code>. 같은 건물의 다른 집 기록도 같이 나와요. 다시 4자리로 찾으려면 위 칸을 누르면 돼요.</p>
-  <h3>취소한 오더를 다시 살리기</h3>
+  <h3 id="cancel-restore">취소한 오더를 다시 살리기</h3>
   <ul>
     <li>홈에서 <b>취소 보기</b>를 켜고 그 오더를 누르면, 상세 맨 위에 빨간 칸과 <b class="k">↩ 정상 접수로 되돌리기</b>가 있어요. 누르면 바로 정상(처리결과·금액이 있으면 '완료', 없으면 '접수')으로 돌아가고 월 실적에도 다시 들어가요.</li>
     <li>취소했던 오더의 화면을 <b>다시 찍어도</b>(같은 접수번호) 저장할 때 자동으로 정상으로 돌아가요. 확인 화면에 미리 알려 줘요.</li>
@@ -574,6 +574,7 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
   <details class="faq"><summary>기록이 사라졌어요 / 안 보여요</summary><div>카톡 안에서 연 화면과 설치한 아이콘으로 연 앱은 저장 공간이 달라요. <b>설치한 아이콘</b>으로 열었는지 확인하세요. 처음 홈 화면은 이번 달 진행 중인 오더만 보이니 <b>완료 보기</b>도 켜 보세요.</div></details>
   <details class="faq"><summary>주소·조치 글자가 틀리게 읽혀요</summary><div>확인 화면에서 고쳐 저장하세요. <b>무료 OCR은 내가 고친 글자를 기억</b>해 두었다가, 다음에 같은 글자를 또 틀리면 자동으로 고쳐요(설정 → 사진 읽기에서 지울 수 있어요). 앱은 주소를 행정안전부 주소 자료로 확인해서 <b>도로명과 건물 이름</b>(예: 화영패스 → 화영팰리스)도 맞춰 고쳐요. 그래도 자주 틀리면 <a href="#api">Claude API</a>를 쓰면 거의 안 틀려요.</div></details>
   <details class="faq"><summary>이번 달 실적이 회사 숫자와 달라요</summary><div>정산 화면을 며칠 안 찍으면 다음 달로 밀리는 오더가 생겨요. <a href="#settle">4장</a>대로 자주 찍고, 다른 오더는 상세에서 <b>정산일</b>을 직접 고치세요. 홈 카드의 <b>정산에 아직 안 나온 오더</b>도 확인하세요.</div></details>
+  <details class="faq"><summary>취소한 오더를 다시 살리고 싶어요</summary><div>홈에서 <b>취소 보기</b>를 켜고 그 오더를 누르세요. 상세 맨 위 <b class="k">↩ 정상 접수로 되돌리기</b>를 누르면 끝이에요. 같은 접수번호 화면을 다시 찍어도 저장할 때 자동으로 정상으로 돌아가요. <a href="#cancel-restore">자세히</a></div></details>
   <details class="faq"><summary>"인터넷 연결이 끊겼어요"가 떠요</summary><div>주소 확인·Claude 인식에 인터넷이 필요해요. 연결되면 자동으로 다시 쓸 수 있어요.</div></details>
   <details class="faq"><summary>앱이 새 버전으로 안 바뀌어요</summary><div>앱을 완전히 닫았다 다시 여세요. 설정 맨 아래에 <b>앱 버전</b>이 보여요.</div></details>
   <details class="faq"><summary>API 키를 동료와 같이 써도 되나요?</summary><div>권하지 않아요. 충전금이 같이 빠지고 누가 얼마 썼는지 알 수 없어요. 각자 만드세요. 무료 OCR만 써도 앱은 다 돼요.</div></details>
