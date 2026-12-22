@@ -23,6 +23,8 @@ const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: 
 const OVERWRITE = new Set(['tech_address', 'result', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
 const MONEY = new Set(['sales', 'vat', 'amount', 'material']);
 
+// 취소된 오더인지 (예전 기록은 status만 'canceled'일 수 있음)
+const isCanceledRec = r => r.canceled === true || r.status === 'canceled';
 // 상태: 취소 표시가 우선, 그다음 처리결과·금액이 있으면 완료
 function computeStatus(r) {
   if (r.canceled) return 'canceled';
@@ -450,6 +452,7 @@ function updateNotice(error) {
     if (pending.target) {
       const what = st === 'complete' ? '조치내용을 ' : st === 'payment' ? '처리금액을 ' : '';
       msgs.push(`접수번호 ${pending.target.order_no} 기존 기록에 ${what}합칩니다.`);
+      if (isCanceledRec(pending.target)) msgs.push('↩ 이 오더는 취소로 표시돼 있어요. 저장하면 정상 접수로 되돌려요.');
     } else if (st === 'complete' || st === 'payment')
       msgs.push('이 접수번호의 접수 기록이 없어서 새 기록으로 저장해요. 전화 뒤 4자리를 넣어두면 검색돼요.');
     else if (pending.extracted.screen_type === 'unknown') msgs.push('오더 화면인지 확인이 안 됐어요. 값을 확인해 주세요.');
@@ -532,13 +535,16 @@ $('#btnSave').onclick = async () => {
   if (!v.address) delete rec.address_src;
   else if (!(pending.target?.address_src === 'settle' && v.address === pending.target.address)) rec.address_src = 'intake';
   if (pending.target && (v.settle_seen ?? null) !== (pending.target.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
+  // 취소였던 오더의 화면을 새로 찍어 합치면 다시 살아난 오더 → 정상으로 (수정 화면에서 고친 경우는 그대로)
+  const revived = pending.mode === 'capture' && pending.target && isCanceledRec(pending.target);
+  if (revived) rec.canceled = false;
   rec.status = computeStatus(rec);
   rec.updated_at = now;
   rec.id = await saveRecord(rec);
   // 무료 OCR이 읽은 글자를 사람이 고쳤으면 기억 (다음에 같은 글자를 또 틀리면 자동으로 고침)
   if (pending.mode === 'capture' && pending.engine !== 'claude')
     for (const k of ['address', 'symptom', 'result']) if (pending.extracted?.[k] && v[k]) learn(pending.extracted[k], v[k]);
-  toast(pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
+  toast(revived ? '기존 기록에 합치고 정상 접수로 되돌렸어요' : pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
   pending = null;
   // 저장 후에는 첫 화면(검색)으로. 방금 저장한 기록이 최근 기록 맨 위에 보임
   $('#q').value = '';
@@ -853,7 +859,10 @@ async function renderDetail(id) {
             + `<div><dt>상태</dt><dd>${STATUS_BADGE[r.status] || ''}</dd></div>`
             + `<div><dt>저장일시</dt><dd>${fmtDate(r.created_at)}</dd></div>`;
 
+  const cx = isCanceledRec(r);
   box.innerHTML = `
+    ${cx ? `<div class="cancel-banner"><b>🚫 취소된 오더예요</b><span>월 실적·정산 대기 목록에서 빠져 있어요.</span>
+      <button class="big primary" id="btnRestore">↩ 정상 접수로 되돌리기</button></div>` : ''}
     <dl class="detail">${rows}</dl>
     <label>메모 (직접 작성)
       <textarea id="detailMemo" rows="4" placeholder="현장 메모, 부품, 다음 방문 시 참고할 내용">${esc(r.memo ?? '')}</textarea>
@@ -870,7 +879,7 @@ async function renderDetail(id) {
       <button class="big danger" id="btnDelete">삭제</button>
       <button class="big primary" id="btnEdit">수정</button>
     </div>
-    <button class="big" id="btnCancelMark">${r.canceled ? '취소 표시 해제' : '이 오더 취소로 표시'}</button>`;
+    ${cx ? '' : '<button class="big" id="btnCancelMark">이 오더 취소로 표시</button>'}`;
 
   // 메모를 고치면 저장 버튼이 나타남
   // 메모·휴대폰 번호를 고치면 저장 버튼이 나타남
@@ -901,13 +910,24 @@ async function renderDetail(id) {
   };
 
   $('#btnEdit').onclick = () => openConfirm({ mode: 'edit', target: r });
-  $('#btnCancelMark').onclick = async () => {
-    r.canceled = !r.canceled;
+  if ($('#btnCancelMark')) $('#btnCancelMark').onclick = async () => {
+    if (!confirm('이 오더를 취소로 표시할까요?\n(나중에 상세에서 정상 접수로 되돌릴 수 있어요)')) return;
+    r.canceled = true;
     r.status = computeStatus(r);
     r.updated_at = Date.now();
     await saveRecord(r);
-    toast(r.canceled ? '취소로 표시했어요' : '취소 표시를 풀었어요');
+    toast('취소로 표시했어요');
     backToHome();
+  };
+  // 취소 → 정상 접수로 되돌리기: 처리결과·금액이 있으면 '완료', 없으면 '접수'로. 상세 화면에 그대로 머물러 바뀐 상태를 보여 줌
+  if ($('#btnRestore')) $('#btnRestore').onclick = async () => {
+    r.canceled = false;
+    r.status = computeStatus(r);
+    r.updated_at = Date.now();
+    await saveRecord(r);
+    toast(r.status === 'complete' ? '↩ 정상으로 되돌렸어요 (처리 완료 상태)' : '↩ 정상 접수로 되돌렸어요');
+    await renderDetail(r.id);
+    window.scrollTo(0, 0);
   };
   $('#btnDelete').onclick = async () => {
     if (!confirm('이 기록을 삭제할까요? 되돌릴 수 없어요.')) return;
@@ -1436,7 +1456,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.22-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.22-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
