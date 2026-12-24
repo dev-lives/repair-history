@@ -3,7 +3,7 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, parsePay,
+         isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeRemark, joinRemark, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, rereadMoney, rereadLeft, textDiff } from './ocr-parse.js';
 
@@ -187,6 +187,7 @@ function cropEnhance(src, r, scale = 1.5) {
   return p;
 }
 
+let remarkSeen = null; // 방금 읽은 비고 (같은 사진을 명암·크기만 바꿔 다시 읽을 때 씀)
 let geo = null; // 방금 읽은 정산 표의 문자/조치 경계 (같은 화면 다시 읽을 때 씀)
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
 // hi: 같은 화면을 더 크게 편 캔버스(있으면). 칸을 잘라 다시 읽을 때 여기서 잘라 원본 해상도를 그대로 씀
@@ -391,13 +392,13 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   // 결제 화면: 접수번호 + 최종 결제 금액(처리금액)만 읽음
   if (isPaymentScreen(lines)) return parsePaymentScreen(lines);
 
-  // 완료 입력 화면: 접수번호 + 조치내용(처리결과)만 읽음
+  // 완료 입력 화면: 접수번호 + 조치내용(→ 조치내역)만 읽음
   if (isCompleteScreen(lines)) {
     const done = parseCompleteScreen(lines);
     const ar = actionRect(lines, canvas.width, canvas.height);
     if (ar) {
       const { d } = await crop(ar, 42, '7' /* 한 줄 */);
-      done.result = cleanAction(d.text) || done.result;
+      done.action = cleanAction(d.text) || done.action;
     }
     return done;
   }
@@ -449,6 +450,21 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       if (agreed == null) (result.unsure ||= []).push('amount');
     }
   }
+
+  // 비고내역 탭이 켜져 있으면: 이 오더의 비고를 줄마다 잘라 읽음 (같은 사진을 다시 읽는 중이면 앞에서 읽은 것을 그대로)
+  const rl = remarkSeen ? null : remarkLayout(canvas, lines, !!hi && canvas.fullWidth);
+  if (rl?.active) result.remark_tab = true;
+  if (rl?.active && rl.lines?.length) { const got = await readRemark(rl, { cut, worker, orderNo: result.order_no }); if (got.remark || got.order_no) remarkSeen = got; }
+  if (remarkSeen) {
+    const got = remarkSeen, set = k => { if (!result.unsure.includes(k)) result.unsure.push(k); };
+    result.remark_tab = true;
+    if (got.remark) { result.remark = got.remark; if (got.unsure) set('remark'); }
+    // 비고 표에도 접수번호가 있음 → 위쪽 '오더 정보'를 못 읽었으면(깨진 액정) 그 값으로, 둘이 다르면 확인 표시
+    if (got.order_no && !result.order_no) { result.order_no = got.order_no; if (!got.sure) set('order_no'); }
+    else if (got.order_no && got.rows === 1 && got.order_no !== result.order_no) set('order_no');
+    if (result.order_no && result.screen_type === 'unknown' && (result.phone_last4 || result.symptom || lines.some(l => /접\s*수\s*주\s*소|길\s*찾\s*기/.test(l.text)))) result.screen_type = 'order';
+  }
+  if (window.__remarkDbg) window.__remarkDbg.push({ rl, remark: result.remark, no: result.order_no });
 
   // 2차: 주소 영역만 잘라서 다시 읽음. 글자 높이 42·58px 두 배율로 읽고 더 확신이 높은 쪽을 씀
   // (길찾기 버튼, 빛 반사, 작게 찍힌 사진 대응)
@@ -541,12 +557,67 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   return result;
 }
 
+// 비고 표 읽기. 표에는 접수번호가 여러 개일 수 있음 → 이 오더 줄만 씀
+async function readRemark(rl, { cut, worker, orderNo }) {
+  const H = rl.W * 0.034, pad = Math.round(rl.W * 0.007);
+  const nums = [];
+  for (const b of rl.nums) { // 접수번호 칸: 숫자만, 세 크기로
+    const r = { x0: b.x0, x1: b.x1, y0: b.y0 - pad, y1: b.y1 + pad }, v = [];
+    for (const target of [44, 56, 36]) {
+      await worker.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '0', tessedit_char_whitelist: '0123456789' });
+      const t = (await worker.recognize(cut(r, target / H))).data.text.replace(/\D/g, '');
+      if (t.length === 6) v.push(t);
+    }
+    if (window.__remarkReads) window.__remarkReads.push([['번호', v.join(' ')]]);
+    if (v.length) nums.push({ y: (b.y0 + b.y1) / 2, v });
+  }
+  const sure = n => n.v.some((v, i) => n.v.indexOf(v) !== i);
+  const no = n => n.v.find((v, i) => n.v.indexOf(v) !== i) || (orderNo && n.v.includes(orderNo) ? orderNo : n.v[0]);
+  // 접수번호는 자기 비고 줄들의 세로 가운데에 놓임 → 가운데가 가장 잘 맞게 줄을 나눔
+  const parts = splitRows(rl.lines.map(l => (l.y0 + l.y1) / 2), nums.map(n => n.y));
+  let k = nums.length === 1 ? 0 : nums.findIndex(n => orderNo && n.v.includes(orderNo));
+  if (nums.length > 1 && k < 0) return { rows: nums.length, order_no: orderNo ? null : no(nums[0]), remark: null };
+  const mine = parts ? rl.lines.filter((_, i) => parts[i] === k) : rl.lines;
+  const out = []; let unsure = false;
+  for (const l of mine) {
+    const sk = Math.abs(rl.slope) * (l.x1 - l.x0) / 2, m = ((l.x0 + l.x1) / 2 - rl.xc) * rl.slope; // 기울기만큼 위아래로 옮기고 넓힘
+    const r = { x0: Math.max(rl.split, l.x0 - pad), x1: Math.min(rl.x1, l.x1 + pad), y0: l.y0 + m - sk - pad, y1: l.y1 + m + sk + pad };
+    const v = await readRemarkLine(r, H, cut, worker, l.gaps.map(g => (g.x - r.x0) / H));
+    if (v.text && /[가-힣A-Za-z0-9]/.test(v.text)) { out.push(v.text); if (v.unsure) unsure = true; }
+  }
+  return { rows: Math.max(1, nums.length), order_no: nums.length ? no(nums[Math.max(0, k)]) : null, sure: nums.length > 0 && sure(nums[Math.max(0, k)]),
+           remark: out.join('').length > 1 ? joinRemark(out) : null, unsure };
+}
+// 비고 한 줄: 한글 엔진(한글·숫자)과 영어 엔진(cpu, d4/8g, m.2)이 읽은 것을 글자 위치로 맞춰 합침
+async function readRemarkLine(r, H, cut, worker, gaps) {
+  const read = async (w, targets) => {
+    const out = [];
+    await w.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
+    for (const target of targets) {
+      const sc = target / H, { data } = await w.recognize(cut(r, sc), {}, { blocks: true });
+      out.push((data.blocks || []).flatMap(b => b.paragraphs || []).flatMap(p => p.lines || []).flatMap(l => l.words || []).flatMap(x => x.symbols || [])
+        .map(s => ({ t: s.text, x0: (s.bbox.x0 - PAD) / sc / H, x1: (s.bbox.x1 - PAD) / sc / H })).sort((a, b) => a.x0 - b.x0)); // 글자 높이를 1로 본 가로 위치
+    }
+    return out;
+  };
+  const kor = await read(worker, [34, 42, 52]);
+  const best = await getBestWorker().catch(() => null); if (best) kor.push(...await read(best, [36, 46]));
+  const ew = await getEngWorker().catch(() => null), eng = ew ? await read(ew, [34, 38, 42, 47, 52]) : [];
+  const v = mergeRemark(kor, eng, (r.x1 - r.x0) / H, gaps);
+  if (window.__remarkReads) window.__remarkReads.push([...kor.map(k => ['kor', k.map(s => s.t).join('')]), ...eng.map(k => ['eng', k.map(s => s.t).join('')]), ['=>', v.text, v.unsure], ['han', v.han, JSON.stringify(gaps.map(g => +g.toFixed(1)))]]);
+  return v;
+}
+let engWorkerPromise = null;
+function getEngWorker() {
+  return engWorkerPromise ||= getWorker().then(() => window.Tesseract.createWorker('eng', 1, { workerPath: BASE + 'worker.min.js', corePath: BASE + 'core', langPath: BASE + 'lang', workerBlobURL: false, gzip: true })).catch(err => { engWorkerPromise = null; throw err; });
+}
+
 // 읽은 결과가 얼마나 채워졌는지 (다시 읽을지, 어느 쪽을 쓸지 판단용)
 function score(r) {
   if (!r) return 0;
   // 정산 표: 접번·금액이 다 맞는 줄이 많고, 못 읽은 줄(missing)이 적을수록 좋음
   if (r.screen_type === 'settlement') return (r.rows || []).filter(x => x.order_no && x.amount != null).length * 2 + 1 - (r.missing || 0) * 2;
-  const keys = { order: ['order_no', 'address', 'phone_last4', 'symptom'], complete: ['order_no', 'result'],
+  const keys = { order: ['order_no', 'address', 'phone_last4', 'symptom'], complete: ['order_no', 'action'],
                  payment: ['order_no', 'amount'] }[r.screen_type] || [];
   return (r.screen_type === 'unknown' ? 0 : 1) + keys.filter(k => r[k] != null && r[k] !== '').length;
 }
@@ -609,12 +680,13 @@ function fillFrom(main, other) {
   if (main.screen_type === 'settlement' || main.screen_type !== other.screen_type) return main;
   if (main.order_no && other.order_no && main.order_no !== other.order_no) return main;
   const out = { ...main, unsure: [...(main.unsure || [])] };
-  for (const k of ['order_no', 'address', 'phone_last4', 'symptom', 'result', 'amount']) {
+  for (const k of ['order_no', 'address', 'phone_last4', 'symptom', 'remark', 'action', 'amount']) {
     if (out[k] == null || out[k] === '') {
       out[k] = other[k] ?? out[k];
       if ((other.unsure || []).includes(k)) out.unsure.push(k);
     }
   }
+  if (other.remark_tab) out.remark_tab = true;
   return out;
 }
 
@@ -664,6 +736,102 @@ function darkBand(canvas, y0, h) {
     y = e;
   }
   return null;
+}
+
+// 접수 화면 아래 '비고내역' 표의 자리 찾기 (기사들이 직접 적은 글)
+//  - 탭 줄(오더내역 비고내역 완료내역 SMS내역 상담내역)에서 비고내역만 파랗게(어둡게) 켜져 있을 때만
+//  - 그 아래 남색 머리줄(접수번호 | 비고) 다음부터, 글자가 있는 줄을 하나씩 찾음. 크게 빈 곳(또는 다음 남색 줄)이 나오면 표 끝
+// 반환: { active, lines:[{y0,y1}], x0, split, x1, W } (split = 접수번호 칸과 비고 칸의 경계) / 탭 줄을 못 찾으면 null
+function remarkLayout(canvas, lines, full) {
+  const tab = lines.map(l => ({ l, ws: l.words.filter(w => /내\s*역$|^(오더|비고|완료|상담|SMS)/.test(w.text)) }))
+    .filter(t => /(비\s*고|완\s*료|상\s*담|오\s*더)\s*내\s*역/.test(t.l.text) && t.ws.length >= 2).pop();
+  if (!tab) return null;
+  const w = canvas.width, H = canvas.height, d = canvas.getContext('2d').getImageData(0, 0, w, H).data;
+  const ws = tab.ws, med = a => [...a].sort((p, q) => p - q)[a.length >> 1];
+  // 못 편 사진은 탭 줄의 첫 칸(오더)과 끝 칸(상담)이 다 읽혔을 때만 (폭을 잘못 재면 비고 앞뒤가 잘린 채 들어감)
+  if (!full && !(/^오/.test(ws[0].text) && /상\s*담/.test(tab.l.text))) return null;
+  // 화면 왼쪽·오른쪽 끝: 편 화면이면 그대로, 아니면 탭 줄 글자 폭(화면의 약 94%)으로 짐작
+  let L = 0, W = w;
+  if (!full) { const a = Math.min(...ws.map(x => x.bbox.x0)), b = Math.max(...ws.map(x => x.bbox.x1)); W = (b - a) / 0.945; L = a - W * 0.03; }
+  if (W < 300 || L < -W * 0.1 || L + W > w * 1.05) return null;
+  const g = (x, y) => d[(Math.min(H - 1, Math.max(0, Math.round(y))) * w + Math.min(w - 1, Math.max(0, Math.round(x)))) * 4];
+  const cy = med(ws.map(x => (x.bbox.y0 + x.bbox.y1) / 2));
+  // 탭 다섯 칸의 바탕 밝기 (글자보다 바탕이 넓으므로 가운데 값)
+  const tone = [0, 1, 2, 3, 4].map(i => { const v = []; for (let y = cy - W * 0.022; y <= cy + W * 0.022; y += 3) for (let x = L + W * (0.2 * i + 0.03); x < L + W * (0.2 * i + 0.17); x += 5) v.push(g(x, y)); return med(v); });
+  const others = med([tone[0], tone[2], tone[3], tone[4]]);
+  const active = tone[1] < others * 0.75;
+  if (!active) return { active };
+  // 머리줄(남색 띠): 글자가 없는 오른쪽(폭의 70~95%)이 어두운 구간
+  const paper = others, dark = y => { const v = []; for (let x = L + W * 0.7; x < L + W * 0.95; x += 7) v.push(g(x, y)); return med(v) < paper * 0.72; };
+  let y = cy + W * 0.02; const lim = Math.min(H, cy + W * 0.12);
+  while (y < lim && !dark(y)) y++;
+  if (y >= lim) return { active };
+  while (y < H && dark(y)) y++;
+  const top = Math.round(y + W * 0.004);
+  const band = yy => { for (let k = 0; k <= W * 0.02; k += 2) if (yy + k >= H || !dark(yy + k)) return false; return true; }; // 다음 남색 줄은 두꺼움 (빽빽한 글자 줄과 구별)
+  let end = top; while (end < H && !band(end)) end++;
+  end = Math.min(end, Math.round(top + W * 0.6));
+  if (end - top < W * 0.03) return { active };
+  // 글자 줄: 주변보다 훨씬 어두운 점이 있는 가로줄 묶음. 화면 양끝의 검은 테두리는 빼고, 남은 기울기는 머리줄 아래 끝으로 재서 맞춤
+  const edge = x => { let yy = Math.round(top - W * 0.02); const mid = (g(x, yy) + paper) / 2; while (yy < top + W * 0.03 && med([-6, -3, 0, 3, 6].map(k => g(x + k, yy))) < mid) yy++; return yy; };
+  const xa = L + W * 0.2, xb = L + W * 0.93; let slope = (edge(xb) - edge(xa)) / (xb - xa); if (Math.abs(slope) > 0.025) slope = 0;
+  const x0 = Math.max(0, Math.round(L + W * 0.135)), x1 = Math.min(w, Math.round(L + W * 0.997)), xc = (x0 + x1) / 2;
+  const inkAt = yy => { const v = []; for (let x = x0; x < L + W * 0.972; x += 2) v.push(g(x, yy + (x - xc) * slope)); const bg = [...v].sort((p, q) => q - p)[Math.floor(v.length * 0.3)]; return v.filter(q => q < bg * 0.66).length; };
+  const out = []; let s = -1;
+  for (let yy = Math.round(top + W * 0.002); yy <= end; yy++) {
+    const on = yy < end && inkAt(yy) >= 4;
+    if (on && s < 0) s = yy;
+    if (!on && s >= 0) { const p = out[out.length - 1]; if (p && s - p.y1 < W * 0.006) p.y1 = yy; else out.push({ y0: s, y1: yy }); s = -1; }
+  }
+  // 두 줄이 붙었으면(위아래 글자가 닿음) 줄 간격(폭의 약 5.2%)에 맞춰 글자가 가장 적은 곳에서 나눔
+  for (let i = 0; i < out.length; i++) {
+    const r = out[i]; if (r.y1 - r.y0 < W * 0.062) continue;
+    let c = 0, m = Infinity; for (let yy = Math.round(r.y0 + W * 0.032); yy < Math.min(r.y0 + W * 0.056, r.y1 - W * 0.012); yy++) { const n = inkAt(yy); if (n < m) { m = n; c = yy; } }
+    if (c) out.splice(i, 1, { y0: r.y0, y1: c }, { y0: c, y1: r.y1 });
+  }
+  const rows = [];
+  for (const r of out.filter(r => r.y1 - r.y0 >= W * 0.014)) {
+    const p = rows[rows.length - 1];
+    if (p ? r.y0 - p.y1 > W * 0.055 : r.y0 - top > W * 0.09) break;
+    rows.push(r);
+  }
+  // 줄마다 글자가 있는 가로 범위만 (짧은 줄 '19'를 넓은 빈칸과 함께 읽으면 얼룩을 글자로 읽음). 오른쪽 끝의 검은 테두리는 뺌
+  for (const r of rows) {
+    const cols = [];
+    for (let x = x0; x < x1; x++) {
+      const v = []; for (let yy = r.y0; yy <= r.y1; yy++) v.push(g(x, yy + (x - xc) * slope));
+      const n = v.filter(q => q < paper * 0.66).length; cols.push(n >= v.length * 0.92 && x > L + W * 0.975 ? -1 : n >= 2 ? 1 : 0);
+    }
+    const stop = cols.indexOf(-1), end2 = stop < 0 ? cols.length : stop, gs = [];
+    for (let i = 0; i < end2; i++) if (cols[i]) { const p = gs[gs.length - 1]; if (p && i - p[1] < W * 0.045) p[1] = i; else gs.push([i, i]); }
+    const main = [...gs].sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0];
+    r.x0 = main ? x0 + main[0] : x0; r.x1 = main ? x0 + main[1] : x1;
+    // 띄어쓰기: 글자 사이가 눈에 띄게 빈 곳
+    r.gaps = []; let from = -1;
+    for (let x = r.x0 - x0; x <= r.x1 - x0; x++) { if (!cols[x]) { if (from < 0) from = x; } else { if (from >= 0) r.gaps.push({ x: x0 + (from + x) / 2, w: (x - from) / W }); from = -1; } }
+    const usual = r.gaps.length ? med(r.gaps.map(q => q.w)) : 0; r.gaps = r.gaps.filter(q => q.w >= Math.max(0.0115, usual * 2.9));
+  }
+  // 접수번호 칸과 비고 칸의 경계: 폭의 10.5~13% 사이에서 글자가 가장 적은 세로줄
+  let split = Math.round(L + W * 0.119), least = Infinity;
+  if (rows.length) for (let x = Math.round(L + W * 0.105); x < L + W * 0.13; x++) {
+    let n = 0; for (let yy = rows[0].y0; yy < rows[rows.length - 1].y1; yy++) if (g(x, yy) < paper * 0.7) n++;
+    const cost = n + Math.abs(x - (L + W * 0.119)) / W * 60;
+    if (cost < least) { least = cost; split = x; }
+  }
+  // 접수번호 칸: 왼쪽 검은 테두리를 뺀 뒤, 숫자가 있는 줄마다 딱 맞게 (테두리가 같이 들어가면 또렷한 숫자도 못 읽음)
+  const nums = [];
+  if (rows.length) {
+    const a = rows[0].y0 - 2, b = rows[rows.length - 1].y1 + 2; let nx = Math.max(0, Math.round(L));
+    for (let x = nx; x < L + W * 0.03; x++) { let n = 0; for (let yy = a; yy < b; yy++) if (g(x, yy) < paper * 0.6) n++; if (n > (b - a) * 0.7) nx = x + 2; }
+    let s = -1;
+    for (let yy = a; yy <= b; yy++) {
+      let n = 0; if (yy < b) for (let x = nx; x < split; x++) if (g(x, yy) < paper * 0.66) n++;
+      const on = n >= 4 && n < (split - nx) * 0.8;
+      if (on && s < 0) s = yy;
+      if (!on && s >= 0) { const p = nums[nums.length - 1]; if (p && s - p.y1 < W * 0.006) p.y1 = yy; else nums.push({ y0: s, y1: yy, x0: nx, x1: split }); s = -1; }
+    }
+  }
+  return { active, lines: rows, nums: nums.filter(n => n.y1 - n.y0 > W * 0.016 && n.y1 - n.y0 < W * 0.05), split, x1, W, slope, xc };
 }
 
 // 문자 칸과 조치 칸 사이의 빈 세로줄 찾기: 표 전체 높이에서 글자(어두운 점)가 거의 없는 첫 세로 띠. 못 찾으면 null
@@ -752,6 +920,7 @@ export async function extractOcr(file, onStatus) {
   try {
     const worker = await getWorker();
     onStatus?.({ status: 'recognizing text', progress: 0 });
+    remarkSeen = null;
     let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const extra = [];
     if (window.__forceSmooth) { const s = await smoothed(bmp, window.__forceSmooth); bmp.close?.(); bmp = s; }

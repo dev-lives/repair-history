@@ -35,7 +35,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 안 보이거나 흐린 값은 null.
 
 [단건] 형식:
-{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","result":null,"amount":null,"table_codes":[]}
+{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","action":null,"remark":null,"remark_tab":false,"amount":null,"table_codes":[]}
 
 [단건] 규칙:
 - screen_type: 상단에 "오더 정보 : 숫자"가 있는 접수 화면이면 "order",
@@ -49,7 +49,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - order_no와 amount 외의 항목은 모두 null.
 
 [완료 입력 화면일 때]
-- result: "조치내용" 입력칸(주황 테두리)에 적힌 글자 그대로.
+- action: "조치내용" 입력칸(주황 테두리)에 적힌 글자 그대로.
 - order_no 외에 address, phone_last4, symptom은 null로 둔다.
   "문자내역" 줄의 주소는 줄인 사본이므로 쓰지 않는다. 빨간 안내문(※오더는 실적에 따라…)도 쓰지 않는다.
 - "고객등급"과 "메모를 입력 하세요."(빈칸 안내 문구)는 무시한다.
@@ -67,7 +67,13 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
   같은 오더다. 그 행의 "총매출액+부가세"가 0보다 크면 (예: ₩220,000, 화면 오른쪽 끝에 붙어 마지막 0이 일부 잘려 보일 수 있음) amount에 그 금액(원 단위 정수)을 넣는다.
   ₩0이거나 4자리가 다르면 amount는 null.
 - table_codes: 오더내역 본문마다 시각 앞에 있는 4자리 코드를 위에서부터 보이는 그대로 ("2_4749 00:00…" → "4749", "5685ⓟ00:00…" → "5685", "ⓟ숨고4_5098 ⓢ00:00…" → "5098"). 없으면 [].
-- 접수 화면에서 result는 null. amount는 위 오더내역 규칙으로만 넣는다.
+- remark_tab: 화면 아래 탭(오더내역·비고내역·완료내역·SMS내역·상담내역) 가운데 "비고내역"이 파랗게 켜져 있으면 true, 아니면 false.
+- remark: remark_tab이 true일 때만. 그 아래 "접수번호 | 비고" 표에서 접수번호가 order_no와 같은 줄의 비고 칸 글자를 하나도 빠뜨리거나 고치지 않고 화면에 보이는 그대로 넣는다.
+  기사가 직접 적은 글이라 줄임말·영어·숫자·"/"·괄호·날짜가 섞여 있다. 맞춤법을 고치거나, 풀어 쓰거나, 날짜 앞에 띄어쓰기를 넣지 않는다 (예: "/전원교체/552026-12-01" 그대로).
+  여러 줄이면 화면 폭 때문에 글자 단위로 끊긴 것이므로 공백 없이 이어붙인다 ("…/2202026-12-" + "01" → "…/2202026-12-01"). 다른 접수번호의 줄은 넣지 않는다. 비고가 비어 있으면 null.
+- 비고 표의 접수번호도 위쪽 "오더 정보"와 같은 번호이므로, 위쪽 번호가 액정 금·반사로 안 보이면 이 번호를 order_no로 쓴다.
+- 비고내역이 켜져 있으면 오더내역 표가 없으므로 amount는 null, table_codes는 [].
+- 접수 화면에서 action은 null. amount는 위 오더내역 규칙으로만 넣는다.
 
 [공통]
 - 화면 상단의 기사 실적 정보(목표금액, 달성율, 순위 등)는 어떤 항목에도 넣지 않는다.
@@ -152,7 +158,8 @@ export function normalize(o = {}) {
   r.order_no = clean(o.order_no)?.replace(/\D/g, '') || null;
   const p = clean(o.phone_last4)?.replace(/\D/g, '');
   r.phone_last4 = p && p.length >= 4 ? p.slice(-4) : null;
-  for (const f of ['address', 'tech_address', 'symptom', 'result']) r[f] = clean(o[f]);
+  for (const f of ['address', 'tech_address', 'symptom', 'action', 'remark']) r[f] = clean(o[f]);
+  r.remark_tab = o.remark_tab === true || !!r.remark;
   r.amount = parseAmount(o.amount);
   if (r.screen_type === 'order' && r.amount === 0) r.amount = null;
   // 교차 확인 (무료 OCR 경로와 같은 기준): 걸리면 노란 칸

@@ -200,7 +200,8 @@ export function cleanAddress(text) {
   const raw = String(text || '').split('\n').filter(l => l.trim());
   const note = raw.findIndex(l => /오\s*[늘능].{0,4}\d|남\s*[음을]\s*[)）]|\d\s*\/\s*3\s*회|\d\s*회\s*\S{1,4}\s*[)）]/.test(l));
   const lines = (note >= 0 ? raw.slice(0, note) : raw).map(cleanAddrLine).filter(Boolean);
-  let s = fixBrands(lines.join('')).replace(/\s{2,}/g, ' ').trim();
+  // 화면은 글자 단위로 줄이 바뀌지만 숫자 중간에서는 안 끊김 → '13' + '1층'처럼 숫자끼리 만나면 원래 띄어쓰기가 있던 자리
+  let s = fixBrands(lines.reduce((a, b) => a + (/\d$/.test(a) && /^\d/.test(b) ? ' ' : '') + b, '')).replace(/\s{2,}/g, ' ').trim();
   // 바로 아래 "기사 입력 주소 ▼ (오늘 3/3회 남음)" 줄이 딸려 들어온 경우: 업무폰 화면 고정 문구라 거기서 자름
   // 길찾기 버튼 테두리가 줄 끝에 자음·모음 한 글자나 '호는/호홍'으로 붙음
   s = s.replace(/\s*[ㄱ-ㅎㅏ-ㅣ]+$/, '').replace(/(\d호)[가-힣]$/, (m, a) => (/[실옆앞내]$/.test(m) ? m : a));
@@ -764,7 +765,7 @@ export function parsePaymentScreen(lines) {
   const numOf = re => { const l = lines.find(x => re.test(x.text)); const n = l?.text.replace(/^.*?[:：]/, '').match(RE_NUM); return n ? toWon(n[0]) : null; };
   const supply = numOf(/공\s*급\s*가\s*액/), tax = numOf(/(?<!부\s*가\s*)세\s*액/);
   if (amount != null && supply && tax && supply + tax !== amount) unsure.push('amount');
-  return { screen_type: 'payment', order_no, address: null, phone_last4: null, symptom: null, result: null, amount, unsure };
+  return { screen_type: 'payment', order_no, address: null, phone_last4: null, symptom: null, amount, unsure };
 }
 
 /* ---------- 완료 입력 화면 ("Step 1. 완료 입력") ---------- */
@@ -837,7 +838,7 @@ export function parseCompleteScreen(lines) {
   }
   return {
     screen_type: 'complete', order_no, address: null, phone_last4: null, symptom: null,
-    result: actionFromLine(lines), amount: null,
+    action: actionFromLine(lines), amount: null,
   };
 }
 
@@ -908,7 +909,7 @@ export function parseOrderScreen(lines) {
     phone_last4: findPhoneLast4(lines),
     tech_address: findTechAddress(lines),
     symptom: findSymptom(lines),
-    result: null,
+    remark: null,
     amount: null,
   };
   if (r.order_no && lines.some(l => RE_ADDR_LABEL.test(l.text))) r.screen_type = 'order';
@@ -949,7 +950,7 @@ export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
   if (!symptom) return symptom;
   // 분류명 뒤에 붙는 잡음 자르기: 한글·영어·숫자·'/'·괄호가 아닌 글자(~ … | · — 등)가 나오면 거기서 끝
   let base = String(symptom).replace(/^[^\p{L}\p{N})]+/u, '');
-  const cut = base.search(/[^\p{L}\p{N}\/()\s,.+\-&]/u); // 쉼표·점은 상담원이 실제로 쓰는 글자("엑셀,한글 문제")
+  const cut = base.search(/[^\p{L}\p{N}\/()\s,.+\-&=]|=(?![가-힣])/u); // 쉼표·점은 상담원이 실제로 쓰는 글자("엑셀,한글 문제")
   if (cut > 0) base = base.slice(0, cut);
   base = base.replace(/(\s+[A-Za-z]{1,2})+\s*$/, ''); // 끝에 떨어져 붙은 영어 한두 글자("L") 제거
   const parts = base.split('/').map(t => t.trim()).filter(Boolean);
@@ -1124,3 +1125,100 @@ export function rereadLeft(text) {
 
 // 두 글자열이 얼마나 다른지 (0 = 같음, 1 = 전혀 다름)
 export const textDiff = (a, b) => (a && b ? alignTo(a, b).dist / Math.max([...a].length, [...b].length) : 1);
+
+/* ---------- 비고내역 표 ----------
+   줄 가운데 높이들(ys)을 접수번호 높이들(cs)에 나눔: 번호는 자기 줄들의 한가운데에 놓이므로, 가운데가 가장 잘 맞는 나누기를 고름.
+   반환: 줄마다 몇 번째 접수번호의 것인지. 번호가 없으면 null */
+export function splitRows(ys, cs) {
+  const n = ys.length, k = cs.length;
+  if (!k || k > n) return null;
+  const cost = (a, b, j) => Math.abs((ys[a] + ys[b - 1]) / 2 - cs[j]);
+  const D = Array.from({ length: k + 1 }, () => new Array(n + 1).fill(Infinity)), P = D.map(r => [...r]);
+  D[0][0] = 0;
+  for (let j = 1; j <= k; j++) for (let b = j; b <= n; b++) for (let a = j - 1; a < b; a++) {
+    const c = D[j - 1][a] + cost(a, b, j - 1);
+    if (c < D[j][b]) { D[j][b] = c; P[j][b] = a; }
+  }
+  const out = new Array(n); let b = n;
+  for (let j = k; j > 0; j--) { const a = P[j][b]; for (let i = a; i < b; i++) out[i] = j - 1; b = a; }
+  return out;
+}
+
+// 비고 한 줄 합치기. kor/eng: 읽을 때마다의 글자 목록 [{t, x0, x1}] (가로 위치는 글자 높이 = 1), gaps: 화면에서 실제로 빈 곳의 가운데 위치
+//  1) 한글 엔진 다섯 번 가운데 넷 이상이 같은 자리에서 같게 읽은 한글을 '확실한 한글'로 놓음
+//     (영어 자리를 한글로 잘못 읽으면 읽을 때마다 다름: power의 r → 히·한·안)
+//  2) 그 사이 토막(숫자·영어·기호)은 한글 엔진 값을 기본으로 하고, '/'로 나눈 조각마다 영어 엔진이 영어로 거듭 읽었을 때만 바꿈
+const RE_TOK = /^[A-Za-z0-9.+\-#&]+$/;
+export function mergeRemark(kor, eng, width, gaps = []) {
+  const isH = c => /^[가-힣]$/.test(c), mid = s => (s.x0 + s.x1) / 2;
+  const med = a => [...a].sort((p, q) => p - q)[a.length >> 1];
+  const top = a => { const m = new Map(); a.forEach(t => m.set(t, (m.get(t) || 0) + 1)); return [...m].sort((p, q) => q[1] - p[1])[0] || ['', 0]; };
+  kor = kor.filter(k => k.length); eng = eng.filter(k => k.length);
+  if (!kor.length) return { text: null, unsure: false };
+  const slots = [];
+  kor.forEach((k, i) => k.filter(s => isH(s.t)).forEach(s => {
+    const q = slots.filter(z => !z.by.has(i) && Math.abs(z.x - mid(s)) < 0.42).sort((a, b) => Math.abs(a.x - mid(s)) - Math.abs(b.x - mid(s)))[0];
+    if (q) { q.by.add(i); q.v.push(s); q.x = q.v.reduce((a, b) => a + mid(b), 0) / q.v.length; } else slots.push({ x: mid(s), v: [s], by: new Set([i]) });
+  }));
+  for (const z of slots) { [z.t, z.n] = top(z.v.map(s => s.t)); z.x0 = med(z.v.map(s => s.x0)); z.x1 = med(z.v.map(s => s.x1)); z.w = z.x1 - z.x0; }
+  // 줄 끝에 걸린 좁은 한글("대입"의 입 = g): 영어 엔진은 같은 자리를 같은 영어로 읽음
+  const wide = med(slots.map(z => z.w)) || 0.8;
+  const engAt = z => top(eng.map(e => e.filter(s => /[a-zA-Z]/.test(s.t) && Math.abs(mid(s) - z.x) < 0.35).map(s => s.t).pop()).filter(Boolean));
+  const need = Math.ceil(kor.length * 0.7);
+  const han = slots.filter(z => z.n >= need && !(z.x1 > width - 0.45 && z.w < wide * 0.86 && /[a-z]/.test(engAt(z)[0]) && engAt(z)[1] >= eng.length * 0.6)).sort((a, b) => a.x - b.x);
+  let unsure = false;
+  const piece = (a, b, first, last) => {
+    const get = ls => ls.map(k => k.filter(s => mid(s) > a && mid(s) < b).map(s => s.t).join(''));
+    const trim = t => { if (last) t = t.replace(/[|ㅣ｜\]\[{}'"`“”‘’;,ㆍ·^_]+$/, ''); if (first) t = t.replace(/^[|ㅣ'"`“”‘’:;,.ㆍ·^\]]+(?=.)/, ''); return t; };
+    const K = get(kor).map(trim), [k0, kn] = top(K);
+    if (!k0 && kn >= need) return '';
+    const hangul = K.filter(t => /[가-힣]/.test(t)).length >= kor.length * 0.5;
+    // 영어 엔진은 맨 앞뒤의 '/'를 [ J l ( 1 로 읽는 일이 많음 → 한글 엔진이 '/'로 읽었으면 그것으로
+    const E = get(eng).map(t => { t = trim(t); if (/^\//.test(k0) && !/^\//.test(t)) t = t.replace(/^[\[({JlI|]?/, '/'); if (/\/$/.test(k0) && !/\/$/.test(t)) t = t.replace(/[\])}\[JlI|]?$/, '/'); return t; });
+    // 영어 조각이 진짜 영어인지: 숫자로도 보이는 글자(I l O S B Z)뿐이면 아님
+    const real = t => RE_TOK.test(t) && /[A-Za-z]/.test(t) && !/^[IlOoSBZ0-9.\-+]+$/.test(t);
+    const word = t => (t.match(/[A-Za-z]{3,}/g) || []).join('').length;
+    if (hangul && kn < need) { // 한글인지 영어인지도 갈리는 자리: 세 글자 넘는 영어를 거듭 읽었을 때만 영어
+      const [e0, en] = top(E.map(t => t.replace(/[^A-Za-z0-9\/().,+\-]/g, '').replace(/\/$/, '')).filter(t => word(t) >= 3));
+      if (en >= 2) return e0;
+      const long = E.map(t => t.match(/^\/?(?:[A-Za-z0-9.]+\/)*[A-Za-z0-9.]{3,}/)?.[0]).filter(t => t && word(t) >= 3); if (long.length >= eng.length * 0.6) { unsure = true; return top(long)[0]; }
+      unsure = true; return k0;
+    }
+    const n = (k0.match(/\//g) || []).length, same = E.filter(t => (t.match(/\//g) || []).length === n).map(t => t.split('/'));
+    const ks = K.filter(t => (t.match(/\//g) || []).length === n).map(t => t.split('/'));
+    if (same.length < 2) {
+      if (kn < kor.length * 0.6) unsure = true;
+      return k0.replace(/[^0-9A-Za-z\/().,+\-?%#~:=*&!@가-힣]/g, '');
+    }
+    return k0.split('/').map((_, i) => {
+      const [k, m] = top(ks.map(t => t[i])), parts = k.match(/^([(\[]?)(.*?)(\)?)$/s);
+      const es = same.map(t => t[i].replace(/^[(\[]+|[)\]|]+$/g, '').replace(/^([12])th$/i, '$1tb')), [e, en] = top(es.filter(real));
+      // 한글 엔진이 한결같으면(88, 7) 영어 엔진도 한결같아야(8g) 바꿈. (1th·2th는 1tb·2tb의 오독: b와 h)
+      if (e && es.filter(real).length >= Math.max(2, same.length * 0.6) && (m < need || en >= eng.length * 0.75)) {
+        if (en < 2) unsure = true;
+        return (parts[1] ? '(' : '') + e + parts[3];
+      }
+      if (m < kor.length * 0.6 && /\S/.test(k)) unsure = true;
+      return k.replace(/[^0-9A-Za-z().,+\-?%#~:=*&!@가-힣]/g, '');
+    }).join('/');
+  };
+  const space = (a, b) => gaps.some(g => g > a && g < b);
+  let out = '', x = -1, prev = null;
+  for (const z of han) {
+    const p = piece(x, prev ? Math.max(z.x0, prev.x + 0.2) : z.x0, !prev, false);
+    if (!p && prev && space(prev.x, z.x)) out += ' ';
+    out += p + z.t; x = Math.min(z.x1, z.x + 0.5); prev = z;
+  }
+  out += piece(x, width + 1, !prev, true);
+  return { text: out.trim() || null, unsure, han: han.map(z => z.t + z.n + ':' + z.x.toFixed(1) + '/' + z.w.toFixed(2)).join(' ') };
+}
+
+// 줄 잇기: 화면 폭 때문에 글자 단위로 끊긴 것이라 그대로 붙임. 날짜가 줄 끝에서 끊긴 곳("2026-12-" + "19")은 빼기표를 되살림
+export function joinRemark(lines) {
+  let s = '';
+  for (const l of lines.filter(Boolean)) {
+    if (/^\d{2}(?!\d)/.test(l)) s = s.replace(/(20\d\d-[01]\d)(?:-?1?|\.)$/, '$1-');
+    s += l;
+  }
+  return s || null;
+}

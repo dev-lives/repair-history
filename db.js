@@ -78,3 +78,16 @@ const sortKey = r => (r.visit_date ? Date.parse(r.visit_date + 'T12:00:00') : r.
 function sortRecords(list) {
   return list.sort((a, b) => sortKey(b) - sortKey(a));
 }
+
+// 예전 '처리결과'(result) 칸을 없애고 '비고'(remark)로 바꿈 (2026.12.24). 이미 저장된 처리결과는 버리지 않고 옮김:
+// 조치내역이 비어 있으면 조치내역으로(완료 화면의 '조치내용'이 들어 있던 칸), 이미 있으면 비고 앞에 붙임
+export function migrateRecord(r) {
+  if (!('result' in r)) return false;
+  const v = String(r.result ?? '').trim(); delete r.result;
+  if (v && !r.action) r.action = v;
+  else if (v && r.action !== v && !String(r.remark || '').includes(v)) r.remark = r.remark ? v + ' ' + r.remark : v;
+  return true;
+}
+export async function migrateAll() {
+  for (const r of await allRecords()) if (migrateRecord(r)) await saveRecord(r);
+}

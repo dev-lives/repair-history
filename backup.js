@@ -1,5 +1,5 @@
 // 백업(JSON 파일 만들기 → 메일 첨부 공유) / 복원(JSON 파일 읽어서 합치기)
-import { allRecords, findByOrderNo, saveRecord } from './db.js';
+import { allRecords, findByOrderNo, saveRecord, migrateRecord } from './db.js';
 
 const pad = n => String(n).padStart(2, '0');
 const stamp = (d = new Date()) =>
@@ -53,6 +53,7 @@ export async function restoreFromFile(file) {
 
   for (const inc of data.records) {
     const { id, ...rec } = inc; // 기기마다 id가 다를 수 있으니 버림
+    migrateRecord(rec); // 예전 백업의 '처리결과' 옮기기
     const cur = (rec.order_no && await findByOrderNo(rec.order_no))
              || (!rec.order_no && byCreated.get(rec.created_at)) || null;
     if (!cur) { await saveRecord(rec); added++; continue; }

@@ -125,7 +125,7 @@ const COLS = [
   ['주소 확인', 8, r => (r.address ? (r.address_ok ? '확인됨' : '확인 안 됨') : '')],
   ['기사 입력 주소', 24, r => r.tech_address || ''],
   ['증상', 28, r => r.symptom || ''],
-  ['처리결과', 28, r => r.result || ''],
+  ['비고', 40, r => r.remark || ''],
   ['조치내역', 22, r => r.action || ''],
   ['매출', 11, r => salesOf(r), true],
   ['부가세', 10, r => (r.vat ?? (salesOf(r) != null && r.amount != null ? r.amount - salesOf(r) : null)), true],

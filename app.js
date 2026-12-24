@@ -1,7 +1,7 @@
 import { saveRecord, getRecord, findByOrderNo, searchByLast4,
-         deleteRecord, allRecords, searchByOrderNo } from './db.js';
+         deleteRecord, allRecords, searchByOrderNo, migrateAll } from './db.js';
 import { prepareImage } from './image.js';
-import { verifyAddress, splitAddress } from './juso.js';
+import { verifyAddress, splitAddress, editDist } from './juso.js';
 import { checkPhoto, MIN_PX, MIN_SHARP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
@@ -15,20 +15,20 @@ import { reportMonths, monthData, buildMonthReport, shareReport, downloadFile, s
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
-const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'result', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
+const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'remark', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
 const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
-  tech_address: '기사 입력 주소', call_type: '콜 구분', result: '처리결과', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모', settle_seen: '정산일' };
+  tech_address: '기사 입력 주소', call_type: '콜 구분', remark: '비고', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모', settle_seen: '정산일' };
 // 새로 읽은 값이 기존 값을 덮어쓰는 항목 (나머지는 빈 칸일 때만 채움)
-const OVERWRITE = new Set(['tech_address', 'result', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
+const OVERWRITE = new Set(['tech_address', 'remark', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
 const MONEY = new Set(['sales', 'vat', 'amount', 'material']);
 
 // 취소된 오더인지 (예전 기록은 status만 'canceled'일 수 있음)
 const isCanceledRec = r => r.canceled === true || r.status === 'canceled';
-// 상태: 취소 표시가 우선, 그다음 처리결과·금액이 있으면 완료
+// 상태: 취소 표시가 우선, 그다음 조치내역·금액이 있으면 완료 (비고는 방문 전에도 적으므로 상태를 바꾸지 않음)
 function computeStatus(r) {
   if (r.canceled) return 'canceled';
-  return r.result || r.amount != null ? 'complete' : 'received';
+  return r.action || r.amount != null ? 'complete' : 'received';
 }
 
 const settings = {
@@ -317,7 +317,7 @@ async function handleImage(file) {
   if (!error && used !== 'claude') {
     let n = 0;
     const fix = (o, k) => { if (o?.[k]) { const r = applyLearned(o[k]); o[k] = r.text; n += r.n; } };
-    for (const k of ['address', 'symptom', 'result']) fix(extracted, k);
+    for (const k of ['address', 'symptom', 'remark', 'action']) fix(extracted, k);
     for (const r of extracted.rows || []) fix(r, 'action');
     extracted.learned_n = n;
   }
@@ -406,7 +406,7 @@ async function renderRevisit() {
   if (!hits.length) return;
   const both = hits.some(x => x.phone && x.addr);
   const line = ({ r, phone, addr }) => {
-    const what = [r.symptom, r.result || r.action].filter(Boolean).map(esc).join(' → ');
+    const what = [r.symptom, r.action || r.remark].filter(Boolean).map(esc).join(' → ');
     const tag = phone && addr ? '' : phone ? ' <i>같은 뒤4·다른 주소</i>' : ' <i>같은 건물·다른 번호</i>';
     return `<li><b>${shortDate(r)}</b> ${what || '(내용 없음)'}${r.amount != null ? ' · ' + won(r.amount) : ''}${tag}${r.memo ? `<br><span>📝 ${esc(r.memo)}</span>` : ''}</li>`;
   };
@@ -425,12 +425,19 @@ const ADDR_OK = new Set(['verified', 'corrected']);
 // 정산 화면에서 온 주소인지: 출처 표시가 settle이거나, 예전 버전처럼 표시가 없고 시·도 없이 도로명부터 시작하는 주소
 const SIDO = /^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남|제주)/;
 function settleLikeAddr(r) { return r.address_src === 'settle' || (!r.address_src && !SIDO.test((r.address || '').trim())); }
+// 같은 비고를 다시 읽은 것인지: 숫자가 모두 같고 글자가 몇 개만 다름
+function sameRemark(a, b) {
+  const n = s => String(s || '').replace(/\s/g, ''), d = s => n(s).replace(/\D/g, ''), x = n(a), y = n(b);
+  return !!x && !!y && d(x) === d(y) && Math.abs(x.length - y.length) <= 2 && editDist(x, y) <= Math.max(1, Math.floor(x.length * 0.12));
+}
 function overwrite(existing, incoming) {
   const out = { ...existing };
   for (const k of FIELDS) {
     if (empty(incoming[k])) continue;
     // 정산 화면에서 들어왔던 주소(예전 버전)는 접수 화면 주소로 항상 바꿈 — 주소 기준은 접수 화면
     if (k === 'address' && !empty(existing.address) && existing.address_ok && !settleLikeAddr(existing) && !ADDR_OK.has(incoming.address_status)) continue;
+    // 비고: 회사 화면이 원본이라 새로 찍은 글로 바꿈(기사가 뒤에 덧붙여 적음). 단, 같은 글을 무료 OCR로 다시 읽은 것이면 고쳐 둔 기존 글을 지킴
+    if (k === 'remark') { if (!(pending?.engine !== 'claude' && sameRemark(existing.remark, incoming.remark))) out.remark = incoming.remark; continue; }
     if ((incoming.unsure || []).includes(k) && !empty(existing[k])) continue;
     // 정산 표에서 들어온 금액(매출·부가·자재·처리금액)은 접수·결제 화면에서 읽은 금액으로 덮지 않음 (검수 2026.12.15)
     if (MONEY.has(k) && existing.amount_src === 'settle' && !empty(existing[k])) continue;
@@ -463,7 +470,14 @@ function updateNotice(error) {
       msgs.push(`주소의 ${ex.address_building ? '건물 이름' : '도로명'}을 실제 주소 자료에 맞게 고쳤어요. (읽은 글자: ${ex.address_read})`);
     if (pending.target?.address_ok && f.address.value === pending.target.address && !empty(ex.address) && ex.address !== pending.target.address)
       msgs.push('새로 읽은 주소가 확인되지 않아서 기존 주소를 그대로 뒀어요.');
-    const names = { order_no: '접수번호', address: '주소', amount: '처리금액' };
+    const names = { order_no: '접수번호', address: '주소', amount: '처리금액', phone_last4: '전화 뒤 4자리', remark: '비고' };
+    if (ex.remark_tab) {
+      const was = pending.target?.remark;
+      if (!ex.remark) msgs.push('비고내역 화면인데 비고 글을 못 찾았어요. 비어 있지 않다면 직접 적어 주세요.');
+      else if (was && f.remark.value === was && was !== ex.remark) msgs.push('비고는 전에 저장한 글과 같은 내용이라 그대로 뒀어요.');
+      else if (was && was !== f.remark.value) msgs.push(`비고를 새로 찍은 글로 바꿨어요. (전: ${was})`);
+      else if (!was) msgs.push('비고내역의 글을 비고 칸에 넣었어요.');
+    }
     const u = [...(pending.unsure || [])].map(k => names[k] || k);
     if (u.length) msgs.push(`노란 칸(${u.join(', ')})은 확인이 필요해요.` +
       (pending.unsure.has('address') ? (ex.address_status === 'error' ? ' 주소 확인 서버에 연결하지 못했어요.' : ' 주소가 실제 주소로 확인되지 않았어요.') : ''));
@@ -504,7 +518,7 @@ function readForm() {
   return out;
 }
 
-// 기존 기록 + 새 인식값: 빈 칸만 채우고, 처리결과·금액은 새 값 우선
+// 기존 기록 + 새 인식값: 빈 칸만 채우고, 비고·조치·금액은 새 값 우선
 function merge(existing, incoming) {
   const out = { ...existing };
   for (const k of FIELDS) {
@@ -545,7 +559,7 @@ $('#btnSave').onclick = async () => {
   rec.id = await saveRecord(rec);
   // 무료 OCR이 읽은 글자를 사람이 고쳤으면 기억 (다음에 같은 글자를 또 틀리면 자동으로 고침)
   if (pending.mode === 'capture' && pending.engine !== 'claude')
-    for (const k of ['address', 'symptom', 'result']) if (pending.extracted?.[k] && v[k]) learn(pending.extracted[k], v[k]);
+    for (const k of ['address', 'symptom', 'remark', 'action']) if (pending.extracted?.[k] && v[k]) learn(pending.extracted[k], v[k]);
   toast(revived ? '기존 기록에 합치고 정상 접수로 되돌렸어요' : pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
   pending = null;
   // 저장 후에는 첫 화면(검색)으로. 방금 저장한 기록이 최근 기록 맨 위에 보임
@@ -702,7 +716,8 @@ function itemHTML(r) {
     <div class="top"><span>${shortDate(r)} · ${esc(r.phone_last4 || '----')} · #${esc(r.order_no || '')}${r.call_type ? `<span class="callbadge">${esc(r.call_type)}콜</span>` : ''}</span>${STATUS_BADGE[r.status] || ''}</div>
     <div class="addr">${esc(r.address || '(주소 없음)')}</div>
     ${r.tech_address ? `<div class="muted">기사 입력: ${esc(r.tech_address)}</div>` : ''}
-    <div class="muted">${esc(r.symptom || '')}${r.result ? ' → ' + esc(r.result) : ''}${r.action ? ' · 조치 ' + esc(r.action) : ''}${money ? ' · ' + money : ''}</div>
+    <div class="muted">${esc(r.symptom || '')}${r.action ? ' · 조치 ' + esc(r.action) : ''}${money ? ' · ' + money : ''}</div>
+    ${r.remark ? `<div class="muted remark">비고 ${esc(r.remark)}</div>` : ''}
   </div>`;
 }
 
@@ -768,7 +783,7 @@ const SHEET = [
   ['방문', 'c-date', r => (r.visit_date ? mdd(r.visit_date + 'T00:00:00') : ''), r => r.visit_date || ''],
   ['접수번호', 'c-no', r => esc(r.order_no || ''), r => Number(r.order_no) || 0],
   ['주소', 'c-addr', r => esc(r.address || ''), r => r.address || ''],
-  ['조치', 'c-act', r => esc(r.action || r.result || r.symptom || ''), r => r.action || r.result || r.symptom || ''],
+  ['조치', 'c-act', r => esc(r.action || r.symptom || ''), r => r.action || r.symptom || ''],
   ['콜', 'c-call', r => esc(r.call_type || ''), r => r.call_type || ''],
   ['매출', 'c-n', r => num(salesOf(r)), r => salesOf(r) ?? -1],
   ['자재', 'c-n', r => num(r.material), r => r.material ?? -1],
@@ -923,7 +938,7 @@ async function renderDetail(id) {
     toast('취소로 표시했어요');
     backToHome();
   };
-  // 취소 → 정상 접수로 되돌리기: 처리결과·금액이 있으면 '완료', 없으면 '접수'로. 상세 화면에 그대로 머물러 바뀐 상태를 보여 줌
+  // 취소 → 정상 접수로 되돌리기: 조치내역·금액이 있으면 '완료', 없으면 '접수'로. 상세 화면에 그대로 머물러 바뀐 상태를 보여 줌
   if ($('#btnRestore')) $('#btnRestore').onclick = async () => {
     r.canceled = false;
     r.status = computeStatus(r);
@@ -1473,7 +1488,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.24-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.24-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -1583,6 +1598,8 @@ show('viewHome'); // 아래 메뉴 '홈' 표시
       localStorage.setItem('mig_settle_seen', '1');
     }
   } catch {}
+  // 예전 '처리결과' 칸 → 조치내역·비고로 옮김 (한 번)
+  try { if (!localStorage.getItem('mig_remark')) { await migrateAll(); localStorage.setItem('mig_remark', '1'); } } catch {}
   refreshHome();
 })();
 navigator.storage?.persist?.(); // 브라우저가 저장 데이터를 임의로 지우지 않도록 요청
