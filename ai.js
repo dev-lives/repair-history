@@ -35,7 +35,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 안 보이거나 흐린 값은 null.
 
 [단건] 형식:
-{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","action":null,"remark":null,"remark_tab":false,"amount":null,"table_codes":[]}
+{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","action":null,"remark":null,"remark_tab":false,"done_tab":false,"visit_date":null,"amount":null,"table_codes":[]}
 
 [단건] 규칙:
 - screen_type: 상단에 "오더 정보 : 숫자"가 있는 접수 화면이면 "order",
@@ -73,7 +73,9 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
   여러 줄이면 화면 폭 때문에 글자 단위로 끊긴 것이므로 공백 없이 이어붙인다 ("…/2202026-12-" + "01" → "…/2202026-12-01"). 다른 접수번호의 줄은 넣지 않는다. 비고가 비어 있으면 null.
 - 비고 표의 접수번호도 위쪽 "오더 정보"와 같은 번호이므로, 위쪽 번호가 액정 금·반사로 안 보이면 이 번호를 order_no로 쓴다.
 - 비고내역이 켜져 있으면 오더내역 표가 없으므로 amount는 null, table_codes는 [].
-- 접수 화면에서 action은 null. amount는 위 오더내역 규칙으로만 넣는다.
+- done_tab: 그 탭들 가운데 "완료내역"이 파랗게 켜져 있으면 true, 아니면 false. 이 화면도 screen_type은 "order"다 (표 머리줄에 "조치내용"이 있어도 "complete"가 아니다).
+- done_tab이 true이면 그 아래 "방문일 | 증상 | 조치내용" 표에서 action = 조치내용 칸 글자 그대로(여러 줄이면 공백 없이 이어붙임), visit_date = 방문일(YYYY-MM-DD, "2026-12-" + "12"처럼 두 줄로 끊김). 줄이 여럿이면 방문일이 가장 최근인 줄. 이때 amount는 null, table_codes는 [].
+- done_tab이 false이면 action과 visit_date는 null. amount는 위 오더내역 규칙으로만 넣는다.
 
 [공통]
 - 화면 상단의 기사 실적 정보(목표금액, 달성율, 순위 등)는 어떤 항목에도 넣지 않는다.
@@ -160,6 +162,8 @@ export function normalize(o = {}) {
   r.phone_last4 = p && p.length >= 4 ? p.slice(-4) : null;
   for (const f of ['address', 'tech_address', 'symptom', 'action', 'remark']) r[f] = clean(o[f]);
   r.remark_tab = o.remark_tab === true || !!r.remark;
+  r.done_tab = o.done_tab === true;
+  r.visit_date = r.done_tab && /^20\d\d-\d\d-\d\d$/.test(clean(o.visit_date) || '') ? clean(o.visit_date) : null;
   r.amount = parseAmount(o.amount);
   if (r.screen_type === 'order' && r.amount === 0) r.amount = null;
   // 교차 확인 (무료 OCR 경로와 같은 기준): 걸리면 노란 칸

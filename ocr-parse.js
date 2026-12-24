@@ -28,6 +28,16 @@ export function findOrderNo(lines) {
   }
   return null;
 }
+// 예비 접수번호 (라벨 없이 찾음 → 다른 칸이 다 또렷할 때만 바로 씀, ocr.js)
+export function looseOrderNo(lines) {
+  // 액정 금이 라벨을 가려 '오퍼 정보'처럼 읽힌 경우: 같은 줄 오른쪽의 '추가 오더 접수' 버튼이나 '정보 :'로 알아봄 (2026.12.24)
+  for (const l of lines) {
+    if (!/추\s*가\s*오\s*더|오\s*더\s*접\s*수|정\s*보\s*[:：;]/.test(l.text)) continue;
+    const m = l.text.match(/(?<!\d)([5-9]\d{5})(?!\d)/);
+    if (m) return m[1];
+  }
+  return null;
+}
 
 // "010-****-8283", "010=\*^^ 8283", "010- 셔 셔 -9211" 처럼 가운데 가림표가 깨져도
 // 010 뒤에 숫자 없이 이어진 다음 '정확히 4자리' 숫자를 씀 (오른쪽 버튼 쪽 잡음 숫자는 무시)
@@ -215,7 +225,7 @@ export function cleanAddress(text) {
 // "(부평동)"처럼 짝이 맞는 괄호는 남기고, 짝 없는 괄호만 지움
 function cleanAddrLine(line) {
   let s = String(line).replace(/\s{2,}/g, ' ').trim();
-  const JUNK = /^[\s|ㅣ'"`_:：』」{}\[\]\\~^<>·•.,;!?¡]+|[\s|ㅣ'"`_:：』」{}\[\]\\~^<>·•,;!?¡]+$/g;
+  const JUNK = /^[\s|ㅣ'"`_:：』」{}\[\]\\~^<>·ㆍ・•.,;!?¡]+|[\s|ㅣ'"`_:：』」{}\[\]\\~^<>·ㆍ・•,;!?¡]+$/g;
   for (let i = 0; i < 3; i++) {
     const before = s;
     s = s.replace(JUNK, '');
@@ -283,6 +293,8 @@ export function isSettlementScreen(lines) {
   // 접수 화면 아래 오더내역 표에도 '방문·총매출액·부가세'와 날짜가 있어 정산 표로 착각했음 → 접수 화면 표시가 2개 이상이면 아님
   const orderMarks = [RE_ORDER, RE_ADDR_LABEL, /대\s*표\s*전\s*화/, RE_WRITER_ADDR, /기\s*사\s*추\s*가/, RE_SYMPTOM_BTN, /길\s*찾\s*기/].filter(re => lines.some(l => re.test(l.text))).length;
   if (orderMarks >= 2) return false;
+  // 위쪽이 흔들려 라벨이 다 뭉개져도, 오더내역·비고내역·완료내역·상담내역 탭 줄은 접수 화면에만 있음 (2026.12.24)
+  if (hasOrderTabs(lines)) return false;
   const hasTitle = lines.some(l => RE_SETTLE.test(l.text) || /정\s*산\s*결\s*과/.test(l.text));
   const heads = new Set(lines.flatMap(l => l.words.map(w => (w.text.match(/접\s*번|방\s*문|매\s*출|부\s*가|결\s*[재제]/) || [])[0]?.replace(/\s/g, '')).filter(Boolean)));
   const dateLines = lines.filter(l => /(?<!\d)\d{2}[.,]\d{2}[.,]\d{2}(?!\d)/.test(l.text)).length;
@@ -492,7 +504,9 @@ export function joinAction(lines) {
   s = s.split(' ').filter(t => /[가-힣A-Za-z0-9]/.test(t)).join(' ').replace(/^[|_ㅣ.,]+|[|_ㅣ.,]+$/g, '').replace(/(?:\s0{1,6})+$/, '').trim();
   // 부품 이름 자리의 굳어진 오독: "256ssd" → 25655·512550, "…ti외 220" → ti2| 220
   s = s.replace(/\b(128|256|512)\s?5{1,2}[0dD]?(?=[\/\s.]|$)/g, '$1ssd').replace(/(?<=[a-zA-Z0-9]{2})2[|\])](?=\s|$)/g, '외')
-    .replace(/\bR[xXE][tTX](?=\s?\d{4})/g, 'Rtx').replace(/((?:[rR]tx)?\s?[2-5]0[5-9]0t)(?=[외\s\/]|$)/g, '$1i'); // 5060t → 5060ti
+    .replace(/\bR[xXE][tTX](?=\s?\d{4})/g, 'Rtx').replace(/((?:[rR]tx)?\s?[2-5]0[5-9]0t)(?=[외\s\/]|$)/g, '$1i') // 5060t → 5060ti
+    // CPU 이름 "I5-6400(r)": 대문자 I가 1로 읽히거나 빠짐, (r)의 여는 괄호가 빠짐
+    .replace(/(^|[\/\s])[1l|]?([3579])-(\d{4,5}[a-zA-Z]{0,2})(?=[(\/\s]|$)/g, '$1I$2-$3').replace(/(\d{1,4}[gG]?)r\)/g, '$1(r)');
   return s || null;
 }
 
@@ -774,7 +788,15 @@ const RE_COMPLETE = /완\s*료\s*입\s*력/;
 const RE_ACTION = /조\s*치\s*내\s*용/;
 const RE_ORDER_NO_ROW = /접\s*수\s*번\s*호/;
 
+// 화면 아래 탭 줄(오더내역·비고내역·완료내역·SMS내역·상담내역). 접수 화면에만 있음
+export function hasOrderTabs(lines) {
+  return lines.some(l => (l.text.replace(/\s/g, '').match(/오더내역|비고내역|완료내역|SMS내역|상담내역/g) || []).length >= 2);
+}
+
 export function isCompleteScreen(lines) {
+  // 접수 화면에서 완료내역 탭을 누르면 표 머리줄에 '조치내용'이 나옴 → 완료 입력 화면이 아님 (2026.12.24: 접번·전화·주소가 다 비던 문제)
+  if (!lines.some(l => RE_COMPLETE.test(l.text)) && (hasOrderTabs(lines)
+    || [RE_ORDER, RE_ADDR_LABEL, /대\s*표\s*전\s*화/, RE_WRITER_ADDR, /기\s*사\s*추\s*가/, RE_SYMPTOM_BTN, /길\s*찾\s*기/].filter(re => lines.some(l => re.test(l.text))).length >= 2)) return false;
   return lines.some(l => RE_COMPLETE.test(l.text)) || lines.some(l => RE_ACTION.test(l.text));
 }
 

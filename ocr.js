@@ -3,7 +3,7 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
+         looseOrderNo, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, rereadMoney, rereadLeft, textDiff } from './ocr-parse.js';
 
@@ -188,7 +188,7 @@ function cropEnhance(src, r, scale = 1.5) {
   return p;
 }
 
-let remarkSeen = null; // 방금 읽은 비고 (같은 사진을 명암·크기만 바꿔 다시 읽을 때 씀)
+let doneSeen = null, remarkSeen = null; // 방금 읽은 비고 (같은 사진을 명암·크기만 바꿔 다시 읽을 때 씀)
 let geo = null; // 방금 읽은 정산 표의 문자/조치 경계 (같은 화면 다시 읽을 때 씀)
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
 // hi: 같은 화면을 더 크게 편 캔버스(있으면). 칸을 잘라 다시 읽을 때 여기서 잘라 원본 해상도를 그대로 씀
@@ -332,7 +332,10 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       }
     }
     // 조치 칸: 오더마다 줄을 찾아 한글·영어 엔진으로 읽어 합침 (2026.12.24: 맞은 것 202 → 234/239칸). 못 읽은 줄은 위의 값 그대로
-    const actX = gap ? gap.x : latinEdge != null ? latinEdge - lay.lineH * 0.3 : null;
+    let sep = gap;
+    if (!sep && rows.length >= 2) sep = columnGap(canvas, lay.msg.x0, lay.msg.x1, Math.max(lay.msg.y0, Math.round(rows[0].band.y0)), Math.round(Math.min(lay.msg.y1, rows[rows.length - 1].band.y1)), lay.lineH, true);
+    const actX = sep ? sep.x : latinEdge != null ? latinEdge - lay.lineH * 0.3 : null;
+    if (window.__ocrDebug !== undefined) (window.__sep ||= []).push({ hard, gap, sep, latinEdge, msg: lay.msg, h: lay.lineH, b: rows.map(r => r.band) });
     let clean = null;
     if (hi && canvas.fullWidth && actX != null && !prev?.acts) for (const r of rows) {
       try {
@@ -343,7 +346,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
         if (hard && mean(c) < 0.95) { clean ||= evened(canvas, 0.4); const d = await readCell(clean, box, canvas.width, cutEven, worker, 'act ' + r.order_no); if (mean(d) > mean(c)) c = d; }
         const good = pickCell(c), t = joinAction(good.map(x => x.text));
         if (!t || good.length < c.length || junkAction(t) || !/[가-힣A-Za-z0-9]{2}/.test(t)) continue;
-        const nz = s => (s || '').replace(/[^가-힣A-Za-z0-9]/g, ''); if (nz(r.action).length > nz(t).length && nz(r.action).includes(nz(t))) continue; // 새 방식이 두 줄 중 한 줄을 놓친 경우
+        const nz = s => (s || '').replace(/[^가-힣A-Za-z0-9]/g, ''); const was = nz((r.action || '').replace(/(?:\s+[A-Za-z]{1,2})+$/, '')); if (was.length > nz(t).length && was.includes(nz(t)) && !(sep && !gap && latinEdge != null && latinEdge < sep.x - lay.lineH * 0.4)) continue; // 예전 경계가 문자 칸 쪽으로 물려 있었으면 앞에 붙은 글자는 주소 조각 // 새 방식이 두 줄 중 한 줄을 놓친 경우
         r.action = t; r.action_odd = actionLooksOdd(t) || good.some(x => x.unsure);
       } catch { break; }
     }
@@ -488,9 +491,20 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     }
   }
 
+  // 완료내역 탭이 켜져 있으면: 조치내용(→ 조치내역)과 방문일을 읽음
+  if (rl?.done && rl.top) {
+    result.done_tab = true;
+    if (!doneSeen) doneSeen = await readDone(rl, { canvas, cut, worker });
+  }
+  if (doneSeen) {
+    result.done_tab = true;
+    if (doneSeen.action) { result.action = doneSeen.action; if (doneSeen.unsure) result.unsure.push('action'); }
+    if (doneSeen.visit_date) result.visit_date = doneSeen.visit_date;
+  }
+
   // 비고내역 탭이 켜져 있으면: 이 오더의 비고를 줄마다 잘라 읽음 (같은 사진을 다시 읽는 중이면 앞에서 읽은 것을 그대로)
   if (rl?.active) result.remark_tab = true;
-  if (rl?.active && rl.lines?.length) { const got = await readRemark(rl, { cut, worker, orderNo: result.order_no }); if (got.remark || got.order_no) remarkSeen = got; }
+  if (rl?.active && rl.lines?.length) { const got = await readRemark(rl, { cut, worker, orderNo: result.order_no || looseOrderNo(lines) }); if (got.remark || got.order_no) remarkSeen = got; }
   if (remarkSeen) {
     const got = remarkSeen, set = k => { if (!result.unsure.includes(k)) result.unsure.push(k); };
     result.remark_tab = true;
@@ -612,7 +626,34 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       }
     }
   }
+  if (!result.order_no) {
+    const no = looseOrderNo(lines);
+    if (no && hi && canvas.fullWidth && !result.unsure.length && result.address && result.phone_last4 && (result.symptom || '').length >= 3 && lines.some(l => /수\s*주\s*소\s*[:：]/.test(l.text)) && lines.some(l => /정\s*보\s*[:：]/.test(l.text) && l.text.includes(no))) { result.order_no = no; result.screen_type = 'order'; }
+    else if (no) result.order_no_alt = no;
+  }
   return result;
+}
+
+// 완료내역 표 읽기: 방문일(폭의 0~13%) | 증상(13~44%) | 조치내용(44%~끝)
+async function readDone(rl, { canvas, cut, worker }) {
+  const { L, W, top, end } = rl, y0 = top + W * 0.004, y1 = end - W * 0.008;
+  const c = pickCell(await readCell(canvas, { x0: L + W * 0.425, x1: Math.min(canvas.width, L + W * 0.99), y0, y1 }, W, cut, worker, 'done'));
+  let action = joinAction(c.map(x => x.text)), visit_date = null;
+  if (action && (junkAction(action) || !/[가-힣A-Za-z0-9]{2}/.test(action))) action = null;
+  // 줄 사이가 크게 벌어졌으면 방문이 두 번 이상인 표 → 한 번 보시라고 표시
+  const far = c.some((x, i) => i && x.y - c[i - 1].y > W * 0.075);
+  // 방문일은 "2026-12-" / "12" 두 줄로 나뉨. 세 번 중 두 번 같고 말이 되는 날짜일 때만
+  const seen = [];
+  for (const target of [44, 56, 36]) {
+    await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0', tessedit_char_whitelist: '0123456789-' });
+    const t = (await worker.recognize(cut({ x0: Math.max(0, L), x1: L + W * 0.133, y0, y1 }, target / (W * 0.034)))).data.text;
+    const m = t.replace(/\s+/g, '').match(/(?:^|\D)?(\d{2})-(\d{2})-(\d{2})(?!\d)/);
+    if (m && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31) seen.push(`20${m[1]}-${m[2]}-${m[3]}`);
+  }
+  const d = seen.find((v, i) => seen.indexOf(v) !== i), now = window.__today ? new Date(window.__today) : new Date();
+  if (d && Math.abs(new Date(d) - now) < 400 * 864e5 && new Date(d) - now < 2 * 864e5) visit_date = d;
+  if (window.__ocrDebug !== undefined) (window.__doneDbg ||= []).push({ rl, c, seen });
+  return { action, visit_date, unsure: far || c.some(x => x.unsure) };
 }
 
 // 비고 표 읽기. 표에는 접수번호가 여러 개일 수 있음 → 이 오더 줄만 씀
@@ -816,13 +857,14 @@ function fillFrom(main, other) {
   if (main.screen_type === 'settlement' || main.screen_type !== other.screen_type) return main;
   if (main.order_no && other.order_no && main.order_no !== other.order_no) return main;
   const out = { ...main, unsure: [...(main.unsure || [])] };
-  for (const k of ['order_no', 'address', 'phone_last4', 'symptom', 'remark', 'action', 'amount']) {
+  for (const k of ['order_no', 'address', 'phone_last4', 'symptom', 'remark', 'action', 'visit_date', 'amount']) {
     if (out[k] == null || out[k] === '') {
       out[k] = other[k] ?? out[k];
       if ((other.unsure || []).includes(k)) out.unsure.push(k);
     }
   }
   if (other.remark_tab) out.remark_tab = true;
+  if (other.done_tab) out.done_tab = true;
   if (!out.address_alt && other.address && other.address !== out.address) out.address_alt = other.address;
   return out;
 }
@@ -893,14 +935,23 @@ function remarkLayout(canvas, lines, full) {
   if (W < 300 || L < -W * 0.1 || L + W > w * 1.05) return null;
   const g = (x, y) => d[(Math.min(H - 1, Math.max(0, Math.round(y))) * w + Math.min(w - 1, Math.max(0, Math.round(x)))) * 4];
   const cy = med(ws.map(x => (x.bbox.y0 + x.bbox.y1) / 2));
+  // 화면을 조금 줄여 본 폰은 내용이 화면 폭보다 좁음 → 첫 탭과 끝 탭 글자 자리로 실제 내용 폭을 잼
+  if (full) {
+    const all = tab.l.words, e = all.findIndex(x => /역$/.test(x.text)), a = all.map(x => /^상/.test(x.text)).lastIndexOf(true);
+    if (/^오/.test(all[0].text) && e >= 0 && e < 4 && a > e && /역$/.test(all[all.length - 1].text) && all.length - a < 5) {
+      const mid = (p, q) => (p.bbox.x0 + q.bbox.x1) / 2, m0 = mid(all[0], all[e]), cw = (mid(all[a], all[all.length - 1]) - m0) / 0.8;
+      if (cw > w * 0.7 && cw < w * 0.96) { W = cw; L = Math.max(0, m0 - cw * 0.1); }
+    }
+  }
   // 탭 다섯 칸의 바탕 밝기 (글자보다 바탕이 넓으므로 가운데 값)
   const tone = [0, 1, 2, 3, 4].map(i => { const v = []; for (let y = cy - W * 0.022; y <= cy + W * 0.022; y += 3) for (let x = L + W * (0.2 * i + 0.03); x < L + W * (0.2 * i + 0.17); x += 5) v.push(g(x, y)); return med(v); });
   const others = med([tone[0], tone[2], tone[3], tone[4]]);
   const active = tone[1] < others * 0.75;
   const order = tone[0] < med([tone[1], tone[2], tone[3], tone[4]]) * 0.75; // 오더내역 탭이 켜짐 → 아래 표에 처리금액이 있음
-  if (!active && !order) return { active };
+  const done = tone[2] < med([tone[0], tone[1], tone[3], tone[4]]) * 0.75;   // 완료내역 탭이 켜짐 → 아래 표에 방문일·증상·조치내용이 있음
+  if (!active && !order && !done) return { active };
   // 머리줄(남색 띠): 글자가 없는 오른쪽(폭의 70~95%)이 어두운 구간
-  const paper = active ? others : med([tone[1], tone[2], tone[3], tone[4]]), dark = y => { const v = []; for (let x = L + W * 0.7; x < L + W * 0.95; x += 7) v.push(g(x, y)); return med(v) < paper * 0.72; };
+  const paper = active ? others : done ? med([tone[0], tone[1], tone[3], tone[4]]) : med([tone[1], tone[2], tone[3], tone[4]]), dark = y => { const v = []; for (let x = L + W * 0.7; x < L + W * 0.95; x += 7) v.push(g(x, y)); return med(v) < paper * 0.72; };
   let y = cy + W * 0.02; const lim = Math.min(H, cy + W * 0.12);
   while (y < lim && !dark(y)) y++;
   if (y >= lim) return { active };
@@ -912,8 +963,10 @@ function remarkLayout(canvas, lines, full) {
   if (end - top < W * 0.03) return { active };
   // 글자 줄: 주변보다 훨씬 어두운 점이 있는 가로줄 묶음. 화면 양끝의 검은 테두리는 빼고, 남은 기울기는 머리줄 아래 끝으로 재서 맞춤
   const edge = x => { let yy = Math.round(top - W * 0.02); const mid = (g(x, yy) + paper) / 2; while (yy < top + W * 0.03 && med([-6, -3, 0, 3, 6].map(k => g(x + k, yy))) < mid) yy++; return yy; };
-  const xa = L + W * 0.2, xb = L + W * 0.93; let slope = (edge(xb) - edge(xa)) / (xb - xa); if (Math.abs(slope) > 0.025) slope = 0;
-  if (!active) return { active, order, top, L, W, slope };
+  const xa = L + W * 0.2, xb = L + W * 0.93; let slope = (edge(xb) - edge(xa)) / (xb - xa); if (Math.abs(slope) > 0.045) slope = 0;
+  // 다음 남색 줄의 위치는 오른쪽에서 잰 것 → 비스듬하면 왼쪽 끝은 더 위에서 시작하므로 그만큼 당김 (남색 줄 조각을 글자로 읽던 문제)
+  if (slope) end = Math.max(top + Math.round(W * 0.03), Math.round(end - (L + W * 0.82 - (L + W * 0.55)) * Math.max(0, slope)));
+  if (!active) return { active, order, done, top, end, L, W, slope };
   const x0 = Math.max(0, Math.round(L + W * 0.135)), x1 = Math.min(w, Math.round(L + W * 0.997)), xc = (x0 + x1) / 2;
   const inkAt = yy => { const v = []; for (let x = x0; x < L + W * 0.972; x += 2) v.push(g(x, yy + (x - xc) * slope)); const bg = [...v].sort((p, q) => q - p)[Math.floor(v.length * 0.3)]; return v.filter(q => q < bg * 0.66).length; };
   const out = []; let s = -1;
@@ -975,12 +1028,26 @@ function remarkLayout(canvas, lines, full) {
 
 // 문자 칸과 조치 칸 사이의 빈 세로줄 찾기: 표 전체 높이에서 글자(어두운 점)가 거의 없는 첫 세로 띠. 못 찾으면 null
 // (예전 방식은 한 줄 안의 글자 간격으로 짐작 → 두 칸이 바짝 붙은 폰에서는 섞였음)
-function columnGap(canvas, x0, x1, y0, y1, h) {
+// skipDark: 통째로 어두운 가로줄(비스듬히 찍힌 남색 페이지 번호 띠)은 글자가 아니므로 빼고 셈
+function columnGap(canvas, x0, x1, y0, y1, h, skipDark = false) {
   const e = evened(canvas), W = x1 - x0, H = y1 - y0;
   if (W < h * 6 || H < h * 6) return null;
   const d = e.getContext('2d').getImageData(x0, y0, W, H).data, ink = new Float32Array(W);
-  for (let x = 0; x < W; x++) { let n = 0; for (let y = 0; y < H; y += 2) if (d[(y * W + x) * 4] < 130) n++; ink[x] = n / (H / 2); }
+  const raw = canvas.getContext('2d').getImageData(x0, y0, W, H).data, all = []; for (let i = 0; i < raw.length; i += 4 * 997) all.push(raw[i]); all.sort((a, b) => a - b); const paper = all[all.length >> 1];
+  const ys = []; for (let y = 0; y < H; y += 2) { if (skipDark) { const v = []; for (let x = 0; x < W; x += 7) v.push(raw[(y * W + x) * 4]); v.sort((a, b) => a - b); if (v[v.length >> 1] < paper * 0.65) continue; } ys.push(y); }
+  for (let x = 0; x < W; x++) { let n = 0; for (const y of ys) if (d[(y * W + x) * 4] < 130) n++; ink[x] = n / ys.length; }
   const lim = 0.012;
+  if (skipDark) { // 보통 표: 오른쪽에 글자가 이어지는 빈 띠 가운데 가장 넓은 것 (두 칸 사이는 한 줄 높이의 절반 안팎으로 비어 있음)
+    let best = null;
+    for (let x = Math.round(h * 3); x < W * 0.8; x++) {
+      if (ink[x] >= lim * 0.6) continue;
+      let e2 = x; while (e2 < W && ink[e2] < lim * 0.6) e2++;
+      let after = 0; const n = Math.round(h * 1.2); for (let k = e2; k < Math.min(W, e2 + n); k++) after += ink[k];
+      if (e2 - x >= Math.max(8, h * 0.28) && after / n > 0.015 && (!best || e2 - x > best.w)) best = { x: Math.round(x0 + (x + e2) / 2), w: e2 - x };
+      x = e2;
+    }
+    return best;
+  }
   for (let x = Math.round(h * 3); x < W * 0.75; x++) {
     if (ink[x] >= lim) continue;
     let e2 = x; while (e2 < W && ink[e2] < lim) e2++;
@@ -999,6 +1066,7 @@ async function readPhoto(worker, bmp, onStatus) {
   const flat = hi && shrink(hi, 1300);
   if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
   let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
+  const first = best;
   if (best && isFull(best)) return best;
   // 1-1) 폈는데도 덜 읽혔으면 명암을 고르게 해서 한 번 더 (흐린 화면·깨진 액정·한쪽만 밝은 화면)
   //  - 보통 화면은 아래 2)·3)이 더 잘 맞으므로, 무슨 화면인지 못 알아봤거나 특수 표일 때만
@@ -1017,6 +1085,9 @@ async function readPhoto(worker, bmp, onStatus) {
     const again = await readCanvas(worker, detailCanvas(bmp), onStatus);
     best = combine(best, again);
   }
+  // 끝까지 접수번호를 못 읽었으면 라벨 없이 찾은 번호를 씀 (노란 칸)
+  const alt = best.order_no_alt || first?.order_no_alt;
+  if (!best.order_no && alt && best.screen_type !== 'settlement' && (best.phone_last4 || best.symptom)) { best.order_no = alt; if (best.screen_type === 'unknown') best.screen_type = 'order'; best.unsure = [...new Set([...(best.unsure || []), 'order_no'])]; }
   return best;
 }
 
@@ -1059,7 +1130,7 @@ export async function extractOcr(file, onStatus) {
   try {
     const worker = await getWorker();
     onStatus?.({ status: 'recognizing text', progress: 0 });
-    remarkSeen = null;
+    remarkSeen = null; doneSeen = null;
     let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const extra = [];
     if (window.__forceSmooth) { const s = await smoothed(bmp, window.__forceSmooth); bmp.close?.(); bmp = s; }

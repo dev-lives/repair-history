@@ -440,6 +440,9 @@ function overwrite(existing, incoming) {
     if (k === 'address' && !empty(existing.address) && existing.address_ok && !settleLikeAddr(existing) && !ADDR_OK.has(incoming.address_status)) continue;
     // 비고: 회사 화면이 원본이라 새로 찍은 글로 바꿈(기사가 뒤에 덧붙여 적음). 단, 같은 글을 무료 OCR로 다시 읽은 것이면 고쳐 둔 기존 글을 지킴
     if (k === 'remark') { if (!(pending?.engine !== 'claude' && sameRemark(existing.remark, incoming.remark))) out.remark = incoming.remark; continue; }
+    if (k === 'visit_date' && !empty(existing.visit_date)) continue; // 방문일은 먼저 저장된 값을 지킴
+    // 완료내역의 조치내용은 정산 표의 조치와 같은 글 → 이미 저장된 글과 한두 글자만 다르면 저장된 쪽을 지킴
+    if (k === 'action' && pending?.engine !== 'claude' && sameRemark(existing.action, incoming.action)) continue;
     if ((incoming.unsure || []).includes(k) && !empty(existing[k])) continue;
     // 정산 표에서 들어온 금액(매출·부가·자재·처리금액)은 접수·결제 화면에서 읽은 금액으로 덮지 않음 (검수 2026.12.15)
     if (MONEY.has(k) && existing.amount_src === 'settle' && !empty(existing[k])) continue;
@@ -472,7 +475,8 @@ function updateNotice(error) {
       msgs.push(`주소의 ${ex.address_building ? '건물 이름' : '도로명'}을 실제 주소 자료에 맞게 고쳤어요. (읽은 글자: ${ex.address_read})`);
     if (pending.target?.address_ok && f.address.value === pending.target.address && !empty(ex.address) && ex.address !== pending.target.address)
       msgs.push('새로 읽은 주소가 확인되지 않아서 기존 주소를 그대로 뒀어요.');
-    const names = { order_no: '접수번호', address: '주소', amount: '처리금액', phone_last4: '전화 뒤 4자리', symptom: '증상', remark: '비고' };
+    const names = { order_no: '접수번호', address: '주소', amount: '처리금액', phone_last4: '전화 뒤 4자리', symptom: '증상', remark: '비고', action: '조치내역' };
+    if (ex.done_tab) msgs.push(ex.action ? (pending.target?.action && f.action.value === pending.target.action ? '조치내역은 이미 저장된 글과 같아서 그대로 뒀어요.' : '완료내역의 조치내용을 조치내역 칸에 넣었어요.') : '완료내역 화면인데 조치내용을 못 찾았어요. 비어 있지 않다면 직접 적어 주세요.');
     if (ex.remark_tab) {
       const was = pending.target?.remark;
       if (!ex.remark) msgs.push('비고내역 화면인데 비고 글을 못 찾았어요. 비어 있지 않다면 직접 적어 주세요.');
@@ -1208,6 +1212,8 @@ $('#btnBatchSave').onclick = async () => {
     const callSet = r.call_type_manual || !!r.call_type;
     const ex = await findByOrderNo(r.order_no);
     let rec;
+    // 완료내역에서 먼저 저장된 조치와 같은 글이면 저장된 쪽을 지킴 (이 화면에서 직접 고친 값은 그대로 반영)
+    if (ex && batch.engine !== 'claude' && r.action === (r.action_read ?? r.action) && sameRemark(ex.action, r.action)) incoming.action = null;
     if (ex) { rec = merge(ex, incoming); merged++; }
     else { rec = { ...incoming, created_at: now }; created++; }
     if (incoming.pay_method) { if (r.pay_guess) rec.pay_guess = true; else delete rec.pay_guess; }
@@ -1490,7 +1496,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.24-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.24-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
