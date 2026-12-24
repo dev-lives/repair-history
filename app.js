@@ -330,7 +330,9 @@ async function handleImage(file) {
   // 주소 확인: 정부 도로명주소 데이터로 "도로명 + 건물번호"가 실제로 있는지 확인, 도로명 오독은 고침
   if (!error && extracted?.address) {
     $('#busyText').textContent = '주소 확인 중…';
-    const v = await verifyAddress(extracted.address);
+    let v = await verifyAddress(extracted.address);
+    // 무료 OCR이 두 방법으로 읽은 주소가 다르고 첫째가 실제 주소로 확인되지 않으면 둘째로도 확인
+    if (v.status === 'unverified' && extracted.address_alt) { const w = await verifyAddress(extracted.address_alt); if (ADDR_OK.has(w.status)) { v = w; extracted.address = extracted.address_alt; } }
     extracted.address_read = extracted.address;
     extracted.address = v.address;
     extracted.address_status = v.status;
@@ -470,7 +472,7 @@ function updateNotice(error) {
       msgs.push(`주소의 ${ex.address_building ? '건물 이름' : '도로명'}을 실제 주소 자료에 맞게 고쳤어요. (읽은 글자: ${ex.address_read})`);
     if (pending.target?.address_ok && f.address.value === pending.target.address && !empty(ex.address) && ex.address !== pending.target.address)
       msgs.push('새로 읽은 주소가 확인되지 않아서 기존 주소를 그대로 뒀어요.');
-    const names = { order_no: '접수번호', address: '주소', amount: '처리금액', phone_last4: '전화 뒤 4자리', remark: '비고' };
+    const names = { order_no: '접수번호', address: '주소', amount: '처리금액', phone_last4: '전화 뒤 4자리', symptom: '증상', remark: '비고' };
     if (ex.remark_tab) {
       const was = pending.target?.remark;
       if (!ex.remark) msgs.push('비고내역 화면인데 비고 글을 못 찾았어요. 비어 있지 않다면 직접 적어 주세요.');
@@ -1488,7 +1490,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.24-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.24-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
