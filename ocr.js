@@ -3,8 +3,8 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         isSettlementScreen, settlementLayout, buildSettlementRows, parsePay,
-         orderAmountRect, moneyFromText, actionLooksOdd, addressNeedsLatin,
+         isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, parsePay,
+         orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, rereadMoney, rereadLeft, textDiff } from './ocr-parse.js';
 
 import { rectifyScreen } from './rectify.js';
@@ -187,11 +187,18 @@ function cropEnhance(src, r, scale = 1.5) {
   return p;
 }
 
+let geo = null; // 방금 읽은 정산 표의 문자/조치 경계 (같은 화면 다시 읽을 때 씀)
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
 // hi: 같은 화면을 더 크게 편 캔버스(있으면). 칸을 잘라 다시 읽을 때 여기서 잘라 원본 해상도를 그대로 씀
 async function readCanvas(worker, canvas, onStatus, hi = null) {
   const hk = hi ? hi.width / canvas.width : 1;
   const cut = (r, scale) => cropEnhance(hi || canvas, { x0: r.x0 * hk, x1: r.x1 * hk, y0: r.y0 * hk, y1: r.y1 * hk }, scale / hk);
+  // 명암을 고른 그림에서 자르기 (특수 표의 조치 칸: 바탕 얼룩을 글자로 읽느라 느려지고 틀리는 것을 막음)
+  let flatInk = null;
+  const cutEven = (r, scale) => {
+    flatInk ||= evened(hi || canvas, window.__inkMin ?? 0.4);
+    return cropEnhance(flatInk, { x0: r.x0 * hk, x1: r.x1 * hk, y0: r.y0 * hk, y1: r.y1 * hk }, scale / hk);
+  };
   // 1차: 화면 전체를 읽어 각 항목의 위치를 찾음
   await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
   let { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
@@ -216,7 +223,9 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
 
   // 정산 표 화면(지난정산·처리실적): 칸별로 잘라 크게 다시 읽고 행으로 묶음
   if (isSettlementScreen(lines)) {
-    const lay = settlementLayout(lines, canvas.width, canvas.height);
+    let lay = settlementLayout(lines, canvas.width, canvas.height);
+    // 같은 화면을 명암만 바꿔 다시 읽는 중이면 칸 위치는 처음 것을 그대로 씀 (글자가 놓인 자리는 같음)
+    const prev = geo && geo.w === canvas.width && geo.h === canvas.height ? geo : null;
     if (!lay) return { screen_type: 'settlement', rows: [] };
     const readCol = async r => {
       const { d, scale } = await crop({ ...r, h: lay.lineH }, 62, '6', true);
@@ -264,24 +273,73 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       return { msg, act, latin: '경계 못 찾음' };
     };
     onStatus?.({ status: 'recognizing text', progress: 0.4 });
-    const col = { left: await readCol(lay.left), amt: await readCol(lay.amt), code: await readCol(lay.code) };
+    // 좁은 문자 칸(코드와 시각이 두 줄로 나뉨)인지: 시각으로 시작하는 줄이 반 넘게
+    const isNarrow = code => {
+      const tl = code.filter(l => /\d{2}\s*[:;]\s*\d{2}/.test(l.text)), alone = tl.filter(l => /^[^\d가-힣]{0,2}\d{2}\s*[:;]\s*\d{2}/.test(l.text.trim()));
+      return tl.length >= 2 && alone.length > tl.length / 2;
+    };
+    let code = await readCol(lay.code);
+    // 특수 표(머리줄이 화면 밖이거나 칸이 좁은 폰)에만 아래 방법들을 씀. 보통 표에 같이 쓰면 잘 읽던 줄이 오히려 흔들림(시험 확인)
+    const hard = !!lay.noHeader || isNarrow(code) || !!prev?.hard;
+    let gap = null;
+    if (hard) {
+      // 표 아래 끝: 페이지 번호(1 2 3)가 있는 남색 띠. 그 아래 글자(폰 메뉴 버튼 등)가 마지막 줄에 섞이지 않게
+      const end = darkBand(canvas, lay.amt.y0 + lay.lineH * 8, lay.lineH);
+      if (end) for (const k of ['left', 'code', 'msg', 'amt', 'pay']) lay[k].y1 = Math.min(lay[k].y1, end);
+      gap = columnGap(canvas, lay.msg.x0, lay.msg.x1, lay.msg.y0, lay.msg.y1, lay.lineH) || prev?.gap || null;
+      if (gap) lay.code = { ...lay.code, x1: gap.x };
+      if (gap || end) code = await readCol(lay.code);
+    }
+    geo = { w: canvas.width, h: canvas.height, gap, hard };
+    if (window.__ocrDebug !== undefined) (window.__gaps ||= []).push([gap, lay.msg, lay.lineH]);
+    // 경계를 찾았으면 두 칸을 따로 잘라 읽음 (문자 = 한글, 조치 = 한글+영어)
+    const readMsgSplit = async (r, x) => {
+      const read = async (w, rr, target) => {
+        await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1', tessedit_char_whitelist: '' });
+        const sc = scaleFor(lay.lineH, target), { data: dd } = await w.recognize((target === 62 ? cutEven : cut)(rr, sc), {}, { blocks: true });
+        return flattenLines(dd.blocks).map(l => ({ y: ((l.bbox.y0 + l.bbox.y1) / 2 - PAD) / sc + rr.y0, text: l.text.trim() })).filter(l => l.text);
+      };
+      const msg = await read(worker, { ...r, x1: x }, 52);
+      if (prev?.acts) return { msg, act: [], latin: '앞에서 읽음' }; // 명암만 바꿔 다시 읽는 중: 조치는 이미 읽었으니 금액·접번만
+      const ar = { ...r, x0: x };
+      try { const act = await read(await getLatinWorker(), ar, 62); return { msg, act, latin: 'ok' }; }
+      catch (e) { return { msg, act: await read(worker, ar, 62), latin: '실패: ' + String(e?.message || e).slice(0, 40) }; }
+    };
+    const col = { left: await readCol(lay.left), amt: await readCol(lay.amt), code, hard, narrow: isNarrow(code) };
     onStatus?.({ status: 'recognizing text', progress: 0.8 });
-    col.pay = await readCol(lay.pay);
+    col.pay = lay.payHidden ? [] : await readCol(lay.pay);
     let latin;
-    ({ msg: col.msg, act: col.act, latin } = await readMsg(lay.msg)); // 문자 칸 → 주소, 조치 칸 → 조치내역
+    ({ msg: col.msg, act: col.act, latin } = gap ? await readMsgSplit(lay.msg, gap.x) : await readMsg(lay.msg)); // 문자 칸 → 주소, 조치 칸 → 조치내역
     if (window.__ocrDebug !== undefined) { window.__ocrDebug = { lay, col }; (window.__cols ||= []).push(col); (window.__lays ||= []).push([canvas.width, canvas.height, lay.pay, lay.amt]); } // 테스트용
     const { rows, missing } = buildSettlementRows(col, lay.lineH);
+    // 조치 칸도 글자가 드문드문이라 칸 전체로 읽으면 줄을 빠뜨림 → 오더 한 줄씩 다시 읽어, 더 많이 읽힌 쪽을 씀
+    if (gap && !prev?.acts) {
+      let aw = null; try { aw = await getLatinWorker(); } catch { /* 영어 데이터를 못 받으면 칸 전체로 읽은 값 */ }
+      if (aw) for (const r of rows) {
+        const rr = { x0: gap.x, x1: lay.msg.x1, y0: Math.max(lay.msg.y0, r.band.y0), y1: Math.min(lay.msg.y1, r.band.y1) };
+        if (rr.y1 - rr.y0 < lay.lineH) continue;
+        await aw.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1', tessedit_char_whitelist: '' });
+        const { data: dd } = await aw.recognize(cutEven(rr, scaleFor(lay.lineH, 62)), {}, { blocks: true });
+        // 앞뒤에 붙은 영문 얼룩("… 44 CH", "… rR")은 떼어 냄
+        const t = (joinAction(flattenLines(dd.blocks).map(l => l.text)) || '').replace(/^(?:[^가-힣\d\s]+\s+)+|(?:\s+[^가-힣\d\s]+)+$/g, '') || null;
+        if (window.__ocrDebug !== undefined) (window.__actDbg ||= []).push([r.order_no, r.action, t]);
+        // 처음 값이 비었거나, 처음 값이 새 값의 일부일 때(두 줄 중 한 줄을 빠뜨림)만 바꿈 — 길기만 한 얼룩 글자로 바꾸지 않게
+        const nz = s => (s || '').replace(/[^가-힣A-Za-z0-9]/g, '');
+        if (t && !junkAction(t) && nz(t).length > nz(r.action).length && nz(t).includes(nz(r.action))) { r.action = t; r.action_odd = actionLooksOdd(t); }
+      }
+    }
     // 결제 칸은 글자가 드문드문이라 칸 전체를 한 번에 읽으면 줄을 빠뜨림 → 못 읽은 줄만 그 칸 한 줄씩 다시 읽음
     for (const r of rows) {
-      if (r.pay_method) continue;
+      if (r.pay_method || lay.payHidden) continue;
       const mid = (r.band.y0 + r.band.y1) / 2;
       // 금액 칸 끝자락이 섞이지 않게 결제 칸 왼쪽 일부는 빼고, 결제 글자만 나오도록 글자 제한
-      for (const [left, target] of [[0.2, 62], [0.08, 48], [0.2, 40]]) {
-        const { d } = await crop({ x0: lay.pay.x0 + (lay.pay.x1 - lay.pay.x0) * left, x1: lay.pay.x1, y0: mid - lay.lineH * 1.6, y1: mid + lay.lineH * 1.6, h: lay.lineH }, target, '6', false, '카드통장현금미수');
+      const take = v => { r.pay_method = v; r.flags = r.flags.filter(f => f !== '결제 확인'); };
+      for (const [left, target, psm, half] of [[0.2, 62, '6', 1.6], [0.08, 48, '6', 1.6], [0.2, 40, '6', 1.6], ...(!hard ? [] : [[0, 62, '7', 1], [0, 45, '7', 1], [0, 62, '8', 0.9], [0, 80, '7', 0.9]])]) {
+        const { d } = await crop({ x0: lay.pay.x0 + (lay.pay.x1 - lay.pay.x0) * left, x1: lay.pay.x1, y0: mid - lay.lineH * half, y1: mid + lay.lineH * half, h: lay.lineH }, target, psm, false, '카드통장현금미수');
         const p = parsePay(d.text || '');
         if (window.__ocrDebug !== undefined) (window.__payDbg ||= []).push([Math.round(mid), d.text]);
-        // 글자를 결제 단어로만 제한해서 읽으므로 잡음도 '드' 같은 한 글자로 나옴 → 두 글자 이상 읽혔을 때만 씀
-        if (p && (p.sure || (d.text || '').replace(/[^\p{L}]/gu, '').length >= 2)) { r.pay_method = p.v; r.flags = r.flags.filter(f => f !== '결제 확인'); break; }
+        // 글자를 결제 단어로만 제한해서 읽으므로 잡음도 '드' 같은 한 글자로 나옴 → 두 글자 이상 읽혔을 때만 바로 씀
+        if (p && (p.sure || (psm === '6' && (d.text || '').replace(/[^\p{L}]/gu, '').length >= 2))) { take(p.v); break; }
       }
     }
     // 접번·방문일·금액·자재가 의심스러운 줄은 그 줄의 칸만 숫자 전용으로 다시 읽음.
@@ -317,12 +375,16 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
         if (!r.visit_date && ds.length && ds.every(x => x === ds[0]) && between(ds[0]) && prev && next) { r.visit_date = days[i] = ds[0]; drop(/방문일/); }
       }
     }
-    rows.forEach(r => delete r.band);
+    if (hard) fixOrderNos(rows); // 다시 읽은 접번까지 포함해 한 번 더
+    rows.forEach(r => { delete r.band; delete r.code_sure; });
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
     const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
     // 자재가 1~4,999원이면 잘못 읽었을 가능성 (시험: 0원을 1,000원으로 읽음) → 확인 표시
     for (const r of rows) if (r.material > 0 && r.material < 5000 && !(r.flags || []).includes('자재 확인')) (r.flags = r.flags || []).push('자재 확인');
-    return { screen_type: 'settlement', rows, missing, diag };
+    // 결제 칸이 화면 밖이거나 한 줄도 안 읽혔으면 '안 보임' → 앱에서 기본값(통장)으로 채움
+    if (geo) geo.acts = prev?.acts || rows.filter(r => r.action).length >= rows.length * 0.7 && rows.length > 0;
+    const pay_hidden = lay.payHidden || rows.every(r => !r.pay_method);
+    return { screen_type: 'settlement', rows, missing, diag, pay_hidden, hard };
   }
 
 
@@ -533,7 +595,7 @@ function combineSettlement(main, other) {
   // 이쪽이 줄 수가 더 적을 때만(줄을 빠뜨린 경우) 저쪽에만 있는 줄을 더함
   if (rows.length < other.rows.length)
     for (const o of other.rows) if (o.order_no && !have.has(o.order_no)) { rows.push({ ...o }); have.add(o.order_no); }
-  return { ...main, rows, missing: Math.max(0, Math.min(main.missing || 0, other.missing || 0)),
+  return { ...main, rows, pay_hidden: rows.every(r => !r.pay_method), missing: Math.max(0, Math.min(main.missing || 0, other.missing || 0)),
            diag: [main.diag, other.diag].filter(Boolean).join(' / ') };
 }
 
@@ -568,14 +630,77 @@ function shrink(src, w) {
   return c;
 }
 
+// 명암 고르기: 화면이 어둡거나 한쪽만 밝거나 글자가 흐릴 때, 주변 바탕보다 얼마나 어두운지만 남겨 글자를 또렷하게 (흑백 캔버스)
+// inkMin: 글자 진하기의 이 비율보다 연한 것(긁힘·먼지·물결 무늬)은 바탕으로 지움
+function evened(src, inkMin = 0) {
+  const w = src.width, h = src.height, k = 32;
+  const small = document.createElement('canvas'); small.width = Math.max(2, Math.round(w / k)); small.height = Math.max(2, Math.round(h / k));
+  const sx = small.getContext('2d'); sx.imageSmoothingQuality = 'high'; sx.drawImage(src, 0, 0, small.width, small.height);
+  const big = document.createElement('canvas'); big.width = w; big.height = h;
+  const bx = big.getContext('2d', { willReadFrequently: true }); bx.imageSmoothingQuality = 'high'; bx.drawImage(small, 0, 0, w, h);
+  const bg = bx.getImageData(0, 0, w, h).data;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const cx = c.getContext('2d', { willReadFrequently: true }); cx.drawImage(src, 0, 0);
+  const img = cx.getImageData(0, 0, w, h), d = img.data, hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4) { const v = Math.max(0, Math.min(255, Math.round(255 * (1 - d[i] / Math.max(24, bg[i]))))); hist[v]++; d[i + 3] = v; }
+  // 글자(가장 어두운 2%)가 새까맣게 되도록 늘림
+  let acc = 0, top = 255; const cut = d.length / 4 * 0.02;
+  while (top > 24 && (acc += hist[top]) < cut) top--;
+  for (let i = 0; i < d.length; i += 4) { const v = 255 - Math.max(0, Math.min(1, d[i + 3] / top) - inkMin) / (1 - inkMin) * 255; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+  cx.putImageData(img, 0, 0);
+  c.fullWidth = src.fullWidth;
+  return c;
+}
+
+// y0 아래에서 화면 폭 거의 전체가 어두운 가로 띠의 위쪽 끝. 없으면 null
+function darkBand(canvas, y0, h) {
+  const w = canvas.width, H = canvas.height, d = canvas.getContext('2d').getImageData(0, 0, w, H).data, line = [];
+  for (let y = 0; y < H; y++) { const v = []; for (let x = Math.round(w * 0.05); x < w * 0.95; x += 9) v.push(d[(y * w + x) * 4]); v.sort((a, b) => a - b); line.push(v[Math.floor(v.length * 0.85)]); }
+  const paper = [...line].sort((a, b) => a - b)[H >> 1];
+  for (let y = Math.round(y0); y < H; y++) {
+    if (line[y] > paper * 0.65) continue;
+    let e = y; while (e < H && line[e] <= paper * 0.65) e++;
+    if (e - y >= h * 0.6) return y - 2;
+    y = e;
+  }
+  return null;
+}
+
+// 문자 칸과 조치 칸 사이의 빈 세로줄 찾기: 표 전체 높이에서 글자(어두운 점)가 거의 없는 첫 세로 띠. 못 찾으면 null
+// (예전 방식은 한 줄 안의 글자 간격으로 짐작 → 두 칸이 바짝 붙은 폰에서는 섞였음)
+function columnGap(canvas, x0, x1, y0, y1, h) {
+  const e = evened(canvas), W = x1 - x0, H = y1 - y0;
+  if (W < h * 6 || H < h * 6) return null;
+  const d = e.getContext('2d').getImageData(x0, y0, W, H).data, ink = new Float32Array(W);
+  for (let x = 0; x < W; x++) { let n = 0; for (let y = 0; y < H; y += 2) if (d[(y * W + x) * 4] < 130) n++; ink[x] = n / (H / 2); }
+  const lim = 0.012;
+  for (let x = Math.round(h * 3); x < W * 0.75; x++) {
+    if (ink[x] >= lim) continue;
+    let e2 = x; while (e2 < W && ink[e2] < lim) e2++;
+    let before = 0; const b0 = Math.max(0, x - Math.round(h * 2)); for (let k = b0; k < x; k++) before += ink[k];
+    if (e2 - x >= Math.max(6, h * 0.22) && before / (x - b0) > 0.03) return { x: Math.round(x0 + (x + e2) / 2), w: e2 - x };
+    x = e2;
+  }
+  return null;
+}
+
 // 사진 한 장을 여러 방법으로 읽어서 가장 잘 읽힌 결과 (1 반듯하게 펴서 → 2 사진 그대로 → 3 크게)
 async function readPhoto(worker, bmp, onStatus) {
+  geo = null;
   // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
   const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
   const flat = hi && shrink(hi, 1300);
   if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
   let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
   if (best && isFull(best)) return best;
+  // 1-1) 폈는데도 덜 읽혔으면 명암을 고르게 해서 한 번 더 (흐린 화면·깨진 액정·한쪽만 밝은 화면)
+  //  - 보통 화면은 아래 2)·3)이 더 잘 맞으므로, 무슨 화면인지 못 알아봤거나 특수 표일 때만
+  if (flat && (best.screen_type === 'unknown' || best.hard || (best.screen_type === 'settlement' && !best.rows.length))) {
+    onStatus?.({ status: 'detail', progress: 0 });
+    const e = await readCanvas(worker, evened(flat), onStatus, evened(hi));
+    best = combine(best, e);
+    if (isFull(best)) return best;
+  }
   // 2) 못 폈거나 빠진 항목이 있으면 사진 그대로 읽어서 합침
   const plain = await readCanvas(worker, grayCanvas(bmp, baseScale(bmp)), onStatus);
   best = best ? combine(best, plain) : plain;

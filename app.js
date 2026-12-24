@@ -348,6 +348,7 @@ async function handleImage(file) {
   if (!error) rememberPhoto(key, { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' });
   if (!error && extracted.screen_type === 'settlement') {
     learnedBatch = extracted.learned_n || 0;
+    payHiddenBatch = (extracted.rows || []).length > 0 && (extracted.rows || []).every(r => !r.pay_method);
     await openBatch(extracted.rows || [], used, extracted.missing || 0, (used === 'ocr-fallback' ? `⚠ Claude 인식 안 됨(${extracted.claude_fail}) → ` : '') + (extracted.diag || ''));
     return;
   }
@@ -537,6 +538,7 @@ $('#btnSave').onclick = async () => {
   if (pending.target && (v.settle_seen ?? null) !== (pending.target.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
   // 취소였던 오더의 화면을 새로 찍어 합치면 다시 살아난 오더 → 정상으로 (수정 화면에서 고친 경우는 그대로)
   const revived = pending.mode === 'capture' && pending.target && isCanceledRec(pending.target);
+  if (pending.target && (v.pay_method || null) !== (pending.target.pay_method || null)) delete rec.pay_guess; // 결제를 직접 고침
   if (revived) rec.canceled = false;
   rec.status = computeStatus(rec);
   rec.updated_at = now;
@@ -690,9 +692,11 @@ const STATUS_BADGE = {
 // 날짜 표시: 방문일이 있으면 방문일(26.11.28), 없으면 저장일시
 const shortDate = r => (r.visit_date ? r.visit_date.slice(2).replace(/-/g, '.') : fmtDate(r.created_at));
 
+// 결제 표시. 결제 칸이 안 보여 기본값으로 넣은 것은 '통장(추정)'
+const payText = r => (r.pay_method ? r.pay_method + (r.pay_guess ? '(추정)' : '') : '');
 function itemHTML(r) {
   const e = earnOf(r);
-  const money = [r.amount != null ? won(r.amount) : '', r.material ? `자재 ${won(r.material)}` : '', e != null ? `기사순익 ${won(e)}` : '', r.pay_method || '']
+  const money = [r.amount != null ? won(r.amount) : '', r.material ? `자재 ${won(r.material)}` : '', e != null ? `기사순익 ${won(e)}` : '', payText(r)]
     .filter(Boolean).join(' · ');
   return `<div class="item ${r.status === 'canceled' ? 'is-canceled' : ''}" data-id="${r.id}">
     <div class="top"><span>${shortDate(r)} · ${esc(r.phone_last4 || '----')} · #${esc(r.order_no || '')}${r.call_type ? `<span class="callbadge">${esc(r.call_type)}콜</span>` : ''}</span>${STATUS_BADGE[r.status] || ''}</div>
@@ -769,7 +773,7 @@ const SHEET = [
   ['매출', 'c-n', r => num(salesOf(r)), r => salesOf(r) ?? -1],
   ['자재', 'c-n', r => num(r.material), r => r.material ?? -1],
   ['기사순익', 'c-n c-earn', r => num(earnOf(r)), r => earnOf(r) ?? -1],
-  ['결제', 'c-pay', r => esc(r.pay_method || ''), r => r.pay_method || ''],
+  ['결제', 'c-pay', r => esc(payText(r)), r => r.pay_method || ''],
 ];
 function renderSheet(list, d) {
   const kind = r => (d.pend.includes(r) ? 'pend' : d.canceled.includes(r) ? 'cancel' : '');
@@ -850,7 +854,7 @@ async function renderDetail(id) {
   if (!r) { box.innerHTML = '<p class="muted">기록이 없어요.</p>'; return; }
 
   const rows = FIELDS.filter(k => k !== 'memo' && k !== 'settle_seen').map(k => {
-    let val = MONEY.has(k) ? won(r[k]) : esc(r[k] ?? '');
+    let val = MONEY.has(k) ? won(r[k]) : esc(k === 'pay_method' ? payText(r) : r[k] ?? '');
     if (k === 'address' && r.address) {
       val += ` <a href="https://map.naver.com/p/search/${encodeURIComponent(r.address)}" target="_blank" rel="noopener">지도</a>`;
     }
@@ -942,13 +946,22 @@ let batch = null; // { rows, engine, shot }
 let lastShot = null; // 방금 넣은 사진을 찍은 날
 const PAYS = ['', '카드', '통장', '현금', '미수'];
 
-let learnedBatch = 0;
+let learnedBatch = 0, payHiddenBatch = false;
 async function openBatch(rows, engine, missing = 0, diag = '') {
   batch = { rows: rows.map(r => ({ ...r, action_read: r.action })), engine, missing, diag, shot: lastShot || { date: today(), src: 'now' }, learned_n: learnedBatch };
   learnedBatch = 0;
+  // 결제 칸이 화면 밖이라 한 줄도 안 보이면 (사용자 결정 2026.12.24): 이미 저장된 결제가 있으면 그대로, 없으면 '통장'으로 채우고
+  // '추정' 표시(pay_guess). 나중에 결제가 보이는 사진을 찍으면 그 값으로 바뀜
+  batch.pay_hidden = payHiddenBatch; payHiddenBatch = false;
   for (const r of batch.rows) for (const k of ['address', 'addr_raw', 'address_ocr']) if (r[k]) r[k] = stripJibun(r[k]);
   await matchExisting(batch.rows);
   await crossCheckAddress(batch.rows);
+  if (batch.pay_hidden) for (const r of batch.rows) {
+    const ex = r.order_no && await findByOrderNo(r.order_no);
+    r.pay_method = ex?.pay_method || '통장'; r.pay_guess = !ex?.pay_method || !!ex.pay_guess;
+    r.pay_kept = !!ex?.pay_method; // 저장된 값을 보여 주는 것뿐 → 저장할 때 덮어쓰지 않음
+    r.flags = (r.flags || []).filter(f => f !== '결제 확인');
+  }
   await renderBatch();
   go('viewBatch');
 }
@@ -1056,10 +1069,11 @@ async function renderBatch() {
   n.textContent = rows.length
     ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 줄 ${flagged}건은 값을 확인해 주세요. 접번·금액이 의심스러운 줄은 체크를 꺼 뒀어요.` : '')
       + (batch.missing ? `\n⚠ 사이에 ${batch.missing}줄을 못 읽은 것 같아요. 빠진 오더는 다시 찍어 주세요.` : '')
+      + (batch.pay_hidden ? "\n💳 결제 칸이 화면에 안 보여서 '통장'으로 넣었어요. (이미 저장된 결제는 그대로) 나중에 결제가 보이게 찍으면 그 값으로 바뀌어요." : '')
       + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
       + (batch.diag ? `\n진단: ${batch.diag}` : '')
       + (batch.learned_n ? `\n전에 고친 글자를 기억해서 ${batch.learned_n}곳을 자동으로 고쳤어요.` : '')
-    : '표에서 행을 찾지 못했어요. 표 전체가 나오게 다시 찍어 주세요.';
+    : '정산 표는 맞는데 접번·금액 글자를 읽지 못했어요.\n업무폰 화면을 사진에 꽉 차게, 흔들리지 않게 다시 찍어 주세요. (머리줄이나 결제 칸은 안 보여도 돼요)';
   n.classList.toggle('error', !rows.length);
   // 정산일(촬영일): 이 표에서 처음 보이는 오더의 정산일. 사진 날짜가 틀렸으면 여기서 바꿈
   if (rows.length) {
@@ -1092,7 +1106,7 @@ async function renderBatch() {
       <div class="bgrid">
         <label class="wide">주소 <span class="muted">(접번 확인용 · 저장 안 함)</span><input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
         <label>방문일<input data-k="visit_date" value="${esc(r.visit_date || '')}" placeholder="2026-12-02"></label>
-        <label>결제<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+        <label>결제${r.pay_guess ? ' <span class="muted" data-guess>(안 보여 추정)</span>' : ''}<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
         <label>콜 구분<select data-k="call_type">${['', 'P', 'N', 'PC'].map(v => `<option value="${v}" ${(r.call_type || '') === v ? 'selected' : ''}>${v ? v + '콜' : '일반'}</option>`).join('')}</select></label>
         <label class="wide">조치내역${r.action_odd ? ' <span class="addrq">(글자 확인)</span>' : ''}<input data-k="action" class="${r.action_odd ? 'unsure' : ''}" value="${esc(r.action || '')}" placeholder="(못 읽음)"></label>
         <label>매출<input data-k="sales" inputmode="numeric" value="${r.sales ?? ''}"></label>
@@ -1145,6 +1159,7 @@ $('#batchList').addEventListener('input', async e => {
   }
   else {
     r[k] = e.target.value.trim() || null;
+    if (k === 'pay_method') { r.pay_guess = r.pay_kept = false; box.querySelector('[data-guess]')?.remove(); } // 직접 고르면 추정 아님
     if (k === 'call_type') {
       r.call_type_manual = true; // 직접 골랐으면 확인 표시를 지움
       r.flags = (r.flags || []).filter(f => f !== '콜 구분 확인');
@@ -1172,11 +1187,13 @@ $('#btnBatchSave').onclick = async () => {
                        material: r.material ?? null, pay_method: r.pay_method || null, action: r.action || null };
     // 콜 구분: P/N/PC 표시는 정산 화면에 나중에 붙기도 함 → 찍을 때마다 다시 반영. 표식이 안 보이면(일반) 기존 구분 유지,
     // 사람이 일괄 화면에서 고르면 그대로
+    if (r.pay_kept) incoming.pay_method = null; // 결제 칸이 안 보인 사진 → 저장된 결제 유지
     const callSet = r.call_type_manual || !!r.call_type;
     const ex = await findByOrderNo(r.order_no);
     let rec;
     if (ex) { rec = merge(ex, incoming); merged++; }
     else { rec = { ...incoming, created_at: now }; created++; }
+    if (incoming.pay_method) { if (r.pay_guess) rec.pay_guess = true; else delete rec.pay_guess; }
     if (callSet) rec.call_type = r.call_type || null;
     if (incoming.amount != null) rec.amount_src = 'settle'; // 정산 금액 표시 — 접수·결제 화면 금액으로 덮지 않음
     // 정산 확인일 (사용자 결정 2026.12.21): 지난정산 화면에 이 오더가 처음 보인 사진의 촬영일. 실적월은 이 날짜로 정함.
@@ -1456,7 +1473,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.22-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.24-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

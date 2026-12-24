@@ -253,6 +253,13 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
     <li>지난 사진을 나중에 불러올 때는 일괄 반영 화면 위쪽 <b>촬영 날짜</b>를 그 사진을 찍은 날로 바꾸세요.</li>
   </ul>
   <p class="back"><a href="#toc">▲ 목차</a></p>
+  <h3 id="settle-pay">표가 화면에 다 안 들어올 때 (머리줄·결제 칸)</h3>
+  <ul>
+    <li>표를 아래로 내려서 <b>맨 위 파란 머리줄</b>(접번·문자·조치·매출)이 안 보여도 읽어요. <b>접번과 금액</b>은 화면에 보여야 해요.</li>
+    <li>오른쪽 끝 <b>결제 칸</b>(통장·카드)이 안 보이면 일단 <b>통장(추정)</b>으로 넣어요.</li>
+    <li>나중에 결제가 보이게 찍으면 <b>실제 값으로 자동으로 바뀌고</b> '(추정)'도 없어져요. 이미 확인된 결제는 안 보이는 사진을 찍어도 그대로예요.</li>
+    <li>결제 칸은 기사순익 계산에 쓰지 않아요. 엑셀의 결제별 합계에만 들어가고, 추정 금액은 따로 적혀요.</li>
+  </ul>
 </section>
 
 <!-- 5 -->
@@ -574,6 +581,7 @@ footer{color:var(--mu);font-size:13px;text-align:center;padding:10px 0 40px}
   <details class="faq"><summary>기록이 사라졌어요 / 안 보여요</summary><div>카톡 안에서 연 화면과 설치한 아이콘으로 연 앱은 저장 공간이 달라요. <b>설치한 아이콘</b>으로 열었는지 확인하세요. 처음 홈 화면은 이번 달 진행 중인 오더만 보이니 <b>완료 보기</b>도 켜 보세요.</div></details>
   <details class="faq"><summary>주소·조치 글자가 틀리게 읽혀요</summary><div>확인 화면에서 고쳐 저장하세요. <b>무료 OCR은 내가 고친 글자를 기억</b>해 두었다가, 다음에 같은 글자를 또 틀리면 자동으로 고쳐요(설정 → 사진 읽기에서 지울 수 있어요). 앱은 주소를 행정안전부 주소 자료로 확인해서 <b>도로명과 건물 이름</b>(예: 화영패스 → 화영팰리스)도 맞춰 고쳐요. 그래도 자주 틀리면 <a href="#api">Claude API</a>를 쓰면 거의 안 틀려요.</div></details>
   <details class="faq"><summary>이번 달 실적이 회사 숫자와 달라요</summary><div>정산 화면을 며칠 안 찍으면 다음 달로 밀리는 오더가 생겨요. <a href="#settle">4장</a>대로 자주 찍고, 다른 오더는 상세에서 <b>정산일</b>을 직접 고치세요. 홈 카드의 <b>정산에 아직 안 나온 오더</b>도 확인하세요.</div></details>
+  <details class="faq"><summary>"접번·금액 글자를 읽지 못했어요"라고 나와요</summary><div>정산 표인 것은 알았는데 글자를 못 읽은 거예요. 주로 <b>멀리서 찍어 글자가 작거나, 흔들렸거나, 빛이 비친 경우</b>예요. 업무폰 화면이 사진에 꽉 차게 가까이에서 다시 찍으세요. 머리줄이나 결제 칸은 안 보여도 괜찮아요. <a href="#settle-pay">자세히</a></div></details>
   <details class="faq"><summary>취소한 오더를 다시 살리고 싶어요</summary><div>홈에서 <b>취소 보기</b>를 켜고 그 오더를 누르세요. 상세 맨 위 <b class="k">↩ 정상 접수로 되돌리기</b>를 누르면 끝이에요. 같은 접수번호 화면을 다시 찍어도 저장할 때 자동으로 정상으로 돌아가요. <a href="#cancel-restore">자세히</a></div></details>
   <details class="faq"><summary>"인터넷 연결이 끊겼어요"가 떠요</summary><div>주소 확인·Claude 인식에 인터넷이 필요해요. 연결되면 자동으로 다시 쓸 수 있어요.</div></details>
   <details class="faq"><summary>앱이 새 버전으로 안 바뀌어요</summary><div>앱을 완전히 닫았다 다시 여세요. 설정 맨 아래에 <b>앱 버전</b>이 보여요.</div></details>

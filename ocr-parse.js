@@ -254,6 +254,30 @@ const RE_SETTLE = /지\s*난\s*정\s*산\s*조\s*회|처\s*리\s*실\s*적/;
 
 // 제목("지난 정산 조회")이 사진 위로 잘려 나가도 알아보도록, 표 모양으로도 판단:
 // 머리줄(접번·방문·매출·부가·결재 중 2개 이상) 또는 방문일(26.12.10 꼴)이 3줄 이상
+// 머리줄 없이 표 모양만으로 정산 표 찾기 (2026.12.24 실제 사례: 표를 아래로 내리고 찍으면 머리줄 '접번/매출'이 화면에 없음)
+//  - 왼쪽 세로줄: 6자리 접번과 방문일(26.12.19)이 같은 세로 위치에 여러 번
+//  - 오른쪽 세로줄: 금액(₩50,000)이 같은 세로 위치에 여러 번
+// 사진 속 위치(왼쪽 몇 %)는 쓰지 않음 → 화면이 사진 한쪽에 치우쳐 있어도 됨
+export function tableShape(lines) {
+  const words = lines.flatMap(l => l.words), mid = w => (w.bbox.x0 + w.bbox.x1) / 2, hgt = w => w.bbox.y1 - w.bbox.y0;
+  // 글자 위치가 가장 많이 모인 세로줄에 있는 것만
+  const column = (ws, tol) => {
+    let best = [];
+    for (const c of ws) { const g = ws.filter(w => Math.abs(mid(w) - mid(c)) <= tol); if (g.length > best.length) best = g; }
+    return best;
+  };
+  const isDate = w => /^\D?\d{2}[.,]\d{2}[.,]\d{2}$/.test(w.text), isNo = w => /^\D?\d{6}$/.test(w.text);
+  const cand = words.filter(w => isDate(w) || isNo(w));
+  if (cand.length < 3) return null;
+  const h = Math.max(20, median(cand.map(hgt)) * 1.2); // 숫자는 한글보다 낮아서 머리줄 글자 높이에 맞춤
+  const left = column(cand, h * 1.2), dates = left.filter(isDate), nos = left.filter(isNo);
+  if (left.length < 3 || !dates.length || !nos.length) return null;
+  const lx1 = median(left.map(w => w.bbox.x1));
+  const money = column(words.filter(w => /\d{1,3}[,.]\d{3}(?!\d)/.test(w.text) && !isDate(w) && w.bbox.x0 > lx1 + h * 6), h * 1.6);
+  if (money.length < 3) return null;
+  return { h, left, money, cx: median(money.map(mid)) };
+}
+
 export function isSettlementScreen(lines) {
   // 접수 화면 아래 오더내역 표에도 '방문·총매출액·부가세'와 날짜가 있어 정산 표로 착각했음 → 접수 화면 표시가 2개 이상이면 아님
   const orderMarks = [RE_ORDER, RE_ADDR_LABEL, /대\s*표\s*전\s*화/, RE_WRITER_ADDR, /기\s*사\s*추\s*가/, RE_SYMPTOM_BTN, /길\s*찾\s*기/].filter(re => lines.some(l => re.test(l.text))).length;
@@ -262,7 +286,7 @@ export function isSettlementScreen(lines) {
   const heads = new Set(lines.flatMap(l => l.words.map(w => (w.text.match(/접\s*번|방\s*문|매\s*출|부\s*가|결\s*[재제]/) || [])[0]?.replace(/\s/g, '')).filter(Boolean)));
   const dateLines = lines.filter(l => /(?<!\d)\d{2}[.,]\d{2}[.,]\d{2}(?!\d)/.test(l.text)).length;
   const hasHeader = heads.has('매출') || heads.has('부가');
-  return hasHeader && (hasTitle || heads.size >= 3 || dateLines >= 3);
+  return (hasHeader && (hasTitle || heads.size >= 3 || dateLines >= 3)) || !!tableShape(lines);
 }
 
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
@@ -270,7 +294,10 @@ const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? 
 // 1차 전체 읽기에서 표의 세 칸(접번·방문 / 금액 / 결제) 위치를 잡음
 export function settlementLayout(lines, width, height) {
   const words = lines.flatMap(l => l.words);
-  const sales = words.find(w => /매\s*출/.test(w.text) && !/액/.test(w.text));
+  const shape = tableShape(lines);
+  // 머리줄 '매출'이 없으면 표 모양에서 금액 칸 위치를 대신 씀 (표는 화면 맨 위부터)
+  const sales = words.find(w => /매\s*출/.test(w.text) && !/액/.test(w.text))
+    || (shape && { text: '', bbox: { x0: shape.cx - shape.h, x1: shape.cx + shape.h, y0: -5 - shape.h, y1: -5 } });
   if (!sales) return null;
   const h = Math.max(sales.bbox.y1 - sales.bbox.y0, 20);
   const cx = (sales.bbox.x0 + sales.bbox.x1) / 2;
@@ -284,9 +311,13 @@ export function settlementLayout(lines, width, height) {
   const y1 = endLine ? endLine.bbox.y0 - h * 0.9 : height;
 
   // 금액 칸: 표 안의 "₩200,000" 같은 글자들의 실제 위치 (표 아래 합계 숫자는 제외)
-  const money = words.filter(w => /^[\\₩#W]?\d{1,3}(,\d{3})+_?$/.test(w.text) && w.bbox.y0 > y0 && w.bbox.y1 < y1
+  let money = words.filter(w => /^[\\₩#W]?\d{1,3}(,\d{3})+_?$/.test(w.text) && w.bbox.y0 > y0 && w.bbox.y1 < y1
                               && Math.abs((w.bbox.x0 + w.bbox.x1) / 2 - cx) < 160);
-  const ax0 = money.length ? Math.min(...money.map(w => w.bbox.x0)) - 15 : cx - 110;
+  if (money.length < 3 && shape) money = shape.money;
+  const noHeader = !sales.text;
+  let ax0 = money.length ? Math.min(...money.map(w => w.bbox.x0)) - 15 : cx - 110;
+  // 금액은 가운데 정렬 → 1차에서 못 읽은 백만 원대(₩1,105,000, 10글자)도 들어갈 만큼 왼쪽을 넓힘
+  if (noHeader && money.length) ax0 = Math.min(ax0, cx - 5.1 * median(money.map(w => (w.bbox.x1 - w.bbox.x0) / w.text.length)));
   const ax1 = money.length ? Math.max(...money.map(w => w.bbox.x1)) + 10 : cx + 90;
 
   // 결제 칸: 금액 칸 오른쪽. 헤더 "결제"와 "리셋"이 보이면 그 사이로 제한
@@ -296,12 +327,15 @@ export function settlementLayout(lines, width, height) {
   if (payHdr) px0 = Math.max(px0, payHdr.bbox.x0 - 25);
   // 결제는 마지막 칸(지난정산) → 화면 오른쪽 끝까지. "리셋" 칸이 있으면(처리실적) 그 앞까지
   px1 = resetHdr ? resetHdr.bbox.x0 - 5 : width;
+  // 금액 칸 오른쪽에 결제 두 글자가 들어갈 자리가 없으면 화면이 옆으로 밀려 결제 칸이 안 보이는 것
+  const payHidden = !payHdr && px1 - px0 < h * 2;
 
   // 접번·방문 칸: 헤더 "접번"/"방문" 글자 위치 기준
   // 접번·방문 칸: 표 안의 6자리 접번·날짜 글자 위치 우선, 없으면 헤더 "접번"/"방문" 기준
   // (정확히 6자리 숫자이거나 날짜인 단어만, 가장자리는 중앙값으로 → 잘못 읽힌 긴 숫자 하나에 끌려가지 않게)
-  const leftWords = words.filter(w => /^\d{6}$|^\d{2}\.\d{2}\.\d{2}$/.test(w.text) && w.bbox.y0 > y0 && w.bbox.y1 < y1
+  let leftWords = words.filter(w => /^\d{6}$|^\d{2}\.\d{2}\.\d{2}$/.test(w.text) && w.bbox.y0 > y0 && w.bbox.y1 < y1
                                    && w.bbox.x1 < cx * 0.5);
+  if (leftWords.length < 2 && shape) leftWords = shape.left;
   const leftHdr = words.filter(w => /접|번|방\s*문/.test(w.text) && w.bbox.x1 < cx * 0.5
                                  && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
   let lx0, lx1;
@@ -327,7 +361,7 @@ export function settlementLayout(lines, width, height) {
     msg: clamp({ x0: lx1 + 2, x1: mx1, y0, y1 }),
     amt: clamp({ x0: ax0, x1: ax1, y0, y1 }),
     pay: clamp({ x0: px0, x1: px1, y0, y1 }),
-    lineH: h,
+    lineH: h, payHidden, noHeader,
   };
 }
 
@@ -462,6 +496,8 @@ export function joinAction(lines) {
 
 // 조치내역이 이상해 보이면 true → 일괄 화면에서 노란 칸 (값은 그대로 두고 체크도 끄지 않음)
 // 예: "25655"(256ssd 오독), "모모! 99", "고피판", "묘%5060…"
+// 조치가 아니라 얼룩을 읽은 글자 뭉치인지 (너무 길거나, 한글·숫자가 거의 없음)
+export const junkAction = s => !!s && (s.length > 60 || (s.length > 8 && (s.match(/[가-힣\d]/g) || []).length < s.length * 0.3));
 export function actionLooksOdd(s) {
   if (!s) return false;
   const t = s.replace(/\s+/g, '');
@@ -482,9 +518,52 @@ export function addrSim(a, b) {
   return xg.filter(g => yg.has(g)).length / xg.length;
 }
 
+// 문자 칸이 좁은 폰에서는 코드("3_1234")와 시각("00:00주소")이 두 줄로 나뉨 → 한 줄로 합쳐서 뒤 규칙(코드 바로 뒤에 시각)이 그대로 통하게
+const RE_CODE_ONLY = /^\D{0,3}(?:\d[\s_.\-\]|)]{0,3})?\d{4}\D{0,3}$/, RE_TIME_HEAD = /^[^\d가-힣]{0,2}[0-2O][\dO]\s*[:;.：]{1,2}\s*[0-5O][\dO]/;
+export function joinCodeTime(lines, lineH) {
+  const ls = [...lines].sort((a, b) => a.y - b.y), out = [];
+  for (let i = 0; i < ls.length; i++) {
+    const a = ls[i], b = ls[i + 1];
+    if (b && b.y - a.y < lineH * 2.4 && RE_CODE_ONLY.test(a.text.trim()) && RE_TIME_HEAD.test(b.text.trim())) {
+      out.push({ ...a, text: a.text.trim() + ' ' + b.text.trim() }); i++;
+    } else out.push(a);
+  }
+  return out;
+}
+const RE_CODE4 = /(\d{4})(?:0{0,2}[)ⓟⓝⓢⓒ©®])*\s*(?:0{2,3}[:;.,(]|[0-2]\d\s*[:;]\s*\d{2})/;
+
+// 접번 앞자리 고치기: 뒤 4자리는 문자 칸 코드와 같고, 앞 2자리는 같은 표의 다른 접번과 이어짐(±3000)
+//  예) 접번 801234 + 코드 1234, 다른 줄 500900·501300 → 501234.  접번을 아예 못 읽은 줄도 코드로 채움
+export function fixOrderNos(rows) {
+  const good = rows.filter(r => r.order_no && r.code4 && r.order_no.endsWith(r.code4)).map(r => Number(r.order_no));
+  const mid = median(good);
+  if (good.length < 2 || good.filter(n => Math.abs(n - mid) <= 3000).length < 2) return;
+  for (const r of rows) {
+    if (!r.code4 || (r.order_no && r.order_no.endsWith(r.code4) && Math.abs(Number(r.order_no) - mid) <= 3000)) continue;
+    const base = Math.floor(mid / 10000) * 10000 + Number(r.code4);
+    const n = [base - 10000, base, base + 10000].sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))[0];
+    if (Math.abs(n - mid) > 3000) continue;
+    const drop = () => { r.flags = (r.flags || []).filter(f => f !== '접번 확인'); };
+    if (r.order_no && r.order_no.endsWith(r.code4)) { r.order_no = String(n); drop(); }          // 뒤 4자리가 두 칸에서 같음 → 확실
+    else if (!r.order_no) { r.order_no = String(n); if (r.code_sure) drop(); }                   // 코드를 두 번 똑같이 읽었을 때만 표시 없이
+  }
+}
+
 // col: { left:[{text,y}], amt:[{text,y}], pay:[{text,y}] } (y = 원본 이미지 기준 줄 중심)
 // 반환: { rows, missing } — missing: 행 간격이 평소의 1.5배를 넘는 곳에서 못 읽은 것으로 보이는 줄 수
 export function buildSettlementRows(col, lineH = 30) {
+  // col.hard: 머리줄이 안 보이거나 칸이 좁은 표. 아래 heads·trip·fixOrderNos는 이런 표에만 씀
+  if (col.hard && col.code) col.code = joinCodeTime(col.code, lineH);
+  if (col.hard && col.msg) col.msg = joinCodeTime(col.msg, lineH);
+  // 줄 첫머리 표식: 문자 칸의 "코드 시각" 줄은 오더마다 딱 한 번, 그 줄 맨 위에 있음
+  const heads = [];
+  if (col.hard) for (const l of [...(col.code || []), ...(col.msg || [])].sort((a, b) => a.y - b.y)) {
+    const code4 = (l.text.match(RE_CODE4) || [])[1] || null, timeOnly = !code4 && RE_TIME_HEAD.test(l.text.trim());
+    if (!code4 && !timeOnly) continue;
+    const y = timeOnly ? l.y - (col.narrow ? lineH * 1.5 : 0) : l.y;
+    const same = heads.find(h => Math.abs(h.y - y) < lineH * 1.6);
+    if (same) { if (code4) same.codes.push(code4); } else heads.push({ y, codes: code4 ? [code4] : [] });
+  }
   const orders = col.left.map(l => ({ y: l.y, no: (l.text.replace(/\s+/g, '').match(/(?<![\d.,])(\d{6})(?![\d.,])/) || [])[1] }))
                          .filter(o => o.no);
   const dates = col.left.map(l => ({ y: l.y, date: parseDate(l.text) })).filter(d => d.date);
@@ -500,6 +579,17 @@ export function buildSettlementRows(col, lineH = 30) {
   for (const d of dates) {
     if (!orders.some(o => Math.abs(d.y - off - o.y) < lineH)) anchors.push({ y: d.y - off, order_no: null });
   }
+  // 금액 칸은 숫자뿐이라 흐린 화면에서도 잘 읽힘: 매출·부가·자재 세 줄 묶음 = 오더 하나.
+  // 접번·방문일을 못 읽은 줄도 금액 묶음이 있으면 줄을 세움 (안 세우면 그 오더가 통째로 빠짐)
+  const groups = [];
+  if (col.hard) for (const l of [...col.amt].filter(l => /\d|[()]/.test(l.text)).sort((a, b) => a.y - b.y)) {
+    const g = groups[groups.length - 1];
+    if (g && l.y - g[g.length - 1].y < lineH * 2.1) g.push(l); else groups.push([l]);
+  }
+  const trip = groups.filter(g => g.length === 3 && g.slice(0, 2).every(l => /\d{1,3}[,.]\d{3}/.test(l.text)));
+  const offs3 = trip.map(g => { const a = anchors.find(x => Math.abs(x.y - g[1].y) < lineH * 2); return a ? a.y - g[1].y : null; }).filter(v => v != null);
+  const off3 = median(offs3) ?? -lineH * 0.7;
+  for (const g of trip) if (!anchors.some(a => Math.abs(a.y - g[1].y) < lineH * 2.2)) anchors.push({ y: g[1].y + off3, order_no: null, filled: true });
   anchors.sort((a, b) => a.y - b.y);
   const gaps = anchors.slice(1).map((a, i) => a.y - anchors[i].y);
   const pitch = median(gaps) ?? lineH * 5;
@@ -518,6 +608,16 @@ export function buildSettlementRows(col, lineH = 30) {
     if (moneyAt(last - pitch * 0.35, last + pitch * 0.65) >= 2) anchors.push({ y: last, order_no: null, filled: true });
     if (moneyAt(first - pitch * 0.35, first + pitch * 0.65) >= 2) anchors.unshift({ y: first, order_no: null, filled: true });
   }
+  // 접번을 못 읽었어도(깨진 액정·손가락) 문자 칸 첫머리가 보이면 그 자리에 줄을 세움
+  if (heads.length) {
+    const offH = heads.map(h => { const a = anchors.find(x => !x.filled && x.y > h.y - lineH * 0.5 && x.y - h.y < pitch * 0.6); return a ? a.y - h.y : null; }).filter(v => v != null);
+    if (offH.length >= 2) {
+      const d = median(offH);
+      for (const h of heads) if (!anchors.some(a => Math.abs(a.y - h.y - d) < pitch * 0.45)) anchors.push({ y: h.y + d, order_no: null, filled: true });
+      anchors.sort((a, b) => a.y - b.y);
+      if (col.narrow) for (const a of anchors) { const h = heads.find(x => a.y > x.y - lineH * 0.5 && a.y - x.y < pitch * 0.6); if (h) a.top = h.y - lineH * 0.7; }
+    }
+  }
   const missing = anchors.slice(1).map((a, i) => a.y - anchors[i].y).reduce((n, g) => n + (g > pitch * 1.5 ? Math.round(g / pitch) - 1 : 0), 0);
 
   // 금액 칸은 오른쪽 정렬이라 글자 수와 폭이 비례함. 읽은 글자 수에 비해 폭이 넓으면 앞자리를 빠뜨린 것
@@ -527,19 +627,21 @@ export function buildSettlementRows(col, lineH = 30) {
   const tooWide = l => charW && l.w && l.w > charW * (l.text.replace(/\s/g, '').length + 1.2);
 
   const rows = anchors.map((a, i) => {
-    const top = a.y - pitch * 0.35;
-    const bottom = anchors[i + 1] ? anchors[i + 1].y - pitch * 0.35 : a.y + pitch * 0.75;
+    const top = a.top ?? a.y - pitch * 0.35;
+    const bottom = anchors[i + 1] ? anchors[i + 1].top ?? anchors[i + 1].y - pitch * 0.35 : a.y + pitch * 0.75;
     const inBand = arr => arr.filter(l => l.y >= top && l.y < bottom);
     const flags = [];
 
     const date = inBand(dates)[0]?.date || null;
     const msg = parseMsgAddress(inBand(col.msg || []).sort((p, q) => p.y - q.y).map(l => l.text));
-    const action = joinAction(inBand(col.act || []).sort((p, q) => p.y - q.y).map(l => l.text));
+    let action = joinAction(inBand(col.act || []).sort((p, q) => p.y - q.y).map(l => l.text));
+    if (junkAction(action)) action = null;
     // 문자 칸 코드: "N_XXXX" 또는 "XXXXⓟ" 꼴에서 뒤 4자리 (줄 첫머리만)
     const code4 = (col.code || []).filter(l => l.y >= top && l.y < bottom)
       // 코드 바로 뒤에 접수 시각 "00:00"이 붙는 모양으로만 찾음 (주소 번지 "1574" 같은 숫자를 코드로 오해하지 않게)
-      .map(l => (l.text.match(/(\d{4})(?:0{0,2}[)ⓟⓝⓢⓒ©®])*\s*(?:0{2,3}[:;.,(]|[0-2]\d\s*[:;]\s*\d{2})/) || [])[1])
-      .find(Boolean) || null;
+      .map(l => (l.text.match(RE_CODE4) || [])[1])
+      .find(Boolean) || heads.find(h => h.y >= top && h.y < bottom)?.codes[0] || null;
+    const seen4 = heads.filter(h => h.y >= top && h.y < bottom).flatMap(h => h.codes);
     const money = inBand(col.amt).map(l => {
       const m = parseMoney(l.text, charW && l.w ? Math.round(l.w / charW) : null);
       if (m && tooWide(l)) m.bad = true;
@@ -557,19 +659,25 @@ export function buildSettlementRows(col, lineH = 30) {
       const ok = [];
       for (const ds of ['1', '7']) for (const dv of ['1', '7']) {
         const S = Number(s.slash.replace('/', ds)), V = Number(v.slash.replace('/', dv));
-        if (Math.abs(V - Math.round(S / 10)) <= 1 && (S + V) % 1000 === 0 && (material == null || material <= S)) ok.push([S, V]);
+        if (Math.abs(V - Math.round(S / 10)) <= 1 && (S + V) % 500 === 0 && (material == null || material <= S)) ok.push([S, V]);
       }
       if (ok.length === 1) { [sales, vat] = ok[0]; s.bad = v.bad = false; flags.push('글자 보정'); }
     }
     // 금액 검사: 부가세 = 매출의 10%, 합계는 천 원 단위. 안 맞으면 처리금액을 비움(틀린 금액이 들어가지 않게)
     let amount = null;
     if (s && v && !s.bad && !v.bad) {
-      if (Math.abs(vat - Math.round(sales / 10)) <= 1 && (sales + vat) % 1000 === 0) amount = sales + vat;
-      else flags.push('금액 확인');
+      // 합계는 보통 천 원 단위지만 500원 단위도 있음 (예: 1,005,000 + 100,500 = 1,105,500)
+      if (Math.abs(vat - Math.round(sales / 10)) <= 1 && (sales + vat) % 500 === 0) amount = sales + vat;
+      else {
+        // 매출 한 글자만 틀린 경우(1,005,000 → 1,000,500·100,500): 부가세의 10배와 한 글자 차이면 그 값. 표시는 남겨 사람이 확인
+        const S = vat * 10;
+        if (vat >= 1000 && vat % 500 === 0 && (S + vat) % 500 === 0 && editDist(String(sales), String(S)) === 1) { sales = S; amount = S + vat; }
+        flags.push('금액 확인');
+      }
     } else if (s && v && s.bad !== v.bad) {
       // 한쪽 앞자리를 못 읽은 경우(0으로 시작): 다른 쪽으로 계산한 값이 천 원 단위일 때만
       const ss = s.bad ? vat * 10 : sales, vv = s.bad ? vat : Math.round(sales / 10);
-      if ((ss + vv) % 1000 === 0 && ss > 0) amount = ss + vv;
+      if ((ss + vv) % 500 === 0 && ss > 0) amount = ss + vv;
       flags.push('금액 확인');
     } else flags.push('금액 확인');
     if (amount != null && (amount < 1000 || amount > 20000000)) { amount = null; flags.push('금액 확인'); }
@@ -590,12 +698,13 @@ export function buildSettlementRows(col, lineH = 30) {
     // 접번과 문자 코드가 어긋나면 접번을 잘못 읽은 것
     if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
-      band: { y0: top, y1: bottom }, code4,
+      band: { y0: top, y1: bottom }, code4, code_sure: seen4.filter(c => c === code4).length >= 2,
       order_no: a.order_no, visit_date: date, amount, address: msg.address, addr_raw: msg.raw || null, call_type: msg.call_type || null, action, action_odd: actionLooksOdd(action),
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],
     };
   });
+  if (col.hard) fixOrderNos(rows);
   // 접번은 15일 안의 오더라 서로 가까움. 다른 줄들의 가운데 값에서 3000 넘게 떨어지면 한 자리를 잘못 읽은 것
   const nos = rows.map(r => Number(r.order_no)).filter(Boolean);
   const midNo = median(nos);
@@ -1006,7 +1115,7 @@ export function rereadMoney(text) {
   const v = ls.map(l => { const m = l.match(/(?<![\d,.])(?:0|\d{1,3}(?:,\d{3})*)$/); return m ? Number(m[0].replace(/,/g, '')) : null; });
   const [s, t, m] = v;
   if (v.some(x => x == null) || s < 1000) return null;
-  return Math.abs(t - Math.round(s / 10)) <= 1 && (s + t) % 1000 === 0 && m <= s && m % 1000 === 0 ? { sales: s, vat: t, material: m } : null;
+  return Math.abs(t - Math.round(s / 10)) <= 1 && (s + t) % 500 === 0 && m <= s && m % 1000 === 0 ? { sales: s, vat: t, material: m } : null;
 }
 export function rereadLeft(text) {
   const t = String(text || '');
