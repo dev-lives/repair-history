@@ -3,7 +3,7 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         looseOrderNo, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
+         looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, rereadMoney, rereadLeft, textDiff } from './ocr-parse.js';
 
@@ -333,20 +333,23 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     }
     // 조치 칸: 오더마다 줄을 찾아 한글·영어 엔진으로 읽어 합침 (2026.12.24: 맞은 것 202 → 234/239칸). 못 읽은 줄은 위의 값 그대로
     let sep = gap;
-    if (!sep && rows.length >= 2) sep = columnGap(canvas, lay.msg.x0, lay.msg.x1, Math.max(lay.msg.y0, Math.round(rows[0].band.y0)), Math.round(Math.min(lay.msg.y1, rows[rows.length - 1].band.y1)), lay.lineH, true);
+    if (!sep && (rows.length >= 2 || (rows.length && !canvas.fullWidth))) sep = columnGap(canvas, lay.msg.x0, lay.msg.x1, Math.max(lay.msg.y0, Math.round(rows[0].band.y0)), Math.round(Math.min(lay.msg.y1, rows[rows.length - 1].band.y1)), lay.lineH, true);
     const actX = sep ? sep.x : latinEdge != null ? latinEdge - lay.lineH * 0.3 : null;
     if (window.__ocrDebug !== undefined) (window.__sep ||= []).push({ hard, gap, sep, latinEdge, msg: lay.msg, h: lay.lineH, b: rows.map(r => r.band) });
     let clean = null;
-    if (hi && canvas.fullWidth && actX != null && !prev?.acts) for (const r of rows) {
+    // 펴지 못한 사진은 조치가 비었을 때만 (화면 폭은 글자 높이로 짐작)
+    const cellW = canvas.fullWidth ? canvas.width : Math.min(canvas.width, lay.lineH * 35);
+    if (((hi && canvas.fullWidth) || (sep && rows.every(r => !r.action))) && actX != null && !prev?.acts) for (const r of rows) {
       try {
         const box = { x0: actX, x1: lay.msg.x1, y0: r.band.y0 - lay.lineH * 0.3, y1: r.band.y1 };
-        let c = await readCell(canvas, box, canvas.width, cut, worker, 'act ' + r.order_no);
+        let c = await readCell(canvas, box, cellW, cut, worker, 'act ' + r.order_no);
         // 긁힌 화면: 읽을 때마다 다르면 자잘한 무늬를 지운 그림으로도 읽어 더 한결같은 쪽을 씀
         const mean = l => (l.length ? l.reduce((a, x) => a + (x.q ?? 0) - (x.unsure ? 0.2 : 0), 0) / l.length : 0);
-        if (hard && mean(c) < 0.95) { clean ||= evened(canvas, 0.4); const d = await readCell(clean, box, canvas.width, cutEven, worker, 'act ' + r.order_no); if (mean(d) > mean(c)) c = d; }
+        if (hard && mean(c) < 0.95) { clean ||= evened(canvas, 0.4); const d = await readCell(clean, box, cellW, cutEven, worker, 'act ' + r.order_no); if (mean(d) > mean(c)) c = d; }
         const good = pickCell(c), t = joinAction(good.map(x => x.text));
         if (!t || good.length < c.length || junkAction(t) || !/[가-힣A-Za-z0-9]{2}/.test(t)) continue;
-        const nz = s => (s || '').replace(/[^가-힣A-Za-z0-9]/g, ''); const was = nz((r.action || '').replace(/(?:\s+[A-Za-z]{1,2})+$/, '')); if (was.length > nz(t).length && was.includes(nz(t)) && !(sep && !gap && latinEdge != null && latinEdge < sep.x - lay.lineH * 0.4)) continue; // 예전 경계가 문자 칸 쪽으로 물려 있었으면 앞에 붙은 글자는 주소 조각 // 새 방식이 두 줄 중 한 줄을 놓친 경우
+        // 새 방식이 두 줄 중 한 줄을 놓쳤으면 예전 값을 씀. 다만 예전 값에 덧붙은 것이 얼룩(가격 뒤의 숫자, 짧은 영문)이거나, 예전 경계가 문자 칸 쪽으로 물려 앞에 주소 조각이 붙은 것이면 새 값
+        if (keepsOld(r.action, t) && !(sep && !gap && latinEdge != null && latinEdge < sep.x - lay.lineH * 0.4)) continue;
         r.action = t; r.action_odd = actionLooksOdd(t) || good.some(x => x.unsure);
       } catch { break; }
     }
@@ -366,7 +369,28 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     }
     // 접번·방문일·금액·자재가 의심스러운 줄은 그 줄의 칸만 숫자 전용으로 다시 읽음.
     // 값 규칙(부가세 10%, 천 원 단위, 자재 ≤ 매출, 접번 = 문자 칸 코드)을 모두 통과할 때만 바꾸고 표시를 지움
-    const days = rows.map(r => r.visit_date);
+    const days = rows.map(r => r.visit_date), wide = !!hi && canvas.fullWidth;
+    const digits = async (q, target, chars, W = canvas.width) => {
+      await worker.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '0', tessedit_char_whitelist: chars });
+      return (await worker.recognize(cut(q, target / (W * 0.034)))).data.text.replace(/\s/g, '');
+    };
+    const days2 = async (r, i) => {
+      // 표의 날짜 순서(지난정산은 최근순, 처리실적은 오래된순)에 맞는 값만 받음
+      const vs = days.filter(Boolean), up = vs.slice(1).filter((d, k) => d > vs[k]).length, down = vs.slice(1).filter((d, k) => d < vs[k]).length;
+      const [lo, hi2] = [days.slice(0, i).reverse().find(Boolean), days.slice(i + 1).find(Boolean)][up > down ? 'slice' : 'reverse']();
+      const fits = d => (!lo || d >= lo) && (!hi2 || d <= hi2);
+      const W = canvas.width, ls = inkLines(canvas, { ...lay.left, y0: Math.max(lay.left.y0, r.band.y0), y1: Math.min(lay.left.y1, r.band.y1) }, W).filter(l => l.x1 - l.x0 > W * 0.085);
+      for (const l of ls.slice(1, 3)) { // 첫 줄은 접번
+        const q = { x0: Math.max(0, l.x0 - W * 0.007), x1: l.x1 + W * 0.007, y0: l.y0 - W * 0.007, y1: l.y1 + W * 0.007 }, seen = [];
+        for (const t of [44, 36, 56]) {
+          const m = (await digits(q, t, '0123456789.')).match(/^(\d\d)\.?(\d\d)\.?(\d\d)$/), d = m && parseDate(`${m[1]}.${m[2]}.${m[3]}`);
+          if (d && fits(d)) { if (seen.includes(d)) return d; seen.push(d); }
+          if (d && d === r.visit_date) return d;
+        }
+      }
+      return null;
+    };
+    const sums = await moneyByWidth(canvas, rows, lay, digits);
     for (const [i, r] of rows.entries()) {
       const has = re => (r.flags || []).some(f => re.test(f)), drop = re => { r.flags = r.flags.filter(f => !re.test(f)); };
       const H = lay.lineH, band = { y0: Math.max(lay.amt.y0, r.band.y0), y1: Math.min(canvas.height, r.band.y1), h: H };
@@ -381,6 +405,30 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
         const best = [...seen].sort((p, q) => n(q) - n(p))[0];
         if (best && n(best) >= 2 && n(best) * 2 > seen.length) { Object.assign(r, best, { amount: best.sales + best.vat }); drop(/금액|자재|보정/); }
         else if (!flagged && seen.length > 1) r.flags.push(seen.some(v => v.sales !== r.sales) ? '금액 확인' : '자재 확인');
+      }
+      // 금액: 글자 폭으로 센 자릿수와 다르거나 확인 표시가 남은 줄은, ₩를 떼고 숫자만 줄마다 읽은 값으로
+      if (sums) {
+        const len = v => (v == null ? -1 : String(v).length), n = sums.count(i);
+        if (n && (has(/금액|자재|보정/) || len(r.sales) !== n[0] || len(r.vat) !== n[1] || len(r.material) !== n[2])) {
+          const v = await sums.read(i);
+          if (v) { Object.assign(r, v, { amount: v.sales + v.vat }); drop(/금액|자재|보정/); }
+          else if (!has(/금액|자재/)) r.flags.push(len(r.sales) !== n[0] ? '금액 확인' : '자재 확인');
+        }
+      }
+      // 접번 확인 표시가 남은 줄: 접번 줄만 잘라 세 번 읽음. 두 번 이상 같고 문자 칸 코드와 맞으면 그 값, 코드를 못 읽었으면 세 번이 모두 같고 표의 다른 접번과 가까울 때만
+      if (wide && has(/접번/)) {
+        const W = canvas.width, l = inkLines(canvas, { ...lay.left, y0: Math.max(lay.left.y0, r.band.y0), y1: Math.min(lay.left.y1, r.band.y1) }, W).find(q => q.x1 - q.x0 > W * 0.075 && q.x1 - q.x0 < W * 0.125);
+        if (l) {
+          const got = [], pad = W * 0.007; for (const t of [44, 36, 56]) got.push(await digits({ x0: Math.max(0, l.x0 - pad), x1: l.x1 + pad, y0: l.y0 - pad, y1: l.y1 + pad }, t, '0123456789'));
+          const no = got.find((v, k) => /^\d{6}$/.test(v) && got.indexOf(v) !== k), near = rows.map(q => Number(q.order_no)).filter(Boolean).sort((a, b) => a - b), m = near[near.length >> 1];
+          if (window.__ml) window.__ml.push(['no', r.order_no, r.code4, got]);
+          if (no && (r.code4 ? no.endsWith(r.code4) : got.every(v => v === no) && near.length >= 3 && Math.abs(Number(no) - m) <= 3000)) { r.order_no = no; drop(/접번/); }
+        }
+      }
+      // 방문일: 날짜 줄만 잘라 두 번 읽어 확인. 두 번이 같고 지금 값과 다르면 한 번 더 읽어 다수결
+      if (wide && days2) {
+        const got = await days2(r, i);
+        if (got && got !== r.visit_date) { r.visit_date = days[i] = got; drop(/방문일/); }
       }
       if (has(/접번|방문일/)) {
         const nos = [], ds = [];
@@ -544,7 +592,9 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       const a = spaceAddress(copySpaces(cleanAddress(c.map(x => x.text).join('\n')), result.address)), len = s => (s || '').replace(/\s/g, '').length;
       if (a && len(a) >= len(result.address) * 0.7 && (splitAddress(a) || !splitAddress(result.address || ''))) {
         if (result.address && result.address !== a) result.address_alt = result.address;
-        result.address = a; cellAddr = true; if (c.some(x => x.unsure && !/오\s*늘/.test(x.text))) result.unsure.push('address');
+        result.address = a; cellAddr = true;
+        if (/\d{3}5$/.test(a) && result.address_alt?.replace(/\s|호$/g, '') === a.slice(0, -1).replace(/\s/g, '')) result.address = a.slice(0, -1) + '호'; // 503호 → 5035
+         if (c.some(x => x.unsure && !/오\s*늘/.test(x.text))) result.unsure.push('address');
       }
     } catch { /* 새 방식이 안 되면 예전 값 */ }
   }
@@ -681,7 +731,8 @@ async function readRemark(rl, { cut, worker, orderNo }) {
   for (const l of mine) {
     const sk = Math.abs(rl.slope) * (l.x1 - l.x0) / 2, m = ((l.x0 + l.x1) / 2 - rl.xc) * rl.slope; // 기울기만큼 위아래로 옮기고 넓힘
     const r = { x0: Math.max(rl.split, l.x0 - pad), x1: Math.min(rl.x1, l.x1 + pad), y0: l.y0 + m - sk - pad, y1: l.y1 + m + sk + pad };
-    const v = await readRemarkLine(r, H, cut, worker, l.gaps.map(g => (g.x - r.x0) / H));
+    const v = await readRemarkLine(r, H, cut, worker, l.gaps.map(g => (g.x - r.x0) / H), true);
+    if (v.text && /^\/?북(?=\d)/.test(v.text)) { v.text = v.text.replace('북', '놋북'); v.unsure = true; } // 앞 글자를 놓친 '놋북25구입'
     if (v.text && /[가-힣A-Za-z0-9]/.test(v.text)) { out.push(v.text); if (v.unsure) unsure = true; }
   }
   return { rows: Math.max(1, nums.length), order_no: nums.length ? no(nums[Math.max(0, k)]) : null, sure: nums.length > 0 && sure(nums[Math.max(0, k)]),
@@ -689,7 +740,8 @@ async function readRemark(rl, { cut, worker, orderNo }) {
 }
 // 칸(주소·증상·조치) 안의 글자 줄 찾기: 잉크(주변 바탕보다 어두운 점)가 있는 가로줄 묶음 → 줄마다 글자가 있는 가로 범위와 띄어쓰기 자리
 // 칸 테두리처럼 폭 전체가 어두운 줄은 뺌. W = 화면 폭
-function inkLines(canvas, r, W) {
+// split: 이만큼(화면 폭 비율) 넘게 비면 다른 덩어리. near: 가장 긴 덩어리 대신 이 가로 자리에 가장 가까운 덩어리
+function inkLines(canvas, r, W, { split = 0.045, near = null } = {}) {
   let slope = 0;
   const x0 = Math.max(0, Math.round(r.x0)), x1 = Math.min(canvas.width, Math.round(r.x1)), y0 = Math.max(0, Math.round(r.y0)), y1 = Math.min(canvas.height, Math.round(r.y1));
   const w = x1 - x0, h = y1 - y0; if (w < W * 0.02 || h < W * 0.015) return [];
@@ -733,8 +785,8 @@ function inkLines(canvas, r, W) {
   for (const q of out) {
     if (q.y1 - q.y0 < W * 0.016 || q.y1 - q.y0 > W * 0.075) continue;
     const cols = []; for (let x = 0; x < w; x++) { let n = 0; for (let y = q.y0; y < q.y1; y++) if (ink(x, y)) n++; cols.push(n >= (q.y1 - q.y0) * 0.95 && (x < W * 0.012 || x > w - W * 0.012) ? 0 : n >= 2 ? 1 : 0); }
-    const gs = []; for (let i = 0; i < w; i++) if (cols[i]) { const p = gs[gs.length - 1]; if (p && i - p[1] < W * 0.045) p[1] = i; else gs.push([i, i]); }
-    const main = [...gs].sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0]; if (!main || main[1] - main[0] < W * 0.012) continue;
+    const gs = []; for (let i = 0; i < w; i++) if (cols[i]) { const p = gs[gs.length - 1]; if (p && i - p[1] < W * split) p[1] = i; else gs.push([i, i]); }
+    const off = g => Math.abs(x0 + (g[0] + g[1]) / 2 - near), main = [...gs].sort((a, b) => near != null ? off(a) - off(b) : (b[1] - b[0]) - (a[1] - a[0]))[0]; if (!main || main[1] - main[0] < W * 0.012) continue;
     const gaps = []; let from = -1;
     for (let x = main[0]; x <= main[1]; x++) { if (!cols[x]) { if (from < 0) from = x; } else { if (from >= 0) gaps.push({ x: x0 + (from + x) / 2, w: (x - from) / W }); from = -1; } }
     const lean = Math.abs(slope) * (main[1] - main[0]) / 2;
@@ -742,6 +794,50 @@ function inkLines(canvas, r, W) {
     res.push({ x0: x0 + main[0], x1: x0 + main[1], y0: y0 + q.y0 + m - lean, y1: y0 + q.y1 + m + lean, gaps: gaps.filter(a => a.w >= Math.max(0.0115, usual * 2.9)), all: gaps.map(a => Math.round(a.w * 1000)) });
   }
   return res;
+}
+// 정산 금액 칸: 오더마다 매출·부가세·자재 세 줄. 업무폰 글꼴은 숫자 폭이 모두 같아 줄의 폭만으로 자릿수를 알 수 있음
+// (폭 1300 화면: ₩0 41 · ₩3,000 117 · ₩30,000 138 · ₩300,000 160 · ₩1,150,000 193). ₩를 1로 읽는 문제(220,000 → 1,220,000)를 여기서 잡음 (2026.12.25)
+async function moneyByWidth(canvas, rows, lay, digits) {
+  if (!rows.length) return null;
+  // 화면 끝이 사진 밖으로 나가 펴지 못한 사진은 화면 폭을 글자 높이로 짐작
+  const flat = !!canvas.fullWidth, W = flat ? canvas.width : Math.min(canvas.width, lay.lineH * 35), k = W / 1300, NEED = { 1: 41, 4: 117, 5: 138.5, 6: 160.5, 7: 193 };
+  const first = rows[0].band, last = rows[rows.length - 1].band;
+  const ls = inkLines(canvas, { x0: lay.amt.x0 - (flat ? 14 : 45) * k, x1: lay.amt.x1, y0: first.y0 - lay.lineH * 0.6, y1: Math.min(lay.amt.y1, last.y1 + lay.lineH * 2.5) }, W, { split: 0.02, near: (lay.amt.x0 + lay.amt.x1) / 2 }).filter(l => l.y1 - l.y0 < W * 0.045);
+  if (ls.length < 3) return null;
+  const y = l => (l.y0 + l.y1) / 2, gaps = ls.slice(1).map((l, i) => y(l) - y(ls[i])).sort((a, b) => a - b), step = gaps[Math.floor(gaps.length * 0.3)];
+  const groups = []; for (const l of ls) { const g = groups[groups.length - 1]; if (g && y(l) - y(g[g.length - 1]) < step * 1.11) g.push(l); else groups.push([l]); }
+  // 금액은 칸 가운데로 맞춰져 있음 → 가운데 자리(여러 줄의 가운데 값)에서 가까운 쪽 끝까지의 두 배가 진짜 폭 (조치 칸 끝 글자나 얼룩이 붙은 줄도 맞게)
+  const mid = [...ls].map(l => (l.x0 + l.x1) / 2).sort((a, b) => a - b)[ls.length >> 1];
+  // (처리실적 화면은 오른쪽 맞춤이라 해당 없음 → 줄마다 가운데가 더 고른지 오른쪽 끝이 더 고른지로 가림)
+  const spread = f => { const v = ls.map(f).sort((a, b) => a - b); return v[Math.floor(v.length * 0.8)] - v[Math.floor(v.length * 0.2)]; };
+  if (spread(l => (l.x0 + l.x1) / 2) < spread(l => l.x1)) for (const l of ls) { const h = Math.min(l.x1 - mid, mid - l.x0); if (h > 12 * k && l.x1 - l.x0 - 2 * h > 7 * k) { l.x0 = mid - h; l.x1 = mid + h; } }
+  // 표마다 조금 다른 배율은 ₩0이 아닌 줄들의 폭으로 맞춤
+  const size = (l, z) => { const w = (l.x1 - l.x0) / k / z; let best = null; for (const [n, v] of Object.entries(NEED)) if (!best || Math.abs(w - v) < Math.abs(w - NEED[best])) best = n; return Math.abs(w - NEED[best]) < 8 ? +best : null; };
+  const zs = ls.map(l => { const n = size(l, 1); return n && n > 1 ? (l.x1 - l.x0) / k / NEED[n] : null; }).filter(Boolean).sort((a, b) => a - b), z = zs[zs.length >> 1] || 1;
+  const trip = groups.flatMap(q => q.length % 3 ? q.slice(2).map((_, j) => q.slice(j, j + 3)) : q.filter((_, j) => j % 3 === 0).map((_, j) => q.slice(j * 3, j * 3 + 3))).filter(q => q.every(l => size(l, z)));
+  const of = trip.length === rows.length && trip.every((t, i) => !i || y(t[0]) > y(trip[i - 1][2])) ? trip : rows.map(r => { const c = (r.band.y0 + r.band.y1) / 2, g = [...trip].sort((a, b) => Math.abs(y(a[1]) - c) - Math.abs(y(b[1]) - c))[0]; return g && Math.abs(y(g[1]) - c) < step * 0.9 ? g : null; });
+  if (window.__ml) window.__ml.push({ step, z, of: of.map((g, i) => [rows[i].order_no, g && g.map(l => [Math.round(l.x1 - l.x0), size(l, z)])]) });
+  const count = i => { const g = of[i], n = g?.map(l => size(l, z)); return n && n.every(Boolean) ? n : null; };
+  const read = async i => {
+    const v = [];
+    for (const l of of[i]) {
+      const n = size(l, z); if (n === 1) { v.push(0); continue; }
+      const q = { x0: l.x0 + 20.5 * k * z, x1: l.x1 + 8 * k, y0: l.y0 - 8 * k, y1: l.y1 + 8 * k }, seen = [];
+      let ok = null;
+      for (const t of [44, 36, 56, 48]) {
+        const s = (await digits(q, t, '0123456789,', W)).replace(/,/g, '');
+        if (s.length !== n || s[0] === '0') continue;
+        if (seen.includes(s)) { ok = Number(s); break; }
+        seen.push(s);
+      }
+      if (window.__ml) window.__ml.push([rows[i].order_no, n, ok, seen]);
+      if (ok == null) { if (!seen.length) return null; ok = Number(seen[0]); }
+      v.push(ok);
+    }
+    const [s, t, m] = v;
+    return Math.abs(t - Math.round(s / 10)) <= 1 && (s + t) % 500 === 0 && m <= s && m % 1000 === 0 ? { sales: s, vat: t, material: m } : null;
+  };
+  return { count, read };
 }
 // 칸 하나를 줄마다 읽음 → [{ text, unsure }]
 async function readCell(canvas, r, W, cut, worker, tag = '') {
@@ -757,7 +853,7 @@ async function readCell(canvas, r, W, cut, worker, tag = '') {
 
 // 비고 한 줄: 한글 엔진(한글·숫자)과 영어 엔진(cpu, d4/8g, m.2)이 읽은 것을 글자 위치로 맞춰 합침
 // 세 번 읽은 것이 똑같고 한글·가격뿐이면(윈오 19.8) 더 읽지 않음. 숫자 덩어리(88)는 영어(8g)일 수 있어 영어 엔진으로 확인
-async function readRemarkLine(r, H, cut, worker, gaps) {
+async function readRemarkLine(r, H, cut, worker, gaps, jamo = false) {
   const read = async (w, targets) => {
     const out = [];
     await w.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
@@ -772,12 +868,12 @@ async function readRemarkLine(r, H, cut, worker, gaps) {
   const w = (r.x1 - r.x0) / H, pad = 0.007 / 0.034, str = k => k.map(s => s.t).join('').replace(/\s/g, '').replace(/^[|ㅣ'"`‘’:;,.!]+|[|ㅣ'"`‘’;,.]+$/g, '');
   const kor = await read(worker, [34, 42, 52]), one = str(kor[0]), same = one && kor.every(k => str(k) === one);
   if (!same) { const best = await getBestWorker().catch(() => null); if (best) kor.push(...await read(best, [36, 46])); }
-  let v = mergeLine(kor, [], w, gaps, pad), eng = [];
+  let v = mergeLine(kor, [], w, gaps, pad, jamo), eng = [];
   if (!(same && /^[가-힣\/,]*(\d{1,3}\.\d)?[가-힣\/,]*$/.test(one))) {
     const ew = await getEngWorker().catch(() => null);
     if (ew) {
-      eng = await read(ew, [34, 42, 52]); const u = mergeLine(kor, eng, w, gaps, pad);
-      if (u.text !== v.text || u.unsure) { eng.push(...await read(ew, [38, 47])); v = mergeLine(kor, eng, w, gaps, pad); } else v = u;
+      eng = await read(ew, [34, 42, 52]); const u = mergeLine(kor, eng, w, gaps, pad, jamo);
+      if (u.text !== v.text || u.unsure) { eng.push(...await read(ew, [38, 47])); v = mergeLine(kor, eng, w, gaps, pad, jamo); } else v = u;
     }
   }
   if (window.__cells) window.__cells.push({ kor, eng, w, gaps, pad });
@@ -1031,7 +1127,7 @@ function remarkLayout(canvas, lines, full) {
 // skipDark: 통째로 어두운 가로줄(비스듬히 찍힌 남색 페이지 번호 띠)은 글자가 아니므로 빼고 셈
 function columnGap(canvas, x0, x1, y0, y1, h, skipDark = false) {
   const e = evened(canvas), W = x1 - x0, H = y1 - y0;
-  if (W < h * 6 || H < h * 6) return null;
+  if (W < h * 6 || H < h * (skipDark ? 4 : 6)) return null;
   const d = e.getContext('2d').getImageData(x0, y0, W, H).data, ink = new Float32Array(W);
   const raw = canvas.getContext('2d').getImageData(x0, y0, W, H).data, all = []; for (let i = 0; i < raw.length; i += 4 * 997) all.push(raw[i]); all.sort((a, b) => a - b); const paper = all[all.length >> 1];
   const ys = []; for (let y = 0; y < H; y += 2) { if (skipDark) { const v = []; for (let x = 0; x < W; x += 7) v.push(raw[(y * W + x) * 4]); v.sort((a, b) => a - b); if (v[v.length >> 1] < paper * 0.65) continue; } ys.push(y); }

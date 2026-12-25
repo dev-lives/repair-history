@@ -2,7 +2,7 @@ import { saveRecord, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo, migrateAll } from './db.js';
 import { prepareImage } from './image.js';
 import { verifyAddress, splitAddress, editDist } from './juso.js';
-import { checkPhoto, MIN_PX, MIN_SHARP } from './capture.js';
+import { checkPhoto, MIN_PX, MIN_SHARP, MIN_STEEP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
@@ -142,13 +142,15 @@ $('#fileCamera').addEventListener('change', async e => {
   // 업무폰 화면을 못 찾았거나, 폭이 900px 안 되거나, 흐리면 다시 찍기를 권함 (그래도 읽기 가능)
   // 반사(glare): 정상 사진 49장 모두 0, 반사 사진 0.054 이상 → 0.03부터 안내. 어두움(dark): 정상 186 이상, 밤 차 안 60 안팎
   const dark = m && m.dark < 110;
+  const shaken = m && ((m.steep != null && m.steep < MIN_STEEP) || (m.steepX != null && m.steepX < MIN_STEEP - 0.075));
   const why = !m ? null
     : !m.found ? '사진에서 업무폰 화면을 찾지 못했어요.'
     : m.px < MIN_PX ? '업무폰 화면이 작게 찍혔어요. 글자를 못 읽을 수 있어요.'
     : m.glare >= 0.03 ? '화면에 빛이 반사돼 하얗게 뜬 곳이 있어요. 그 부분 글자는 못 읽어요.'
-    : m.sharp < MIN_SHARP ? (dark ? '어두워서 사진이 흔들렸어요. 글자를 못 읽을 수 있어요.' : '사진이 흐려요(초점·흔들림). 글자를 못 읽을 수 있어요.') : null;
+    : m.sharp < MIN_SHARP ? (dark ? '어두워서 사진이 흔들렸어요. 글자를 못 읽을 수 있어요.' : '사진이 흐려요(초점·흔들림). 글자를 못 읽을 수 있어요.')
+    : shaken ? '찍을 때 손이 흔들려 글자가 번졌어요. 접수번호나 주소를 못 읽을 수 있어요.' : null;
   const tip = !m ? '' : m.glare >= 0.03 && m.found && m.px >= MIN_PX ? '폰을 조금 기울이거나 몸으로 빛을 가리고 찍어 주세요. (차 안이면 햇빛 반대쪽으로)'
-    : dark ? '업무폰 밝기를 올리고, 밤 차 안이면 실내등을 켠 뒤 폰을 고정해서 찍어 주세요.' : '';
+    : dark ? '업무폰 밝기를 올리고, 밤 차 안이면 실내등을 켠 뒤 폰을 고정해서 찍어 주세요.' : shaken ? '팔꿈치를 몸에 붙이고, 찍고 나서 1초쯤 그대로 있어 주세요.' : '';
   if (why && await askRetake(why, m, tip)) return $('#fileCamera').click();
   await handleImage(file);
 });
@@ -239,7 +241,7 @@ function askRetake(why, m, tip = '') {
   const box = $('#retake');
   box.querySelector('.rtWhy').textContent = why;
   box.querySelector('.rtTip').textContent = tip || '업무폰을 화면 가득 차게, 초점이 맞을 때 찍어 주세요. (화면을 눌러 초점을 맞추면 좋아요)';
-  box.querySelector('.rtNum').textContent = m?.found ? `업무폰 화면 폭 ${Math.round(m.px)}px (필요 ${MIN_PX}px) · 선명도 ${Math.round(m.sharp)} (필요 ${MIN_SHARP})` : '';
+  box.querySelector('.rtNum').textContent = m?.found && !/흔들려/.test(why) ? `업무폰 화면 폭 ${Math.round(m.px)}px (필요 ${MIN_PX}px) · 선명도 ${Math.round(m.sharp)} (필요 ${MIN_SHARP})` : '';
   box.hidden = false;
   return new Promise(resolve => {
     box.querySelector('.rtAgain').onclick = () => { box.hidden = true; resolve(true); };
@@ -1496,7 +1498,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.24-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.25-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

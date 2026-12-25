@@ -211,6 +211,7 @@ export function cleanAddress(text) {
   const note = raw.findIndex(l => /오\s*[늘능].{0,4}\d|남\s*[음을]\s*[)）]|\d\s*\/\s*3\s*회|\d\s*회\s*\S{1,4}\s*[)）]/.test(l));
   const lines = (note >= 0 ? raw.slice(0, note) : raw).map(cleanAddrLine).filter(Boolean);
   // 화면은 글자 단위로 줄이 바뀌지만 숫자 중간에서는 안 끊김 → '13' + '1층'처럼 숫자끼리 만나면 원래 띄어쓰기가 있던 자리
+  lines.forEach((l, i) => { lines[i] = l.replace(/\s*[:：;]?\s*[길결킬]?\s?찾기\s*[|\]}]?$/, ''); }); // 길찾기 버튼 글자
   let s = fixBrands(lines.reduce((a, b) => a + (/\d$/.test(a) && /^\d/.test(b) ? ' ' : '') + b, '')).replace(/\s{2,}/g, ' ').trim();
   // 바로 아래 "기사 입력 주소 ▼ (오늘 3/3회 남음)" 줄이 딸려 들어온 경우: 업무폰 화면 고정 문구라 거기서 자름
   // 길찾기 버튼 테두리가 줄 끝에 자음·모음 한 글자나 '호는/호홍'으로 붙음
@@ -243,6 +244,7 @@ const BRAND_FIX = [
   [/(^|\s)[S5$][KXk]\s*[VvY][I1l|][E£][WVv]+/g, '$1SK VIEW'],
   [/(^|\s)[S5$][KXk]\s*뷰/g, '$1SK뷰'],
   [/(^|\s)[L|1I]H(?=\s*\S)/g, '$1LH'],
+  [/(테크노밸리)\s*[UuVv]?[lI1|]?\s*center\s*/g, '$1U1center '],
 ];
 export function fixBrands(s) {
   let out = String(s || '');
@@ -378,7 +380,7 @@ export function settlementLayout(lines, width, height) {
   };
 }
 
-function parseDate(t) {
+export function parseDate(t) {
   const m = String(t).match(/(\d{2})\s*[.,]\s*(\d{2})\s*[.,]\s*(\d{2})/);
   if (!m) return null;
   const [, yy, mm, dd] = m.map(Number);
@@ -514,6 +516,14 @@ export function joinAction(lines) {
 // 예: "25655"(256ssd 오독), "모모! 99", "고피판", "묘%5060…"
 // 조치가 아니라 얼룩을 읽은 글자 뭉치인지 (너무 길거나, 한글·숫자가 거의 없음)
 export const junkAction = s => !!s && (s.length > 60 || (s.length > 8 && (s.match(/[가-힣\d]/g) || []).length < s.length * 0.3));
+// 예전 값(was)이 새 값(now)을 품고 더 길 때, 남는 조각이 진짜 글자면 true
+export function keepsOld(was, now) {
+  const nz = s => (s || '').replace(/[^가-힣A-Za-z0-9]/g, ''), a = nz(was), b = nz(now);
+  if (a.length <= b.length || !a.includes(b)) return false;
+  const at = a.indexOf(b), left = a.slice(0, at), right = a.slice(at + b.length), part = /cpu|ssd|hdd|ram|mb|lcd|led|win|vga|usb|pc|Cpu|Ram|Lcd|Led|Win|CPU|SSD|HDD|RAM|MB|LCD|LED|WIN|VGA|USB|PC|OS|SW|HW|AS|\d+g/;
+  const dirt = x => !x || (/^[A-Za-z]{1,3}$/.test(x) && !part.test(x)) || (/\d$/.test(b) && x === right && /^\d+$/.test(x));
+  return !(dirt(left) && dirt(right));
+}
 export function actionLooksOdd(s) {
   if (!s) return false;
   const t = s.replace(/\s+/g, '');
@@ -970,6 +980,7 @@ export function symptomVocab(savedSymptoms = []) {
 }
 
 export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
+  symptom = symptom && symptom.replace(/(?<![힘만잠물])듬(?=$|[\/\s])/g, '뜸'); // 신호없음뜸·화면안뜸
   if (!symptom) return symptom;
   // 분류명 뒤에 붙는 잡음 자르기: 한글·영어·숫자·'/'·괄호가 아닌 글자(~ … | · — 등)가 나오면 거기서 끝
   let base = String(symptom).replace(/^[^\p{L}\p{N})]+/u, '');
@@ -1199,8 +1210,10 @@ function consensus(list) {
   }
   return out;
 }
+const PARTS = ['LED', 'LCD', 'SSD', 'HDD', 'CPU', 'GPU', 'RAM', 'USB', 'VGA', 'RTX', 'GTX', 'DDR', 'NVME', 'WIFI', 'BIOS', 'OLED'];
 const SAME = { O: '0', o: '0', Q: '0', I: '1', l: '1', S: '5', s: '5', B: '8', Z: '2', z: '2' };
-export function mergeLine(kor, eng, width, gaps = [], pad = 0.2) {
+// jamo: 기사들이 쓰는 자음 줄임말(ㄱㅈ, ㅇㅋ)을 지우지 않음 (비고만)
+export function mergeLine(kor, eng, width, gaps = [], pad = 0.2, jamo = false) {
   const clean = t => t.replace(/\s/g, '').replace(/^[|ㅣ'"`“”‘’:;,.ㆍ·^\]~_!]+(?=.)/, '').replace(/[|ㅣ｜\]\[{}'"`“”‘’;,ㆍ·^_~]+$/, '');
   const K = kor.map(k => clean(k.map(s => s.t).join(''))).filter(Boolean); eng = eng.filter(k => k.length);
   if (K.length < 2) return { text: null, unsure: false, q: 0 };
@@ -1242,7 +1255,7 @@ export function mergeLine(kor, eng, width, gaps = [], pad = 0.2) {
   }
   let cs = flat(); unsure = segs.some(s => s.bad) || cs.some(x => x.n < tot * 0.6 && /[가-힣\dA-Za-z]/.test(x.c));
   if (cs.some(x => /[^가-힣A-Za-z0-9\/().,+\-?%#~:=*&!@\s]/.test(x.c) && x.n >= tot * 0.5)) unsure = true;
-  cs = cs.filter(x => /[가-힣A-Za-z0-9\/().,+\-?%#~:=*&!@]/.test(x.c)); place(cs);
+  cs = cs.filter(x => /[가-힣A-Za-z0-9\/().,+\-?%#~:=*&!@]/.test(x.c) || (jamo && /[ㄱ-ㅎ]/.test(x.c) && x.n >= tot * 0.8)); place(cs);
   let text = cs.map((x, i) => (x.sp && i ? ' ' : '') + x.c).join('').trim() || null;
   // 한글 엔진이 't]'를 '//'로 읽어 '/'가 겹친 것: 영어 엔진 대부분이 겹치지 않게 읽었으면 하나로
   if (text && eng.length && eng.filter(e => /\/\//.test(e.map(s => s.t).join(''))).length < eng.length / 2) text = text.replace(/\/{2,}/g, '/');
@@ -1277,7 +1290,12 @@ function fuseRun(run, eng, left, right, need, tot, next = false) {
     // 숫자처럼 생긴 영어(O·I·S…)가 소문자 사이에 있지 않으면 한글 엔진의 숫자: RO60 → R060, 그러나 256ssd의 s는 그대로
     strs.push(o.map((q, i) => (q.k && SAME[q.t] === q.k && !(/[a-z]/.test(o[i - 1]?.t || '') || /[a-z]/.test(o[i + 1]?.t || '')) ? q.k : q.t)).join(''));
   }
-  const ec = consensus(strs.filter(Boolean)), E = ec.map(x => x.c).join(''), Ks = k.join('');
+  let ec = consensus(strs.filter(Boolean)); const Ks = k.join('');
+  // 부품 이름의 끝 글자가 옆 한글 자리로 밀려 잘린 것 (LED수리 → LE): 영어 엔진 대부분이 온전한 이름을 읽었으면 그 이름으로
+  { const all = ec.map(x => x.c).join(''), e = (all.match(/[A-Za-z]{2,}$/) || [''])[0], full = e && PARTS.find(w => w.length > e.length && w.startsWith(e.toUpperCase()));
+    const hit = full ? eng.filter(q => q.map(x => x.t).join('').toUpperCase().includes(full)).length : 0;
+    if (full && hit >= eng.length * 0.6) { const low = e === e.toLowerCase(); ec = [...ec.slice(0, -e.length), ...[...full].map(c => ({ c: low ? c.toLowerCase() : c, n: hit }))]; } }
+  const E = ec.map(x => x.c).join('');
   if (E === Ks) return null;
   if (!/[A-Za-z]/.test(E)) { // 숫자뿐인 토막: 한글 엔진은 읽을 때마다 다른데 영어 엔진은 거의 같게 읽었으면 그쪽 (17.6)
     const n = strs.filter(s => s === E).length;
@@ -1319,6 +1337,10 @@ export function joinRemark(lines) {
     if (/^\d{2}(?!\d)/.test(l)) s = s.replace(/(20\d\d-[01]\d)(?:-?1?|\.)$/, '$1-');
     s += l;
   }
+  // 날짜 사이의 빼기표가 빠진 것: 2026-1217 → 2026-12-17
+  s = s.replace(/(20[23]\d)(?:-([01]\d)([0-3]\d)|([01]\d)-([0-3]\d))(?!\d)/g, (m, y, a, b, c, d) => `${y}-${a || c}-${b || d}`);
+  // '놋북'(노트북)은 엔진이 모르는 줄임말이라 늦북·녹북으로 읽힘
+  s = s.replace(/(^|[\/\s\d])[늦녹늣높놈논놓]\s?북/g, '$1놋북');
   return s || null;
 }
 
@@ -1341,4 +1363,6 @@ export function copySpaces(text, from) {
   return out;
 }
 // 주소에서 빠지기 쉬운 띄어쓰기: "번길12-3", "아파트201동", "행복빌라302호", "12-3행복오피스텔"
-export const spaceAddress = s => s && s.replace(/(번길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');
+// 맨 앞 시·도·구가 전부 붙어 있으면(예전 값이 깨져 띄어쓰기를 못 옮긴 경우) 행정구역 이름으로 나눔
+const splitRegion = s => (/^\S{9,}/.test(s) ? s.replace(/^(서울특별시|서울특별|서울|경기도|경기|인천광역시|인천광역|인천)([가-힣]{2,3}시)?([가-힣]{1,3}[구군])?(?=[가-힣])/, (m, a, b, c) => [a, b, c].filter(Boolean).join(' ') + ' ') : s);
+export const spaceAddress = s => s && splitRegion(s).replace(/(U1center)(?=\d)/, '$1 ').replace(/(번길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');

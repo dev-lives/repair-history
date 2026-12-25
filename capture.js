@@ -6,7 +6,7 @@
 // 찍는 건 기사가 버튼으로 직접 함(자동 촬영은 준비 중에 멋대로 찍혀서 뺌). 조건이 맞으면 찍기 버튼이 초록색으로 바뀜.
 // 카메라를 못 쓰는 경우(권한 거절·미지원) null을 돌려주면 기존 방식(기본 카메라 앱)으로 넘어감.
 
-import { findQuad } from './rectify.js';
+import { findQuad, rectifyScreen } from './rectify.js';
 
 const PW = 360;
 // 크기 기준은 "찍힐 사진에서 업무폰 화면 폭이 MIN_PX(900px) 이상"을 카메라 화면 비율로 바꿔서 씀.
@@ -66,9 +66,31 @@ export async function checkPhoto(blob) {
   const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
   try {
     const { g, w, h } = grayOf(bmp, bmp.width, bmp.height), m = measure(g, w, h);
-    return { ...m, px: m.width * bmp.width, sharp: sharpness(bmp, bmp.width, bmp.height), ...light(g, w, h) };
+    return { ...m, px: m.width * bmp.width, sharp: sharpness(bmp, bmp.width, bmp.height), ...light(g, w, h), ...steepness(bmp) };
   }
   finally { bmp.close?.(); }
+}
+
+// 손떨림 검사 (2026.12.25): 편 화면(폭 1300)에서 글자 획 경계가 얼마나 가파른지 = 2픽셀 차이 / 6픽셀 차이.
+//  위아래로 흔들리면 가로획이, 좌우로 흔들리면 세로획이 뭉개짐. 선명도(라플라시안)는 한 방향으로만 흔들린 사진을 통과시켰음
+//  실제 사진 95장: 못 읽은 3장은 가로획 0.48~0.53, 나머지는 0.62 이상
+export const MIN_STEEP = 0.575;
+function steepness(bmp) {
+  try {
+    const c = rectifyScreen(bmp, { width: 1300 }); if (!c) return { steep: null };
+    const W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data, bands = [[], []];
+    for (let k = 0; k < 8; k++) {
+      const a = [], b = [], y0 = Math.floor(H * (0.04 + k * 0.115)), y1 = Math.min(H - 3, Math.floor(y0 + H * 0.115)), g = (x, y) => d[(y * W + x) * 4];
+      for (let y = y0 + 2; y < y1 - 2; y += 2) for (let x = 60; x < W - 60; x += 2) {
+        const h = Math.abs(g(x + 3, y) - g(x - 3, y)), v = Math.abs(g(x, y + 3) - g(x, y - 3));
+        if (h > 50) a.push(Math.abs(g(x + 1, y) - g(x - 1, y)) / h);
+        if (v > 50) b.push(Math.abs(g(x, y + 1) - g(x, y - 1)) / v);
+      }
+      [a, b].forEach((q, i) => { if (q.length > 200) { q.sort((m, n) => m - n); bands[i].push(q[Math.floor(q.length * 0.8)]); } });
+    }
+    const mean = q => (q.length >= 4 ? q.reduce((x, y) => x + y, 0) / q.length : null);
+    return { steepX: mean(bands[0]), steep: mean(bands[1]) }; // steepX: 세로획(좌우 흔들림), steep: 가로획(위아래 흔들림)
+  } catch { return { steep: null }; }
 }
 
 // 빛 상태 (2026.12.22 현장 조건): 화면 안에서
