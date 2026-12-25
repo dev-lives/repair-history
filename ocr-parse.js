@@ -988,7 +988,12 @@ export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
   if (cut > 0) base = base.slice(0, cut);
   base = base.replace(/(\s+[A-Za-z]{1,2})+\s*$/, ''); // 끝에 떨어져 붙은 영어 한두 글자("L") 제거
   const parts = base.split('/').map(t => t.trim()).filter(Boolean);
-  const fixed = parts.map(t => {
+  const fixed = parts.map(part => {
+    // 상담원이 맨 앞에 적은 ')'와 문장 끝 마침표는 그대로 둠
+    const lead = /^\)(?=[가-힣])/.test(part) ? ')' : '', dot = /[가-힣]\.$/.test(part) && part.length > 6 ? '.' : '', t = part.slice(lead.length);
+    const word = fixPart(t); return word && word !== ')' ? lead + word + (dot && !word.endsWith('.') ? dot : '') : word;
+  });
+  function fixPart(t) {
     let clean = t.replace(/^[^\p{L}\p{N})]+|[^\p{L}\p{N})]+$/gu, '');
     clean = clean.replace(/^데[탐탄탈탁]$/, '데탑').replace(/^포[맺맫맵댓](?!터)/, '포맷').replace(/^포(?=\s?(?:요청|윈도우))/, '포맷').replace(/^포$/, '포맷'); // 한글 OCR이 늘 이렇게 틀림
     // 분류명 바로 뒤의 ⓘ 아이콘은 ")", "(1)", "()", "(1", "0)", "ㅇ7" 처럼 읽힘 → 한글 바로 뒤의 그런 꼬리 제거
@@ -1002,7 +1007,7 @@ export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
       (Math.abs(v.length - clean.length) <= 1 && editDist(v, clean) === 1 && Math.max(v.length, clean.length) >= 3) ||
       (v.length - clean.length === 1 && (v.endsWith(clean) || v.startsWith(clean)) && clean.length >= 2));
     return cands.length === 1 ? cands[0] : clean;
-  });
+  }
   if (fixed.length) fixed[fixed.length - 1] = fixed[fixed.length - 1].replace(/(데탑|노트북|주변기기)[^가-힣\/]{1,4}$/, '$1'); // 칸 끝의 ⓘ 아이콘을 ED·E0·!)로 읽은 것
   // 글자·숫자가 없는 조각(ⓘ 아이콘 잔상 "/)" 등)은 버림
   return fixed.filter(t => /[\p{L}\p{N}]/u.test(t) && !/^[\p{N}]?\)?$/u.test(t)).join('/') || null;
@@ -1087,7 +1092,7 @@ export function symptomRect(lines, width, height, fullWidth = false) {
 /* ---------- 여러 번 읽은 값의 다수결 ----------
    같은 칸을 크기를 바꿔 여러 번 읽으면 틀리는 글자가 매번 다름 → 글자 단위로 맞춰 놓고 둘 이상이 같은 글자를 씀.
    띄어쓰기는 기준 문장(나머지와 가장 닮은 것)을 따름 */
-function alignTo(base, other) {
+export function alignTo(base, other) {
   const A = [...base], B = [...other], n = A.length, m = B.length;
   const D = Array.from({ length: n + 1 }, (_, i) => { const r = new Array(m + 1).fill(0); r[0] = i; return r; });
   for (let j = 0; j <= m; j++) D[0][j] = j;

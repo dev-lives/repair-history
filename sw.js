@@ -1,6 +1,6 @@
 // 서비스워커: 앱 화면 파일은 저장하지 않고 항상 인터넷에서 최신 파일을 받음.
 // 인터넷이 안 되면 "연결 필요" 안내만 보여주고 앱은 열리지 않음.
-// (OCR 엔진만 예외로 폰에 저장 — 앱 버전과 상관없는 5.5MB 부품이라 매번 받으면 느려지기만 함)
+// (OCR 엔진만 예외로 폰에 저장 — 앱 버전과 상관없는 부품(Tesseract 5.5MB, PaddleOCR 12MB)이라 매번 받으면 느려지기만 함)
 const OCR_CACHE = 'rh-ocr-v1';
 
 const OFFLINE_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8">

@@ -1,0 +1,154 @@
+// 두 번째 글자 엔진: PaddleOCR 한국어 인식 모델(PP-OCRv5 mobile, Apache-2.0)을 폰 안에서 onnxruntime-web(MIT)으로 돌림.
+// Tesseract와 틀리는 글자가 서로 달라서(8g/88, 팰/팬, 탑/탐 ↔ 윈/원, 맷/맛) 둘을 맞춰 보면 오답을 바로잡거나 노란 칸으로 표시할 수 있음 (2026.12.25)
+// 처음 한 번 약 12MB를 받아 폰에 저장. 못 받거나 못 돌리면 null을 돌려주고 앱은 Tesseract만으로 예전처럼 동작.
+const BASE = new URL('./vendor/paddle/', import.meta.url).href;
+const H = 48; // 모델이 받는 줄 높이
+const WAIT = 20000;
+let ready = null, limit = null;
+
+export function getPP() {
+  if (!ready) {
+    const make = (async () => {
+      const ort = await import(BASE + 'ort.wasm.min.mjs');
+      ort.env.wasm.numThreads = 1; ort.env.wasm.wasmPaths = BASE;
+      const [gz, dict] = await Promise.all([fetch(BASE + 'korean_rec.onnx.gz'), fetch(BASE + 'chars.txt')]);
+      if (!gz.ok || !dict.ok) throw new Error('인식 모델을 받지 못했어요');
+      let buf = new Uint8Array(await gz.arrayBuffer());
+      // 서버가 압축을 이미 풀어 주는 경우도 있음
+      if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      const session = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+      const chars = ['', ...(await dict.text()).trimEnd().split('\n'), ' '];
+      return { ort, session, chars, index: new Map(chars.map((c, i) => [c, i]).filter(([c]) => c)) };
+    })();
+    const load = ready = make.catch(err => { console.warn('pp', err); if (ready === load) setTimeout(() => { ready = null; }, 60000); return null; }); // 잠깐 끊긴 것일 수 있으니 1분 뒤에는 다시 시도
+    // 인터넷이 느리면 부품은 뒤에서 계속 받고, 읽기는 여기까지만 기다렸다가 예전 방식으로 함
+    limit = new Promise(ok => setTimeout(() => ok(null), WAIT));
+  }
+  return Promise.race([ready, limit]);
+}
+
+// 글자 줄 그림(흑백 캔버스) → 모델 입력. inset: 그림 둘레의 흰 여백. trim: 위아래를 잘라 낼 비율(-면 덧댐), wide: 가로 늘림, gamma: 글자를 진하게
+function toInput(src, inset, { trim = 0, wide = 1, gamma = 1 } = {}) {
+  const sw = src.width - inset * 2, sh = src.height - inset * 2, cut = Math.round(sh * trim), h = sh - cut * 2, side = h * 0.3;
+  const w = Math.max(16, Math.round((sw + side * 2) * H / h * wide));
+  const d0 = src.getContext('2d').getImageData(inset, inset, sw, sh).data, v = [];
+  for (let i = 0; i < d0.length; i += 4 * 13) v.push(d0[i]);
+  v.sort((a, b) => a - b); const paper = v[Math.floor(v.length * 0.8)] ?? 255;
+  const c = document.createElement('canvas'); c.width = w; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high';
+  x.fillStyle = `rgb(${paper},${paper},${paper})`; x.fillRect(0, 0, w, H);
+  const k = H / h; x.drawImage(src, inset, inset, sw, sh, side * k * wide, -cut * k, sw * k * wide, sh * k);
+  const d = x.getImageData(0, 0, w, H).data, n = w * H, f = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { const g = (d[i * 4] / 255) ** gamma * 2 - 1; f[i] = f[i + n] = f[i + n * 2] = g; }
+  return { f, w, side: side * k * wide };
+}
+const VIEWS = [{ wide: 1.15 }, { trim: 0.09 }, { trim: -0.1, gamma: 1.6 }];
+
+// 한 줄을 조금씩 다르게 세 번 읽음. 반환: { texts, best, score(text) } (score = 이 글자열일 로그 확률의 평균)
+export async function ppRead(src, { views = VIEWS, only = null, inset = 0 } = {}) {
+  const pp = await getPP(); if (!pp || src.width - inset * 2 < 8 || src.height - inset * 2 < 8) return null;
+  const { ort, session, chars, index } = pp, allow = only && [0, ...[...only].map(c => index.get(c)).filter(Boolean)], runs = [];
+  for (const o of views) {
+    const { f, w, side } = toInput(src, inset, o);
+    const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, w]) });
+    const t = out[session.outputNames[0]], [, T, N] = t.dims, p = t.data;
+    let text = '', last = 0; const conf = [], xs = []; // xs: 글자의 가로 자리 (그림 폭을 1로)
+    for (let i = 0; i < T; i++) {
+      let a = 0, m = -1; const q = i * N;
+      if (allow) { for (const j of allow) if (p[q + j] > m) { m = p[q + j]; a = j; } } else for (let j = 0; j < N; j++) if (p[q + j] > m) { m = p[q + j]; a = j; }
+      if (a && a !== last && chars[a] !== ' ') { text += chars[a]; conf.push(m); xs.push(((i + 0.5) / T * w - side) / (w - side * 2)); }
+      last = a;
+    }
+    runs.push({ p, T, N, text, conf, xs });
+  }
+  const texts = runs.map(r => r.text), score = s => runs.reduce((a, r) => a + ctc(r, s, index), 0) / runs.length;
+  const uniq = [...new Set(texts)].filter(Boolean);
+  const best = uniq.map(t => [t, score(t)]).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  const top = runs.find(r => r.text === best);
+  return { texts, best, score, xs: top?.xs || [], conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
+}
+
+// CTC: 이 글자열이 나올 확률의 로그. 띄어쓰기는 셈하지 않음(빈칸과 같이 봄)
+function ctc({ p, T, N }, s, index) {
+  const ids = [...s.replace(/\s/g, '')].map(c => index.get(c)), sp = index.get(' ');
+  const L = ids.length * 2 + 1, lab = i => (i % 2 ? ids[(i - 1) / 2] : 0), lg = v => Math.log(Math.max(v, 1e-9));
+  const add = (a, b) => (a === -Infinity ? b : b === -Infinity ? a : Math.max(a, b) + Math.log1p(Math.exp(-Math.abs(a - b))));
+  const em = (t, i) => { const k = lab(i); return k === undefined ? Math.log(1e-9) : lg(k ? p[t * N + k] : p[t * N] + (sp ? p[t * N + sp] : 0)); };
+  let a = new Float64Array(L).fill(-Infinity); a[0] = em(0, 0); if (L > 1) a[1] = em(0, 1);
+  for (let t = 1; t < T; t++) {
+    const b = new Float64Array(L).fill(-Infinity);
+    for (let i = 0; i < L; i++) { let v = a[i]; if (i) v = add(v, a[i - 1]); if (i > 1 && i % 2 && lab(i) !== lab(i - 2)) v = add(v, a[i - 2]); b[i] = v === -Infinity ? v : v + em(t, i); }
+    a = b;
+  }
+  return L > 1 ? add(a[L - 1], a[L - 2]) : a[0];
+}
+
+// 늘 같은 쪽으로 틀리는 글자: 이 모델은 '윈'을 '원'으로 읽음(Tesseract는 맞게 읽음)
+const WIN = /원(?=도우(?!미))|(?<![가-힣])원(?=도|설|오|[0-9]|업|텐|열)/g;
+export const winFix = s => String(s || '').replace(WIN, '윈');
+const bare = s => String(s || '').replace(/\s/g, '').replace(/^[|ㅣ'"`‘’:;,.!]+(?=.)|[|ㅣ'"`‘’;,]+$/g, '');
+export const ppAgrees = (text, r) => !!text && !!r?.best && winFix(bare(text)) === winFix(bare(r.best));
+
+// Tesseract 값(v)과 새 모델 값(r)을 글자마다 맞춰 봄. 다른 토막은 새 모델이 보기에 얼마나 더 그럴듯한지(gap)로 고름
+//  시험(실제 사진 253줄): 두 값이 같으면 틀린 것 1줄(i5를 15로). 다를 때 gap 3.5를 넘으면 새 모델이, 3 아래면 Tesseract가 맞았음
+const TAKE = 3.2;
+// at: 띄어쓰기가 있는 자리 (줄 폭을 1로). 없으면 원래 글의 띄어쓰기를 옮김
+export function ppMerge(v, r, align, at = null) {
+  if (!r?.best) return v;
+  const all = [...r.best], keep = all.map((c, i) => [c, r.xs[i]]).filter(([c]) => /[가-힣ㄱ-ㅎA-Za-z0-9\/().,+\-?%#~:=*&!@①]/.test(c));
+  while (keep.length > 1 && /[,:.!]/.test(keep[0][0])) keep.shift();
+  while (keep.length && /[,]/.test(keep[keep.length - 1][0])) keep.pop();
+  let T = bare(v.text), icon = false;
+  // 증상 칸 끝의 ⓘ 아이콘
+  if (keep.length > 1 && /[i①]/.test(keep[keep.length - 1][0]) && /[가-힣]/.test(keep[keep.length - 2][0])) { keep.pop(); icon = true; T = T.replace(/(?<=[가-힣])[^가-힣A-Za-z]{0,3}[A-Za-z]?$/, ''); }
+  const P = keep.map(k => k[0]).join('').replace(/①/g, ''), votes = r.texts.filter(t => bare(t) === bare(r.best)).length;
+  // 두 엔진이 똑같이 틀리는 말도 바로잡음: 윈도우·윈오·윈설, 포맷
+  const fix = s => winFix(s).replace(/포[맺맫맵맛](?!터)/g, '포맷');
+  const space = s => (at ? spaceAt(fix(s), P, keep.map(k => k[1]), at, align) : spaced(v.text, fix(s), align));
+  if (!P) return v;
+  if (!T) return P.length >= 2 && votes >= 2 ? { ...v, text: space(P), unsure: !(r.same && r.conf > 0.9), q: 1 } : v;
+  if (winFix(T) === winFix(P)) return { ...v, text: space(T), unsure: false, q: Math.max(v.q ?? 0, 0.9), both: true };
+  const A = [...T], { sub, ins, dist } = align(T, P), segs = [];
+  for (let i = 0; i <= A.length; i++) {
+    const last = segs[segs.length - 1];
+    if (ins[i]) { if (last?.diff && last.end === i) last.p += ins[i]; else segs.push({ diff: true, a: '', p: ins[i], end: i }); }
+    if (i === A.length) break;
+    const l = segs[segs.length - 1];
+    if (sub[i] === A[i]) { if (l && !l.diff) { l.a += A[i]; l.end = i + 1; } else segs.push({ a: A[i], end: i + 1 }); }
+    else if (l?.diff && l.end === i) { l.a += A[i]; l.p += sub[i]; l.end = i + 1; } else segs.push({ diff: true, a: A[i], p: sub[i], end: i + 1 });
+  }
+  const build = (k, x) => segs.map((s, i) => (!s.diff ? s.a : i === k ? x : s.p)).join('');
+  const base = r.score(build(-1, '')), broken = dist > Math.max(2, A.length * 0.25); let unsure = false; // broken: Tesseract 쪽이 통째로 깨짐(흐린 사진) → 새 모델 값
+  const out = segs.map((s, i) => {
+    if (!s.diff) return s.a;
+    const next = segs[i + 1]?.a || '', prev = segs[i - 1]?.a || '';
+    if (winFix(s.p + next) === s.a + next || (s.a === '윈' && s.p === '원' && !next && !/[가-힣]$/.test(prev))) return s.a; // 윈 ↔ 원 (줄 끝 '512ssd/윈'은 다음 줄 '오'로 이어짐)
+    if (/포$/.test(prev) && /^[맺맫맵맛맷]/.test(s.a) && /^[맺맫맵맛맷]/.test(s.p) && s.a.length === 1 && s.p.length === 1) return '맷'; // 포맷
+    const gap = base - r.score(build(i, s.a));
+    if (broken ? votes < 3 || v.unsure : gap > 1.2 && gap < 6) unsure = true;
+    return broken || gap > TAKE ? s.p : s.a;
+  }).join('');
+  if (window.__pp) window.__pp.push([v.text, r.texts, out, unsure]);
+  return { ...v, text: space(out), unsure, q: Math.max(v.q ?? 0, 0.8) };
+}
+// 큰 빈틈(at)마다, 그 자리를 넘어선 첫 글자 앞에 띄어쓰기
+function spaceAt(s, P, xs, at, align) {
+  const { sub, ins } = align(P, s), out = []; // 글자마다 가로 자리: P의 자리를 옮겨 옴
+  for (let i = 0; i <= P.length; i++) {
+    const a = xs[i - 1] ?? 0, b = xs[i] ?? 1, n = [...(ins[i] || '')]; n.forEach((c, k) => out.push([c, a + (b - a) * (k + 1) / (n.length + 1)]));
+    if (sub[i]) out.push([sub[i], b]);
+  }
+  const put = new Set(at.map(g => out.findIndex(([, x]) => x > g)).filter(i => i > 0));
+  // 기호 둘레는 원래 벌어져 있음(2026-12-18) → 띄우지 않음
+  const mark = /[.\-~:]/;
+  return out.map(([c], i) => (put.has(i) && !mark.test(c + out[i - 1][0]) ? ' ' : '') + c).join('');
+}
+// 원래 글의 띄어쓰기를 고친 글로 옮김
+function spaced(old, now, align) {
+  const o = [...String(old || '').trim()], plain = o.filter(c => c !== ' ').join(''), at = new Set(); let n = 0;
+  for (const c of o) if (c === ' ') at.add(n); else n++;
+  if (!at.size) return now;
+  const { sub, ins } = align(plain, now); let out = '';
+  for (let i = 0; i <= plain.length; i++) { const x = (ins[i] || '') + (sub[i] || ''); if (at.has(i) && out && x) out += ' '; out += x; }
+  return out;
+}

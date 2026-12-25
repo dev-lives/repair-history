@@ -258,7 +258,7 @@ function pickEngine() {
 
 // OCR 진행 상태를 로딩 화면 문구로
 function ocrStatus(m) {
-  if (/loading|initializ/.test(m.status)) busy(true, 'OCR 준비 중…\n(처음 한 번만 받아요 · 정산 표용 정밀 글자는 약 11MB)');
+  if (/loading|initializ/.test(m.status)) busy(true, 'OCR 준비 중…\n(처음 한 번만 받아요 · 글자 읽는 부품 약 25MB)');
   else if (m.status === 'detail') busy(true, '글자가 작아서 더 자세히 읽는 중…\n(몇 초 더 걸려요)');
   else if (m.status === 'recognizing text' && !/자세히/.test($('#busyText').textContent))
     busy(true, `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%`);
@@ -1491,7 +1491,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.25-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

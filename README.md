@@ -18,7 +18,7 @@
 기사 실적 정보(목표금액, 순위, 기사수입금, 합산결과)는 저장하지 않습니다.
 
 ## 인식 방식
-- **무료 OCR**: 폰 안에서 Tesseract.js(한국어)로 처리합니다. 키나 비용이 필요 없습니다. 엔진은 `vendor/tesseract/`에 들어 있습니다.
+- **무료 OCR**: 폰 안에서 Tesseract.js(한국어)와 PaddleOCR 한국어 모델 두 엔진으로 읽어 서로 맞춰 봅니다. 키나 비용이 필요 없습니다. 엔진은 `vendor/tesseract/`, `vendor/paddle/`에 들어 있고, 처음 한 번 받아 폰에 저장합니다(PaddleOCR 쪽 약 12MB). 새 엔진을 못 받으면 Tesseract만으로 읽습니다.
 - **Claude API**: 설정에 API 키를 넣으면 사용합니다. 더 정확하지만 유료입니다.
 
 ## 데이터
@@ -35,3 +35,5 @@
 
 ## 라이선스
 - `vendor/tesseract/`: Tesseract.js, Apache-2.0 (`vendor/tesseract/LICENSE-tesseract.js.md`)
+- `vendor/paddle/korean_rec.onnx.gz`, `chars.txt`: PaddleOCR korean_PP-OCRv5_mobile_rec를 ONNX로 바꾼 것, Apache-2.0 (`vendor/paddle/LICENSE-paddleocr.txt`)
+- `vendor/paddle/ort*`: ONNX Runtime Web 1.31.1, MIT (`vendor/paddle/LICENSE-onnxruntime.txt`)
