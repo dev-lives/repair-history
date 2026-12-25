@@ -491,6 +491,17 @@ function updateNotice(error) {
 
 $('#form').addEventListener('input', e => e.target.classList.remove('unsure'));
 
+// 매출·부가세·처리금액은 하나를 고치면 나머지도 맞춤 (처리금액만 고치면 매출이 옛 값으로 남아 기사순익이 안 바뀌었음)
+// 칸에서 나올 때(change) 한 번만 맞춤. 쓰는 도중에 맞추면 지웠다 다시 쓸 때 다른 칸 값이 사라짐. 비운 칸 때문에 다른 칸을 지우지 않음
+$('#form').addEventListener('change', e => {
+  const f = $('#form'), k = e.target.name; if (!['sales', 'vat', 'amount'].includes(k)) return;
+  const n = parseAmount(f[k].value), sales = parseAmount(f.sales.value), set = (key, v) => { f[key].value = v; f[key].classList.remove('unsure'); };
+  // 처리금액만 있는 접수 기록은 매출을 채우지 않음 (매출이 있으면 정산된 오더로 세므로)
+  if (n == null || sales == null) return;
+  if (k === 'amount') { const s = Math.round(n / 1.1); set('sales', s); set('vat', n - s); }
+  else { if (k === 'sales') set('vat', Math.round(n / 10)); set('amount', sales + (parseAmount(f.vat.value) || 0)); }
+});
+
 // 접수번호를 손으로 고치면 기존 기록을 다시 찾아 합치기 대상 변경
 $('#form').order_no.addEventListener('change', async e => {
   if (pending?.mode !== 'capture') return;
@@ -533,6 +544,7 @@ function merge(existing, incoming) {
 $('#btnCancel').onclick = () => backToHome();
 
 $('#btnSave').onclick = async () => {
+  document.activeElement?.blur(); // 금액을 쓰던 중에 바로 저장을 눌러도 나머지 금액 칸을 맞춤
   const v = readForm();
   if (!v.order_no && !v.phone_last4) {
     toast('접수번호나 전화 뒤 4자리 중 하나는 있어야 해요');
@@ -555,6 +567,7 @@ $('#btnSave').onclick = async () => {
   const revived = pending.mode === 'capture' && pending.target && isCanceledRec(pending.target);
   if (pending.target && (v.pay_method || null) !== (pending.target.pay_method || null)) delete rec.pay_guess; // 결제를 직접 고침
   if (revived) rec.canceled = false;
+  else if (pending.target && isCanceledRec(pending.target)) rec.canceled = true; // 예전 기록(status만 취소)을 수정해도 취소 유지
   rec.status = computeStatus(rec);
   rec.updated_at = now;
   rec.id = await saveRecord(rec);
@@ -738,7 +751,7 @@ async function renderMonth(month) {
     <div class="earn-row"><div><div class="earn-label">${d.m}월 기사순익</div><div class="earn-big">${won(s.earn)}</div></div>
       <div class="earn-right"><div class="earn-label">단가</div><div class="earn-big">${s.unitPrice != null ? won(s.unitPrice) : '-'}</div></div></div>
     <div class="mgrid">
-      <div><span>정산 오더</span><b>${d.settled.length}건</b><small>${special ? `일반 ${d.settled.length - special} · P·N·PC ${special}` : ''}</small></div>
+      <div><span>정산 오더</span><b>${d.settled.length}건</b><small>${special || s.canceled ? [`일반 ${s.normal}`, special && `P·N·PC ${special}`, s.canceled && `취소 ${s.canceled}`].filter(Boolean).join(' · ') : ''}</small></div>
       <div><span>매출</span><b>${won(d.sales)}</b></div>
       <div><span>자재</span><b>${won(d.material)}</b></div>
       <div><span>처리금액</span><b>${won(d.amount)}</b><small>부가세 포함</small></div>
@@ -879,7 +892,7 @@ async function renderDetail(id) {
 
   const cx = isCanceledRec(r);
   box.innerHTML = `
-    ${cx ? `<div class="cancel-banner"><b>🚫 취소된 오더예요</b><span>월 실적·정산 대기 목록에서 빠져 있어요.</span>
+    ${cx ? `<div class="cancel-banner"><b>🚫 취소된 오더예요</b><span>금액은 빠지고, 단가의 오더 수에는 들어가요.</span>
       <button class="big primary" id="btnRestore">↩ 정상 접수로 되돌리기</button></div>` : ''}
     <dl class="detail">${rows}</dl>
     <label>메모 (직접 작성)
@@ -1478,7 +1491,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.25-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.25-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

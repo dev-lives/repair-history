@@ -446,6 +446,12 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       }
     }
     if (hard) fixOrderNos(rows); // 다시 읽은 접번까지 포함해 한 번 더
+    // 콜 구분을 확신하지 못한 줄: 동그라미 모양을 직접 찾음 (일반으로 들어가면 단가가 낮아짐)
+    if (wide) for (const r of rows) {
+      if (r.call_type || !r.flags.includes('콜 구분 확인')) continue;
+      const t = circleMark(canvas, { x0: lay.code.x0, x1: lay.msg.x1, y0: r.band.y0, y1: r.band.y1 }, hi, hk);
+      if (t) { r.call_type = t; r.flags = r.flags.filter(f => f !== '콜 구분 확인'); }
+    }
     rows.forEach(r => { delete r.band; delete r.code_sure; });
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
     const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
@@ -794,6 +800,43 @@ function inkLines(canvas, r, W, { split = 0.045, near = null } = {}) {
     res.push({ x0: x0 + main[0], x1: x0 + main[1], y0: y0 + q.y0 + m - lean, y1: y0 + q.y1 + m + lean, gaps: gaps.filter(a => a.w >= Math.max(0.0115, usual * 2.9)), all: gaps.map(a => Math.round(a.w * 1000)) });
   }
   return res;
+}
+// 문자 칸 첫 줄의 동그라미 표식(ⓟ, ⓟⓒ)을 모양으로 찾음. 글자로는 "(0)"·"6)"처럼 읽혀 자주 놓침 (2026.12.25)
+// 코드 4자리 뒤에 오는 동그라미만 봄: 줄 맨 앞(ⓟ숨고, ⓝ내방)과 숨고 코드 뒤의 ⓢ는 위치가 달라 걸리지 않음
+// 동그라미는 폭·높이가 화면 폭의 3%쯤(숫자는 1.4 × 2.3%)이고 테두리가 끊기지 않음. 하나면 P, 나란히 둘이면 PC, 확실하지 않으면 null
+function circleMark(canvas, r, src, k) {
+  const W = canvas.width, S = W * k, ln = inkLines(canvas, r, W)[0]; if (!ln) return null;
+  const x0 = Math.max(0, Math.round((ln.x0 - W * 0.01) * k)), x1 = Math.min(src.width, Math.round((ln.x0 + W * 0.22) * k));
+  const y0 = Math.max(0, Math.round((ln.y0 - W * 0.006) * k)), y1 = Math.min(src.height, Math.round((ln.y1 + W * 0.006) * k)), w = x1 - x0, h = y1 - y0;
+  if (w < S * 0.1 || h < S * 0.02) return null;
+  const d = src.getContext('2d').getImageData(x0, y0, w, h).data, g = new Uint8Array(w * h); for (let i = 0; i < g.length; i++) g[i] = d[i * 4];
+  const v = [...g].sort((a, b) => a - b), lo = v[Math.floor(v.length * 0.03)], bg = v[Math.floor(v.length * 0.7)], rings = [];
+  for (const f of [0.5, 0.6, 0.7, 0.78, 0.85]) { // 테두리 선이 가늘고 연해서 기준을 바꿔 가며 봄
+    const th = lo + (bg - lo) * f, id = new Int32Array(w * h); let n = 0;
+    for (let i = 0; i < g.length; i++) {
+      if (id[i] || g[i] > th) continue;
+      const st = [i]; id[i] = ++n; let a = w, b = 0, c = h, e = 0;
+      while (st.length) {
+        const p = st.pop(), x = p % w, y = (p / w) | 0; if (x < a) a = x; if (x > b) b = x; if (y < c) c = y; if (y > e) e = y;
+        for (let Y = Math.max(0, y - 1); Y <= Math.min(h - 1, y + 1); Y++) for (let X = Math.max(0, x - 1); X <= Math.min(w - 1, x + 1); X++) { const q = Y * w + X; if (!id[q] && g[q] <= th) { id[q] = n; st.push(q); } }
+      }
+      const cw = (b - a + 1) / S, ch = (e - c + 1) / S; if (cw < 0.026 || cw > 0.034 || ch < 0.026 || ch > 0.034) continue;
+      let hit = 0; // 24방향 가운데 테두리가 있는 방향 수
+      for (let t = 0; t < 24; t++) for (let q = 0.84; q <= 1.01; q += 0.04) if (id[Math.round((c + e) / 2 + Math.sin(t * Math.PI / 12) * (e - c) / 2 * q) * w + Math.round((a + b) / 2 + Math.cos(t * Math.PI / 12) * (b - a) / 2 * q)] === n) { hit++; break; }
+      const at = (x0 + a) / S - ln.x0 / W; if (hit >= 22 && !rings.some(q => Math.abs(q.at - at) < 0.008)) rings.push({ at, b, c, e });
+    }
+  }
+  rings.sort((p, q) => p.at - q.at);
+  const [one, two] = rings; if (!one || one.at < 0.05 || one.at > 0.13) return null;
+  if (two) return rings.length === 2 && two.at - one.at < 0.045 ? 'PC' : null;
+  // 바로 옆 글자도 동그라미만큼 높으면(숫자는 더 낮음) 테두리가 끊겨 못 찾은 두 번째 동그라미
+  const th = lo + (bg - lo) * 0.78, H = one.e - one.c, mid = one.b + S * 0.018, band = [0, 0];
+  for (let x = Math.round(mid - S * 0.005); x <= Math.min(w - 1, mid + S * 0.005); x++) for (let q = -0.03; q <= 0.07; q += 0.02) {
+    const up = Math.round(one.c + H * q), dn = Math.round(one.e - H * q);
+    if (up >= 0 && g[up * w + x] <= th) band[0]++;
+    if (dn < h && g[dn * w + x] <= th) band[1]++;
+  }
+  return Math.min(...band) >= S * 0.005 ? 'PC' : 'P';
 }
 // 정산 금액 칸: 오더마다 매출·부가세·자재 세 줄. 업무폰 글꼴은 숫자 폭이 모두 같아 줄의 폭만으로 자릿수를 알 수 있음
 // (폭 1300 화면: ₩0 41 · ₩3,000 117 · ₩30,000 138 · ₩300,000 160 · ₩1,150,000 193). ₩를 1로 읽는 문제(220,000 → 1,220,000)를 여기서 잡음 (2026.12.25)

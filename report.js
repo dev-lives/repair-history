@@ -157,10 +157,11 @@ export async function buildMonthReport(month) {
   const { list, st, y, m } = await monthData(month);
   const head = COLS.map(c => ({ v: c[0], s: 1 }));
   const body = list.map(r => COLS.map(([, , f, money]) => { const v = f(r); return money ? { v: v == null ? null : Math.round(v), s: 2 } : v; }));
-  const n = list.length, sumRow = COLS.map(([t, , , money], i) => (i === 0 ? { v: '합계', s: 1 } : money ? { v: n ? { f: `SUM(${colName(i)}2:${colName(i)}${n + 1})` } : 0, s: 3 } : { v: '', s: 1 }));
+  const ST = colName(COLS.findIndex(c => c[0] === '상태')); // 합계에서 취소는 뺌 (요약·앱 화면과 같게)
+  const n = list.length, sumRow = COLS.map(([t, , , money], i) => (i === 0 ? { v: '합계', s: 1 } : money ? { v: n ? { f: `SUMIF(${ST}2:${ST}${n + 1},"<>취소",${colName(i)}2:${colName(i)}${n + 1})` } : 0, s: 3 } : { v: '', s: 1 }));
   const main = { name: '정산내역', cols: COLS.map(c => ({ w: c[1] })), rows: [head, ...body, sumRow], freeze: 1, filter: true, filterRows: n + 1 };
 
-  // 요약: 앱 첫 화면 카드와 같은 계산 (취소·정산 전 제외, P·N·PC콜은 오더 수에서만 뺌)
+  // 요약: 앱 첫 화면 카드와 같은 계산 (정산 전 제외, P·N·PC콜은 오더 수에서만 빼고 취소는 오더 수에 넣음)
   const settled = list.filter(r => !isCanceled(r) && earnOf(r) != null);
   const sum = (arr, f) => arr.reduce((t, r) => t + (f(r) || 0), 0);
   const pays = ['카드', '통장', '현금', '미수'];
@@ -170,7 +171,7 @@ export async function buildMonthReport(month) {
     [{ v: `${y}년 ${m}월 실적 (정산일 기준)`, s: 1 }, { v: '', s: 1 }],
     L('만든 날', ymdhm(Date.now())),
     L('기사순익 합계', st.earn),
-    L('단가 (기사순익 ÷ 일반 오더 수)', st.unitPrice),
+    L('단가 (기사순익 ÷ (일반 + 취소) 오더 수)', st.unitPrice),
     L('정산된 오더 수', settled.length, 0),
     L(' - 일반', st.normal, 0),
     L(' - P·N·PC콜 (단가 계산에서 오더 수 제외)', st.special, 0),
@@ -184,7 +185,7 @@ export async function buildMonthReport(month) {
     ...(settled.some(r => r.pay_guess) ? [L('   · 그중 화면에 안 보여 통장으로 추정한 금액', sum(settled.filter(r => r.pay_guess), r => r.amount))] : []),
     L('결제 미확인 (처리금액)', sum(settled.filter(r => !pays.includes(r.pay_method)), r => r.amount)),
     L('정산 전 오더 (정산 화면에 아직 안 나옴)', pend.length, 0),
-    L('취소 오더', list.filter(isCanceled).length, 0),
+    L('취소 오더 (단가 계산의 오더 수에 포함)', list.filter(isCanceled).length, 0),
     L('이 달 전체 기록', list.length, 0),
     [],
     ['※ 실적월은 지난정산 화면에 처음 보인 사진의 촬영일(정산일) 기준입니다. 정산일이 없는 기록은 방문일 기준.'],
@@ -203,7 +204,7 @@ export async function buildMonthReport(month) {
 const mailText = r => ({
   subject: `[수리이력] ${r.month} 내역 (${r.count}건)`,
   body: `${r.month} 수리이력 내역입니다 (정산일 기준).\n기사순익 ${r.stats.earn.toLocaleString()}원 · 단가 ${r.stats.unitPrice != null ? r.stats.unitPrice.toLocaleString() + '원' : '-'}\n`
-    + `정산된 오더 ${r.stats.normal + r.stats.special}건(일반 ${r.stats.normal}, P·N·PC콜 ${r.stats.special}) · 정산 전 ${r.pending}건\n첨부: ${r.file.name}`,
+    + `정산된 오더 ${r.stats.normal + r.stats.special}건(일반 ${r.stats.normal}, P·N·PC콜 ${r.stats.special}) · 취소 ${r.stats.canceled}건 · 정산 전 ${r.pending}건\n첨부: ${r.file.name}`,
 });
 
 // A: 공유창. 받는 주소는 클립보드에 복사(공유로는 받는 사람을 미리 넣을 수 없음). 공유가 안 되면 내려받기 + 메일 화면

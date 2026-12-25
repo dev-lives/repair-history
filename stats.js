@@ -2,9 +2,10 @@
 //  - 순익 = 매출(정산 금액 맨 윗줄, 부가세 뺀 금액) − 자재금액
 //  - 기사순익 = 순익 ÷ 2 (회사와 50:50)
 //  - 단가 = 이번 달 기사순익 합 ÷ 오더 수. P콜·N콜·PC콜은 오더 수에서 뺌 (기사순익 합에는 넣음)
+//    취소 표시한 오더는 오더 수에 넣음 (금액은 0, 콜 구분과 상관없이. 사용자 2026.12.25)
 //  - 기간: 이번 달 1일 ~ 말일. 정산일 기준(사용자 2026.12.21) = 지난정산 화면에 처음 보인 사진의 촬영일(settle_seen).
 //    정산 확인일이 없는 예전 기록은 방문일(없으면 저장한 때)
-//  - 취소 표시한 오더는 빼고, 정산 금액이 아직 없는 오더(접수만 저장)는 '정산 전'으로 따로 셈
+//  - 정산 금액이 아직 없는 오더(접수만 저장)는 '정산 전'으로 따로 셈
 
 export const SPECIAL_CALLS = new Set(['P', 'N', 'PC']);
 
@@ -44,10 +45,11 @@ export function earnOf(r) {
 export function monthStats(records, now = new Date()) {
   const from = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
   const to = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
-  const out = { month: now.getMonth() + 1, earn: 0, unitPrice: null, normal: 0, special: 0, unsettled: 0, settled: 0 };
+  const out = { month: now.getMonth() + 1, earn: 0, unitPrice: null, normal: 0, special: 0, unsettled: 0, settled: 0, canceled: 0 };
   for (const r of records) {
     const t = settleTime(r);
-    if (t < from || t >= to || r.status === 'canceled' || r.canceled === true) continue;
+    if (t < from || t >= to) continue;
+    if (r.status === 'canceled' || r.canceled === true) { out.canceled++; continue; }
     const e = earnOf(r);
     if (e == null) { out.unsettled++; continue; }
     out.settled++;
@@ -55,6 +57,7 @@ export function monthStats(records, now = new Date()) {
     if (SPECIAL_CALLS.has(r.call_type)) out.special++; else out.normal++;
   }
   out.earn = Math.round(out.earn);
-  out.unitPrice = out.normal ? Math.round(out.earn / out.normal) : null;
+  const orders = out.normal + out.canceled;
+  out.unitPrice = orders ? Math.round(out.earn / orders) : null;
   return out;
 }
