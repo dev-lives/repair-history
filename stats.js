@@ -29,7 +29,7 @@ export function salesOf(r) {
 }
 
 // 정산이 끝난 기록만 계산: 정산 표에서 들어온 금액(amount_src=settle), 매출이 있거나 자재 칸이 있는 기록(예전 정산 저장분).
-// 접수 화면 오더내역 금액만 있는 기록은 자재가 빠져 있어 기사순익이 부풀려짐 → '정산 전'으로 봄 (검수 2026.12.15: 594721)
+// 접수 화면 오더내역 금액만 있는 기록은 자재가 빠져 있어 기사순익이 부풀려짐 → '정산 전'으로 봄 (검수 2026.12.15: 700721)
 export function isSettled(r) {
   return r.amount_src === 'settle' || r.sales != null || (r.material != null && r.amount != null);
 }

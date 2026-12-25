@@ -11,7 +11,7 @@ export function flattenLines(blocks = []) {
   return out.sort((a, b) => a.bbox.y0 - b.bbox.y0);
 }
 
-// "오더 정보 : 594455" — 사진 왼쪽이 잘려 "오"가 빠지거나 깨져도 "더 정보"로 찾음
+// "오더 정보 : 700455" — 사진 왼쪽이 잘려 "오"가 빠지거나 깨져도 "더 정보"로 찾음
 const RE_ORDER = /오\s*더\s*정\s*보|더\s*정\s*보\s*[:：;]/;
 const RE_ADDR_LABEL = /접\s*수\s*주\s*소|수\s*주\s*소\s*[:：]/;
 const RE_WRITER_ADDR = /기\s*사\s*입\s*력|입\s*력\s*주\s*소/;
@@ -876,7 +876,7 @@ export function parseCompleteScreen(lines) {
 }
 
 // 접수 화면 하단 오더내역 표: "2_4749 00:00산청로…" 처럼 '숫자_4자리' 코드의 4자리가
-// 위쪽 오더 정보(594749)의 뒤 4자리와 같으면 같은 오더. 그 행의 총매출액+부가세가 0보다 크면 완료된 오더.
+// 위쪽 오더 정보(700749)의 뒤 4자리와 같으면 같은 오더. 그 행의 총매출액+부가세가 0보다 크면 완료된 오더.
 // (표의 주소는 줄인 사본이라 쓰지 않고, 금액만 씀)
 export function orderTableAmount(lines, orderNo) {
   if (!orderNo) return null;

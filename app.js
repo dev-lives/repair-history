@@ -317,11 +317,9 @@ async function handleImage(file) {
   }
   // 내가 전에 고친 글자 기억 적용 (무료 OCR만): 같은 글자를 또 틀리면 자동으로 고침
   if (!error && used !== 'claude') {
-    let n = 0;
-    const fix = (o, k) => { if (o?.[k]) { const r = applyLearned(o[k]); o[k] = r.text; n += r.n; } };
+    const fix = (o, k) => { if (o?.[k]) o[k] = applyLearned(o[k]).text; };
     for (const k of ['address', 'symptom', 'remark', 'action']) fix(extracted, k);
     for (const r of extracted.rows || []) fix(r, 'action');
-    extracted.learned_n = n;
   }
   // 증상 단어장 보정: 저장해 둔 기록의 증상으로 만든 단어장에서 가장 가까운 분류명으로 고침
   // Claude 인식은 글자를 그대로 읽으므로 고치지 않음(고치면 "엑셀,한글 문제/데탑"이 "엑셀"로 잘렸음). 무료 OCR만 보정
@@ -351,7 +349,6 @@ async function handleImage(file) {
   busy(false);
   if (!error) rememberPhoto(key, { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' });
   if (!error && extracted.screen_type === 'settlement') {
-    learnedBatch = extracted.learned_n || 0;
     payHiddenBatch = (extracted.rows || []).length > 0 && (extracted.rows || []).every(r => !r.pay_method);
     await openBatch(extracted.rows || [], used, extracted.missing || 0, (used === 'ocr-fallback' ? `⚠ Claude 인식 안 됨(${extracted.claude_fail}) → ` : '') + (extracted.diag || ''));
     return;
@@ -462,7 +459,6 @@ function updateNotice(error) {
   } else if (pending.mode === 'capture') {
     const st = pending.extracted.screen_type;
     const check = st === 'complete' ? '조치내용' : st === 'payment' ? '금액' : '주소';
-    if (pending.engine === 'ocr') msgs.push(`무료 OCR로 읽었어요. ${check} 글자를 한 번 확인해 주세요.`);
     if (pending.engine === 'ocr-fallback') msgs.push(`⚠ Claude 인식이 안 돼서(${pending.extracted.claude_fail || '이유 모름'}) 무료 OCR로 읽었어요. 틀린 글자가 더 많을 수 있어요. ${check === '주소' ? '주소를' : check + '을'} 확인해 주세요.`);
     if (pending.target) {
       const what = st === 'complete' ? '조치내용을 ' : st === 'payment' ? '처리금액을 ' : '';
@@ -472,19 +468,16 @@ function updateNotice(error) {
       msgs.push('이 접수번호의 접수 기록이 없어서 새 기록으로 저장해요. 전화 뒤 4자리를 넣어두면 검색돼요.');
     else if (pending.extracted.screen_type === 'unknown') msgs.push('오더 화면인지 확인이 안 됐어요. 값을 확인해 주세요.');
     const ex = pending.extracted, f = $('#form');
-    if (ex.learned_n) msgs.push(`전에 고친 글자를 기억해서 ${ex.learned_n}곳을 자동으로 고쳤어요.`);
     if (ex.address_status === 'corrected' && f.address.value === ex.address)
       msgs.push(`주소의 ${ex.address_building ? '건물 이름' : '도로명'}을 실제 주소 자료에 맞게 고쳤어요. (읽은 글자: ${ex.address_read})`);
     if (pending.target?.address_ok && f.address.value === pending.target.address && !empty(ex.address) && ex.address !== pending.target.address)
       msgs.push('새로 읽은 주소가 확인되지 않아서 기존 주소를 그대로 뒀어요.');
     const names = { order_no: '접수번호', address: '주소', amount: '처리금액', phone_last4: '전화 뒤 4자리', symptom: '증상', remark: '비고', action: '조치내역' };
-    if (ex.done_tab) msgs.push(ex.action ? (pending.target?.action && f.action.value === pending.target.action ? '조치내역은 이미 저장된 글과 같아서 그대로 뒀어요.' : '완료내역의 조치내용을 조치내역 칸에 넣었어요.') : '완료내역 화면인데 조치내용을 못 찾았어요. 비어 있지 않다면 직접 적어 주세요.');
+    if (ex.done_tab && !ex.action) msgs.push('완료내역 화면인데 조치내용을 못 찾았어요. 비어 있지 않다면 직접 적어 주세요.');
     if (ex.remark_tab) {
       const was = pending.target?.remark;
       if (!ex.remark) msgs.push('비고내역 화면인데 비고 글을 못 찾았어요. 비어 있지 않다면 직접 적어 주세요.');
-      else if (was && f.remark.value === was && was !== ex.remark) msgs.push('비고는 전에 저장한 글과 같은 내용이라 그대로 뒀어요.');
       else if (was && was !== f.remark.value) msgs.push(`비고를 새로 찍은 글로 바꿨어요. (전: ${was})`);
-      else if (!was) msgs.push('비고내역의 글을 비고 칸에 넣었어요.');
     }
     const u = [...(pending.unsure || [])].map(k => names[k] || k);
     if (u.length) msgs.push(`노란 칸(${u.join(', ')})은 확인이 필요해요.` +
@@ -596,7 +589,6 @@ q.addEventListener('input', () => {
 async function refreshEarn() {
   const all = await allRecords();
   const s = monthStats(all);
-  refreshReportNudge(all);
   // 빠짐 방지: 마지막 정산 촬영일과, 정산 화면에 아직 안 나온 오더
   const last = [localStorage.lastSettleShot, ...all.map(r => r.settle_seen)].filter(Boolean).sort().pop();
   const days = last ? Math.round((Date.parse(today()) - Date.parse(last)) / 86400e3) : null;
@@ -604,7 +596,6 @@ async function refreshEarn() {
   const el = $('#settleInfo');
   el.className = 'earn-sub settle-info' + (days == null || days >= 12 || old ? ' bad' : days >= 4 ? ' warn' : '');
   el.innerHTML = (last ? `마지막 정산 촬영 ${last.slice(5).replace('-', '/')} (${days ? days + '일 전' : '오늘'})` : '정산 화면을 아직 안 찍었어요')
-    + (days != null && days >= 12 ? ' · 15일이 지나면 지난정산에서 사라져요' : days != null && days >= 4 ? ' · 정산 화면을 찍어 주세요' : '')
     + (pend.length ? `<br><u>정산에 아직 안 나온 오더 ${pend.length}건${old ? ` (13일 넘음 ${old}건)` : ''} ›</u>` : '');
   $('#earnMonth').textContent = `${s.month}월 기사순익`;
   $('#earnSum').textContent = won(s.earn);
@@ -636,7 +627,7 @@ async function refreshHome() {
   }
   if (pendingMode && v.length !== 4 && v.length !== 6) {
     list = pendingSettle(await allRecords());
-    title = list.length ? `정산에 아직 안 나온 오더 ${list.length}건 — 지난정산 화면을 페이지마다 찍으면 들어가요. 정말 처리 안 한 오더는 취소 표시 (전체 목록은 위 카드를 다시 누르세요)` : '정산에 안 나온 오더가 없어요.';
+    title = list.length ? `정산에 아직 안 나온 오더 ${list.length}건` : '정산에 안 나온 오더가 없어요.';
     $('#homeFilter').hidden = true;
     $('#resultTitle').textContent = title;
     $('#results').innerHTML = byOrderNo(list).map(itemHTML).join('');
@@ -969,10 +960,9 @@ let batch = null; // { rows, engine, shot }
 let lastShot = null; // 방금 넣은 사진을 찍은 날
 const PAYS = ['', '카드', '통장', '현금', '미수'];
 
-let learnedBatch = 0, payHiddenBatch = false;
+let payHiddenBatch = false;
 async function openBatch(rows, engine, missing = 0, diag = '') {
-  batch = { rows: rows.map(r => ({ ...r, action_read: r.action })), engine, missing, diag, shot: lastShot || { date: today(), src: 'now' }, learned_n: learnedBatch };
-  learnedBatch = 0;
+  batch = { rows: rows.map(r => ({ ...r, action_read: r.action })), engine, missing, diag, shot: lastShot || { date: today(), src: 'now' } };
   // 결제 칸이 화면 밖이라 한 줄도 안 보이면 (사용자 결정 2026.12.24): 이미 저장된 결제가 있으면 그대로, 없으면 '통장'으로 채우고
   // '추정' 표시(pay_guess). 나중에 결제가 보이는 사진을 찍으면 그 값으로 바뀜
   batch.pay_hidden = payHiddenBatch; payHiddenBatch = false;
@@ -997,19 +987,19 @@ async function matchExisting(rows) {
   const used = new Set(rows.map(r => r.order_no).filter(n => n && known.has(n)));
   const oneOff = (a, b) => a.length === b.length && [...a].filter((c, i) => c !== b[i]).length === 1;
   // 같은 표의 접번들은 15일 안의 오더라 서로 가까움 → 가운데 값에서 3000 넘게 떨어진 기존 기록은 후보에서 뺌
-  // (예전에 잘못 읽혀 저장된 엉뚱한 기록 996741에 596741이 끌려가던 문제, 2026.12.13)
+  // (예전에 잘못 읽혀 저장된 엉뚱한 기록 900741에 700741이 끌려가던 문제, 2026.12.13)
   const nos = rows.map(r => Number(r.order_no)).filter(Boolean).sort((x, y) => x - y);
   const mid = nos.length ? nos[Math.floor(nos.length / 2)] : null;
   const near = n => mid == null || Math.abs(Number(n) - mid) <= 3000;
   for (const r of rows) {
     if (r.order_no && known.has(r.order_no)) continue; // 이미 맞는 기록이 있으면 그대로 (코드와 어긋나면 읽을 때 이미 표시됨)
     // 6자리 접번과 문자 칸 코드가 서로 맞으면 그 접번은 그대로 둠 — 아직 기록이 없는 새 오더일 뿐
-    // (검수 2026.12.15: 596691이 한 자리 차이 기존 기록 595691로 바뀌어 다른 고객 기록에 금액·주소가 들어가던 문제)
+    // (검수 2026.12.15: 700691이 한 자리 차이 기존 기록 701691로 바뀌어 다른 고객 기록에 금액·주소가 들어가던 문제)
     if (r.order_no && r.code4 && r.order_no.endsWith(r.code4)) continue;
     // 코드를 못 읽었거나(Claude 인식은 코드를 안 넘기던 때가 있음) 코드가 없으면, 6자리로 읽힌 접번은 바꾸지 않음.
     // 접번이 틀렸다는 근거가 없는데 한 자리 차이 기존 기록으로 바꾸면 다른 오더에 금액·조치가 들어감 (검수 2026.12.15)
     if (r.order_no?.length === 6 && !r.code4) continue;
-    // 주의: 문자 칸 코드도 같은 글꼴이라 접번과 같은 자리를 똑같이 잘못 읽음(596116/6116) → 일치해도 독립 근거가 아님
+    // 주의: 문자 칸 코드도 같은 글꼴이라 접번과 같은 자리를 똑같이 잘못 읽음(700116/0116) → 일치해도 독립 근거가 아님
     let cand = [];
     if (r.code4) cand = [...known].filter(n => n.endsWith(r.code4) && !used.has(n) && near(n));
     // 코드가 읽혔으면 코드와 끝 4자리가 다른 기록은 후보가 될 수 없음
@@ -1093,9 +1083,8 @@ async function renderBatch() {
     ? `정산 표에서 ${rows.length}건을 읽었어요.` + (flagged ? `\n노란 줄 ${flagged}건은 값을 확인해 주세요. 접번·금액이 의심스러운 줄은 체크를 꺼 뒀어요.` : '')
       + (batch.missing ? `\n⚠ 사이에 ${batch.missing}줄을 못 읽은 것 같아요. 빠진 오더는 다시 찍어 주세요.` : '')
       + (batch.pay_hidden ? "\n💳 결제 칸이 화면에 안 보여서 '통장'으로 넣었어요. (이미 저장된 결제는 그대로) 나중에 결제가 보이게 찍으면 그 값으로 바뀌어요." : '')
-      + (batch.engine === 'ocr' || batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
+      + (batch.engine === 'ocr-fallback' ? '\n(무료 OCR)' : '')
       + (batch.diag ? `\n진단: ${batch.diag}` : '')
-      + (batch.learned_n ? `\n전에 고친 글자를 기억해서 ${batch.learned_n}곳을 자동으로 고쳤어요.` : '')
     : '정산 표는 맞는데 접번·금액 글자를 읽지 못했어요.\n업무폰 화면을 사진에 꽉 차게, 흔들리지 않게 다시 찍어 주세요. (머리줄이나 결제 칸은 안 보여도 돼요)';
   n.classList.toggle('error', !rows.length);
   // 정산일(촬영일): 이 표에서 처음 보이는 오더의 정산일. 사진 날짜가 틀렸으면 여기서 바꿈
@@ -1116,7 +1105,7 @@ async function renderBatch() {
     const st = await rowState(r);
     // 접번·금액·자재가 의심스러운 줄은 체크를 꺼 둠 → 값을 보고 직접 체크해야 저장 (결제·방문일 빈칸은 저장해도 기존 값 유지라 체크 유지)
     // 글자를 고쳐 읽은 줄은, 기존 기록과 맞았을 때만 체크해 둠. 기존 기록이 없으면(새 기록) 접번까지 같이 잘못 읽었을 수 있어서 체크를 끔
-    // (예: ₩750,000의 7과 접번 596716의 7을 둘 다 1로 읽은 경우 → 596116이라는 엉뚱한 새 기록이 생길 뻔함)
+    // (예: ₩750,000의 7과 접번 700716의 네 번째 자리 7을 둘 다 1로 읽은 경우 → 700116이라는 엉뚱한 새 기록이 생길 뻔함)
     const risky = (r.flags || []).some(f => /접번|금액|자재|매출|부가|^주소 다름/.test(f))
                || (st.text === '새 기록' && (r.flags || []).some(f => /보정/.test(f)));
     html.push(`<div class="brow ${r.flags?.length ? 'flagged' : ''}" data-i="${i}">
@@ -1267,7 +1256,7 @@ async function openSend(month) {
 $('#tabBar').onclick = e => {
   const b = e.target.closest('[data-tab]'); if (!b) return;
   const t = b.dataset.tab;
-  if (t === 'viewHome') goTab('viewHome');
+  if (t === 'viewHome') { pendingMode = false; goTab('viewHome'); } // 미정산 목록을 보던 중이면 원래 목록으로
   else if (t === 'viewMonth') openMonth(history.state?.view === 'viewMonth' ? monthView.month : ymNow(0), localStorage.getItem('monthMode') || 'list');
   else if (t === 'viewSend') openSend(history.state?.view === 'viewSend' ? $('#repMonth').value : undefined);
   else openSettings();
@@ -1437,15 +1426,6 @@ $('#btnTestScript').onclick = async () => {
   } catch (e) { toast('시험 발송 실패: ' + e.message + (/비밀번호/.test(e.message) ? ' → 1번 코드를 다시 복사해 붙여넣고, 3번 배포를 \'새 버전\'으로 다시 해 주세요.' : ''), 8000); }
   finally { busy(false); }
 };
-// 첫 화면: 달이 바뀐 뒤 7일 동안, 지난달 내역을 아직 안 보냈으면 알려 줌
-async function refreshReportNudge(all) {
-  const prev = ymNow(-1), b = $('#reportNudge');
-  const has = all.some(r => { const d = new Date(settleTimeOf(r)); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === prev; });
-  b.hidden = !(new Date().getDate() <= 7 && has && !localStorage.getItem('reportSent_' + prev));
-  b.textContent = `📊 ${ymLabel(prev)} 내역 엑셀 보내기 ›`;
-  b.onclick = () => openSend(prev);
-}
-
 async function updateBackupInfo() {
   const n = (await allRecords()).length;
   const last = localStorage.getItem('lastBackupAt');
@@ -1498,7 +1478,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.25-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.25-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
