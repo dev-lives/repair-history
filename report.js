@@ -208,14 +208,14 @@ const mailText = r => ({
 });
 
 // A: 공유창. 받는 주소는 클립보드에 복사(공유로는 받는 사람을 미리 넣을 수 없음). 공유가 안 되면 내려받기 + 메일 화면
-export async function shareReport(r, email) {
-  const { subject, body } = mailText(r);
-  if (navigator.canShare?.({ files: [r.file] })) {
+export const shareReport = (r, email) => shareFile({ file: r.file, ...mailText(r) }, email);
+export async function shareFile({ file, subject, body }, email) {
+  if (navigator.canShare?.({ files: [file] })) {
     try { if (email) await navigator.clipboard.writeText(email); } catch {}
-    try { await navigator.share({ files: [r.file], title: subject, text: body }); return 'share'; }
+    try { await navigator.share({ files: [file], title: subject, text: body }); return 'share'; }
     catch (err) { if (err.name === 'AbortError') return 'cancel'; }
   }
-  downloadFile(r.file);
+  downloadFile(file);
   // 저장과 동시에 메일 앱을 열면 다운로드 확인 창이 사라짐 → 저장만 하고 안내 (메일은 'Gmail로 보내기' 버튼으로)
   return 'download';
 }
@@ -224,10 +224,10 @@ export async function shareReport(r, email) {
 // 웹 앱에서는 메일 앱에 파일을 직접 붙일 수 없어서 첨부는 사람이 📎로 함
 // 받는 사람·제목·내용이 채워진 메일 화면(Gmail 등 기본 메일 앱)을 엶. 웹 앱은 메일 앱에 파일을 붙일 수 없어서 첨부는 📎로.
 // (12.21-6) 저장과 동시에 열면 안드로이드 다운로드 확인 창이 사라져 파일이 안 받아졌음 → 저장과 열기를 두 단계로 나눔
-export function openMailCompose(r, email) {
-  const { subject, body } = mailText(r);
+export const openMailCompose = (r, email) => composeFile({ file: r.file, ...mailText(r) }, email);
+export function composeFile({ file, subject, body }, email) {
   location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}`
-    + `&body=${encodeURIComponent(body + '\n\n(📎 → 파일 첨부 → 다운로드 → ' + r.file.name + ')')}`;
+    + `&body=${encodeURIComponent(body + '\n\n(📎 → 파일 첨부 → 다운로드 → ' + file.name + ')')}`;
 }
 
 export function downloadFile(file) {
@@ -241,12 +241,13 @@ const toB64 = async blob => { const b = new Uint8Array(await blob.arrayBuffer())
 
 // B: 내 구글 계정의 Apps Script 웹 앱으로 바로 발송 (아래 MAIL_SCRIPT 코드)
 // content-type을 text/plain으로 보내야 브라우저가 사전 확인(CORS preflight)을 하지 않음
-export async function sendReportByScript(r, { url, token, email }) {
-  const { subject, body } = mailText(r);
+export const sendReportByScript = (r, cfg) => sendFileByScript({ file: r.file, ...mailText(r) }, cfg);
+// 월 내역 엑셀과 백업 파일이 같은 설정을 씀. 12.26 이전에 붙여넣은 스크립트는 mime을 모르고 엑셀로 표시해 보내지만 파일 이름과 내용은 그대로 감
+export async function sendFileByScript({ file, subject, body }, { url, token, email }) {
   const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 60000);
   try {
     const res = await fetch(url, { method: 'POST', signal: ac.signal, headers: { 'content-type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ token, to: email, subject, body, filename: r.file.name, b64: await toB64(r.file) }) });
+      body: JSON.stringify({ token, to: email, subject, body, filename: file.name, mime: file.type, b64: await toB64(file) }) });
     const out = await res.json().catch(() => null);
     if (!out) throw new Error(`발송 스크립트 응답을 못 읽음 (${res.status}) — 웹 앱 배포 주소·액세스 권한(모든 사용자)을 확인`);
     if (!out.ok) throw new Error(out.error || '발송 실패');
@@ -277,7 +278,7 @@ function doPost(e) {
     if (d.token !== TOKEN) return out({ ok: false, error: '발송 비밀번호가 달라요' });
     if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(d.to || '')) return out({ ok: false, error: '받는 메일 주소를 확인해 주세요' });
     const blob = Utilities.newBlob(Utilities.base64Decode(d.b64),
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', d.filename || '수리이력.xlsx');
+      d.mime || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', d.filename || '수리이력.xlsx');
     MailApp.sendEmail({ to: d.to, subject: d.subject || '수리이력', body: d.body || '', attachments: [blob] });
     return out({ ok: true, left: MailApp.getRemainingDailyQuota() });
   } catch (err) {

@@ -10,8 +10,8 @@ import { monthStats, earnOf, salesOf, isSettled, recordTime as _rt, settleTime a
 import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending } from './pending.js';
-import { sendBackupByMail, restoreFromFile } from './backup.js';
-import { reportMonths, monthData, buildMonthReport, shareReport, downloadFile, sendReportByScript, openMailCompose, MAIL_SCRIPT } from './report.js';
+import { makeBackupFile, restoreFromFile } from './backup.js';
+import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
 const $ = s => document.querySelector(s);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
@@ -794,7 +794,7 @@ async function refreshBackupNudge() {
   b.hidden = !need;
   if (need) b.textContent = last ? `💾 백업한 지 ${days}일 됐어요 · 지금 백업하기` : `💾 기록 ${n}건 · 아직 백업 안 했어요 · 지금 백업하기`;
 }
-$('#backupNudge').onclick = () => { openSettings(); setTimeout(() => $('#btnMailBackup').scrollIntoView({ block: 'center' }), 60); };
+$('#backupNudge').onclick = () => { openSettings(); setTimeout(() => $('#btnBackSend').scrollIntoView({ block: 'center' }), 60); };
 $('#settleInfo').onclick = () => { pendingMode = !pendingMode; refreshHome(); };
 
 const STATUS_BADGE = {
@@ -1353,6 +1353,7 @@ function openSettings() {
   $('#setEmail').value = localStorage.getItem('backupEmail') || '';
   $('#setScriptUrl').value = localStorage.getItem('mailScriptUrl') || '';
   $('#setScriptToken').value = localStorage.getItem('mailScriptToken') || '';
+  gmailBackup = null; $('#backGmailNext').hidden = true;
   updateBackupInfo();
   updateLearnInfo();
   goTab('viewSettings');
@@ -1416,10 +1417,11 @@ async function makeReport() {
   finally { busy(false); }
 }
 const markSent = m => { localStorage.setItem('reportSent_' + m, String(Date.now())); fillReport(m); refreshHome(); };
+function openAutoMail() { $('#autoMail').open = true; $('#autoMail').scrollIntoView({ behavior: 'smooth' }); toast('처음 한 번 설정이 필요해요. 1번부터 차례로 해 주세요.', 4000); }
 // ⚡ 바로 발송 (구글 스크립트). 설정이 안 됐으면 설정 칸을 열어 줌
 $('#btnRepSend').onclick = async () => {
   const c = scriptCfg();
-  if (!(c.url && c.token)) { $('#autoMail').open = true; $('#autoMail').scrollIntoView({ behavior: 'smooth' }); toast('처음 한 번 설정이 필요해요. 1번부터 차례로 해 주세요.', 4000); return; }
+  if (!(c.url && c.token)) { openAutoMail(); return; }
   const email = reportEmail(); if (!email) return;
   const month = $('#repMonth').value, r = await makeReport(); if (!r) return;
   busy(true, '메일 보내는 중…');
@@ -1542,25 +1544,72 @@ async function updateBackupInfo() {
   const n = (await allRecords()).length;
   const last = localStorage.getItem('lastBackupAt');
   $('#backupInfo').textContent = `저장된 기록 ${n}건 · 마지막 백업 ${last ? fmtDate(Number(last)) : '없음'}`;
+  const c = scriptCfg(), ready = !!(c.url && c.token);
+  $('#btnBackSend').textContent = ready ? '⚡ 바로 발송' : '⚡ 바로 발송 (설정 필요)';
+  $('#btnBackSend').classList.toggle('primary', ready); $('#btnMailBackup').classList.toggle('primary', !ready); // 설정 전에는 예전처럼 공유창이 기본
 }
 
-$('#btnMailBackup').onclick = async () => {
+// 백업 보내기: 월 내역 엑셀과 같은 네 가지 방법, 같은 '바로 발송' 설정
+function backupEmail() {
   const email = $('#setEmail').value.trim();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    toast('이메일 주소를 확인해 주세요');
-    $('#setEmail').focus();
-    return;
-  }
+  if (!validEmail(email)) { toast('이메일 주소를 확인해 주세요'); $('#setEmail').focus(); return null; }
   localStorage.setItem('backupEmail', email);
+  return email;
+}
+async function makeBackup() {
+  busy(true, '백업 파일 만드는 중…'); // 연달아 눌러 두 번 저장되지 않게
+  try { return await makeBackupFile(); }
+  catch (e) { toast('백업 실패: ' + e.message, 4000); return null; }
+  finally { busy(false); }
+}
+const markBackup = () => { localStorage.setItem('lastBackupAt', String(Date.now())); updateBackupInfo(); refreshHome(); };
+$('#btnBackSend').onclick = async () => {
+  const c = scriptCfg();
+  if (!(c.url && c.token)) { await openSend(); openAutoMail(); return; }
+  const email = backupEmail(); if (!email) return;
+  const b = await makeBackup(); if (!b) return;
+  busy(true, '백업 보내는 중…');
   try {
-    const r = await sendBackupByMail(email);
-    if (r.method === 'cancel') return;
-    localStorage.setItem('lastBackupAt', String(Date.now()));
-    updateBackupInfo();
-    if (r.method === 'share') toast(`${r.count}건 백업 파일을 만들었어요.\n받는 사람 칸에 붙여넣기 하세요.`, 4000);
-  } catch (err) {
-    toast('백업 실패: ' + err.message, 4000);
+    const out = await sendFileByScript(b, { ...c, email });
+    busy(false);
+    markBackup();
+    toast(`✅ ${email}(으)로 백업 ${b.count}건을 보냈어요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 4000);
+  } catch (e) {
+    busy(false);
+    if (confirm(`바로 발송이 안 됐어요.\n${e.message}\n\nGmail로 보낼까요? (백업 파일 저장 → Gmail 열기)`)) { if (history.state?.view !== 'viewSettings') openSettings(); $('#btnBackGmail').click(); }
   }
+};
+let gmailBackup = null;
+$('#btnBackGmail').onclick = async () => {
+  if (!backupEmail()) return;
+  const b = await makeBackup(); if (!b) return;
+  gmailBackup = b;
+  downloadFile(b.file);
+  $('#backGmailNext').hidden = false;
+  $('#backGmailNext').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+$('#btnBackGmailAgain').onclick = () => { if (gmailBackup) downloadFile(gmailBackup.file); };
+$('#btnBackGmail2').onclick = () => {
+  if (!gmailBackup) return;
+  const email = backupEmail(); if (!email) return;
+  const b = gmailBackup;
+  gmailBackup = null; $('#backGmailNext').hidden = true;
+  markBackup();
+  toast(`Gmail에서 📎 → 파일 첨부 → '${b.file.name}' 고르고 보내세요.`, 6000);
+  composeFile(b, email);
+};
+$('#btnMailBackup').onclick = async () => {
+  const email = backupEmail(); if (!email) return;
+  const b = await makeBackup(); if (!b) return;
+  const how = await shareFile(b, email);
+  if (how === 'cancel') return;
+  if (how === 'download') toast('공유창을 쓸 수 없어 백업 파일만 저장했어요. ✉️ Gmail로 보내기를 이용해 주세요.', 5000);
+  if (how === 'share') toast('Gmail 고르고, 받는 사람 칸을 길게 눌러 붙여넣기 하세요. (주소가 복사되어 있어요)', 5000);
+  markBackup();
+};
+$('#btnBackSave').onclick = async () => {
+  const b = await makeBackup(); if (!b) return;
+  downloadFile(b.file); toast('다운로드 폴더에 저장했어요'); // 폰 밖으로 나간 것이 아니니 '마지막 백업'은 그대로
 };
 
 $('#btnRestore').onclick = () => $('#fileRestore').click();
@@ -1590,7 +1639,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-9'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

@@ -197,11 +197,17 @@
 
       <h2 class="section">백업 / 복원 <a class="help" href="manual/#backup" data-manual>❓그림 설명</a></h2>
       <p id="backupInfo" class="muted"></p>
-      <button id="btnMailBackup" class="big primary">📧 메일로 백업 보내기</button>
-      <p class="muted">공유창에서 Gmail을 고르면 백업 파일이 첨부된 메일 화면이 열려요.
-        받는 사람 칸을 길게 눌러 붙여넣기 하세요. (이메일 주소가 복사되어 있어요)</p>
+      <button id="btnBackSend" class="big primary">⚡ 바로 발송</button>
+      <button id="btnBackGmail" class="big">✉️ Gmail로 보내기</button>
+      <div id="backGmailNext" class="nextstep" hidden>
+        <p><b>백업 파일을 저장하고 있어요.</b> 다운로드 창이 뜨면 <b>다운로드</b>를 누르고, 끝나면 아래 버튼을 누르세요.</p>
+        <button id="btnBackGmail2" class="big primary">✉️ 다운로드 끝, Gmail 열기</button>
+        <button id="btnBackGmailAgain" class="big">⬇️ 다시 다운로드</button>
+      </div>
+      <button id="btnMailBackup" class="big">📤 공유창으로 보내기</button>
+      <button id="btnBackSave" class="big">💾 백업 파일만 저장</button>
       <button id="btnRestore" class="big">📂 백업 파일로 복원</button>
-      <input id="fileRestore" type="file" accept=".json,application/json" hidden>
+      <input id="fileRestore" type="file" accept=".json,application/json,text/plain,application/octet-stream,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
 
       <p id="appVersion" class="muted version"></p>
     </section>

@@ -1,4 +1,4 @@
-// 백업(JSON 파일 만들기 → 메일 첨부 공유) / 복원(JSON 파일 읽어서 합치기)
+// 백업(JSON 파일 만들기, 보내기는 report.js) / 복원(JSON 파일 읽어서 합치기)
 import { allRecords, findByOrderNo, saveRecord, migrateRecord } from './db.js';
 
 const pad = n => String(n).padStart(2, '0');
@@ -11,34 +11,9 @@ export async function makeBackupFile() {
                  count: records.length, records };
   const name = `수리이력_백업_${stamp()}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
-  return { file, count: records.length };
-}
-
-// 1순위: 안드로이드 공유창으로 파일 첨부 → Gmail 선택하면 첨부된 상태로 메일 작성 화면이 열림
-// 2순위(공유 미지원): 파일 다운로드 + 받는 사람이 채워진 메일 작성 화면 열기 (첨부는 직접)
-export async function sendBackupByMail(email) {
-  const { file, count } = await makeBackupFile();
-  const subject = `[수리이력 백업] ${stamp()} (${count}건)`;
-  const body = `수리이력 앱 백업 파일입니다. 총 ${count}건.\n복원: 앱 설정 → 백업 파일로 복원 → 이 첨부파일 선택`;
-
-  if (navigator.canShare?.({ files: [file] })) {
-    // 공유 인텐트로는 받는 사람을 미리 넣을 수 없어서 클립보드에 복사해 둠
-    try { await navigator.clipboard.writeText(email); } catch {}
-    try {
-      await navigator.share({ files: [file], title: subject, text: body });
-      return { method: 'share', count };
-    } catch (err) {
-      if (err.name === 'AbortError') return { method: 'cancel', count };
-      // 공유 실패 시 아래 방식으로
-    }
-  }
-
-  const url = URL.createObjectURL(file);
-  const a = Object.assign(document.createElement('a'), { href: url, download: file.name });
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-  // 저장과 동시에 메일 앱을 열면 다운로드 확인 창이 사라짐 → 저장만 함 (다운로드 폴더의 파일을 메일에 첨부)
-  return { method: 'download', count };
+  return { file, count: records.length,
+    subject: `[수리이력 백업] ${stamp()} (${records.length}건)`,
+    body: `수리이력 앱 백업 파일입니다. 총 ${records.length}건.\n복원: 앱 설정 → 백업 파일로 복원 → 이 첨부파일 선택` };
 }
 
 // 복원: 접수번호가 같으면 더 최근에 수정된 쪽을 남기고, 없는 기록은 새로 추가
