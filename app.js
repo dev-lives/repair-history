@@ -434,6 +434,7 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
   fillForm(pending.target ? (mode === 'capture' ? overwrite(pending.target, extracted) : merge(pending.target, extracted)) : extracted);
   // 확신이 낮은 칸 표시 (노란 칸): 교차 확인에 걸린 칸 + 실제 주소로 확인 안 된 새 주소
   const f = $('#form');
+  pending.memo = { old: pending.target?.memo ?? '', own: '', shown: f.memo.value };
   pending.filledAddress = f.address.value;
   const newAddr = mode === 'capture' && !empty(extracted.address) && f.address.value === extracted.address;
   pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) : !!pending.target?.address_ok;
@@ -567,14 +568,34 @@ $('#form').addEventListener('change', e => {
 });
 
 // 접수번호를 손으로 고치면 기존 기록을 다시 찾아 합치기 대상 변경
-$('#form').order_no.addEventListener('change', async e => {
+let orderLookup = null; // 찾는 중에 저장을 누르면 끝난 뒤 저장
+$('#form').order_no.addEventListener('change', e => { orderLookup = retarget(e.target.value.trim()); });
+async function retarget(no) {
   if (pending?.mode !== 'capture') return;
-  const found = await findByOrderNo(e.target.value.trim());
-  if (found?.id === pending.target?.id) return;
-  pending.target = found;
+  const p = pending, found = await findByOrderNo(no);
+  if (pending !== p || found?.id === p.target?.id) return;
+  p.target = found;
+  const memo = $('#form').memo, m = p.memo, own = memo.value === m.shown ? m.own : ownMemo(memo.value, m.old);
   if (found) fillForm(overwrite(found, readForm()));
+  memo.value = joinMemo(found?.memo, own);
+  p.memo = { old: found?.memo ?? '', own, shown: memo.value };
+  memo.dispatchEvent(new Event('input')); // 말로 입력을 듣는 중이면 바뀐 글 뒤에 이어 적게 함
   updateNotice();
-});
+}
+// 메모 칸에서 기존 기록의 메모(old)를 뺀, 이번에 새로 쓴 글
+function ownMemo(value, old) {
+  const v = value.trim(), o = (old || '').trim(), word = /[\p{L}\p{N}]/u;
+  if (!o) return v;
+  if (o.includes(v)) return ''; // 그대로이거나 일부를 지운 것
+  if (v.startsWith(o) && !word.test(v[o.length])) return v.slice(o.length).replace(/^[\s,./·-]+/, '');
+  if (v.endsWith(o) && !word.test(v[v.length - o.length - 1])) return v.slice(0, -o.length).replace(/[\s,/·-]+$/, '');
+  return v;
+}
+// 기존 메모 뒤에 새 메모를 다음 줄로 이어붙임 (같은 줄이 이미 있으면 그대로)
+function joinMemo(old, own) {
+  const o = (old || '').trim();
+  return !own || o === own || o.split('\n').some(l => l.trim() === own) ? o : [o, own].filter(Boolean).join('\n');
+}
 
 function fillForm(data) {
   const f = $('#form');
@@ -609,6 +630,8 @@ $('#btnCancel').onclick = () => backToHome();
 
 $('#btnSave').onclick = async () => {
   document.activeElement?.blur(); // 금액을 쓰던 중에 바로 저장을 눌러도 나머지 금액 칸을 맞춤
+  await orderLookup; // 접수번호를 고치고 바로 저장을 눌러도 기존 기록을 찾은 뒤 합침
+  if (!pending) return;
   const v = readForm();
   if (!v.order_no && !v.phone_last4) {
     toast('접수번호나 전화 뒤 4자리 중 하나는 있어야 해요');
@@ -1027,6 +1050,7 @@ async function renderDetail(id) {
   };
   // 취소 → 정상 접수로 되돌리기: 조치내역·금액이 있으면 '완료', 없으면 '접수'로. 상세 화면에 그대로 머물러 바뀐 상태를 보여 줌
   if ($('#btnUncancel')) $('#btnUncancel').onclick = async () => {
+    stopVoice();
     r.canceled = false;
     r.status = computeStatus(r);
     r.updated_at = Date.now();
@@ -1566,7 +1590,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
