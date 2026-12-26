@@ -1136,7 +1136,16 @@ $('#btnMonthNext').onclick = () => moveMonth(1);
 $('#monthChips').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; monthView.filter = b.dataset.f; renderMonth(monthView.month); };
 $('#monthList').addEventListener('click', e => {
   const th = e.target.closest('th[data-sort]');
-  if (th) { const t = th.dataset.sort; monthView.dir = monthView.sort === t ? -monthView.dir : 1; monthView.sort = t; renderMonth(monthView.month); return; }
+  if (th) {
+    const t = th.dataset.sort, x = $('#sheet').scrollLeft, at = th.offsetLeft;
+    monthView.dir = monthView.sort === t ? -monthView.dir : 1; monthView.sort = t;
+    // 표를 새로 그려도 누른 제목이 같은 자리에 있게 함 (▲가 옮겨 가면 칸 너비가 조금 바뀜. 고정 칸은 민 만큼만 되돌림)
+    renderMonth(monthView.month).then(() => {
+      const s = $('#sheet'), n = s?.querySelector(`th[data-sort="${t}"]`); if (!n) return;
+      s.scrollLeft = x + (n.matches('.fz1, .fz2') ? 0 : n.offsetLeft - at);
+    });
+    return;
+  }
   const el = e.target.closest('.item, tr[data-id]'); if (!el) return;
   monthView.y = scrollY;
   const sh = $('#sheet'); if (sh) { monthView.sx = sh.scrollLeft; monthView.sy = sh.scrollTop; }
@@ -1863,7 +1872,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-11'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-12'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
