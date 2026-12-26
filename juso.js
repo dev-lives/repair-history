@@ -33,6 +33,21 @@ export function editDist(a, b) {
   return d[b.length];
 }
 
+// 같은 길인데 건물 번호가 확실히 다른지. 잘못 읽은 같은 주소일 수 있으면 다르다고 하지 않음:
+//  한 글자 차이, '-'가 빠지거나 밀린 번호(12-1 → 121), 뒤에 층·호·동이 붙은 번호("45 3층" → "453층")
+export function otherBuilding(a, b) {
+  const x = splitAddress(a), y = splitAddress(b);
+  if (!x || !y) return false;
+  const nums = s => s.replace(/\D+/g, ' ').trim();
+  if (nums(x.road) !== nums(y.road) || editDist(x.road, y.road) > 1) return false;
+  const forms = (p, addr) => {
+    const n = p.bno.replace('-', ''), glued = { 층: 2, 호: 4, 동: 3 }[(addr || '').trim()[p.end]] || 0;
+    return Array.from({ length: Math.min(glued, n.length - 1) + 1 }, (_, k) => n.slice(0, n.length - k));
+  };
+  const alike = (m, n) => m.startsWith(n) || n.startsWith(m) || editDist(m, n) <= 1;
+  return !forms(x, a).some(m => forms(y, b).some(n => alike(m, n)));
+}
+
 // 검색 결과(juso 배열) 중 읽은 도로명·번호와 맞는 것 고르기
 export function pickMatch(parts, list) {
   let best = null;

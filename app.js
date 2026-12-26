@@ -1,7 +1,7 @@
 import { saveRecord, replaceRecords, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo, migrateAll } from './db.js';
 import { prepareImage } from './image.js';
-import { verifyAddress, splitAddress, editDist } from './juso.js';
+import { verifyAddress, splitAddress, editDist, otherBuilding } from './juso.js';
 import { checkPhoto, MIN_PX, MIN_SHARP, MIN_STEEP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice, stopVoice } from './voice.js';
@@ -1414,7 +1414,9 @@ async function crossCheckAddress(rows, { manual = false } = {}) {
   const mid = nos.length ? nos[Math.floor(nos.length / 2)] : null;
   const near = n => mid == null || Math.abs(Number(n) - mid) <= 3000;
   const taken = new Set(rows.map(r => r.order_no).filter(Boolean));
-  const sim = (raw, rec) => Math.max(addrSim(raw, rec.address) ?? -1, addrSim(raw, rec.tech_address) ?? -1);
+  // 길 이름이 같으면 글자가 많이 겹쳐 닮아 보이므로, 건물 번호가 확실히 다른 주소는 '애매'까지만 봄 (행복로 9 ↔ 행복로 123)
+  const one = (raw, addr) => { const s = addrSim(raw, addr) ?? -1; return s >= ADDR_SAME && otherBuilding(raw, addr) ? ADDR_DIFF : s; };
+  const sim = (raw, rec) => Math.max(one(raw, rec.address), one(raw, rec.tech_address));
   for (const r of rows) {
     r.flags = (r.flags || []).filter(f => !f.startsWith('접번 확인: ')); r.addr_match = false; r.addr_note = 'none';
     const raw = r.addr_raw || r.address_ocr || r.address;
@@ -1981,7 +1983,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.27-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.27-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
