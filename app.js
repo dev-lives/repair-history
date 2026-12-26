@@ -45,6 +45,7 @@ const VIEWS = ['viewHome', 'viewConfirm', 'viewDetail', 'viewSettings', 'viewBat
 // 아래 메뉴 4칸으로 오가는 화면
 const TABS = ['viewHome', 'viewMonth', 'viewSend', 'viewSettings'];
 function show(view) {
+  stopVoice(); // 말로 입력을 켠 채 화면을 옮기면 멈춤 (앞 오더의 메모가 다음 오더에 들어갔음)
   for (const v of VIEWS) $('#' + v).hidden = v !== view;
   $('#actionBar').hidden = view !== 'viewHome';
   const tab = TABS.includes(view);
@@ -1565,7 +1566,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

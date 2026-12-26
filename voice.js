@@ -3,15 +3,28 @@
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 export const voiceSupported = !!SR;
 
-let active = null; // 동시에 하나만 듣기
+let active = null; // 듣는 중인 { rec, button }. 동시에 하나만
 
-export function stopVoice() { active?.stop(); }
+// 듣기를 바로 끝냄. 늦게 오는 결과가 다른 오더의 메모 칸에 쓰이지 않게 연결부터 끊음. 이미 칸에 적힌 글은 그대로 둠
+export function stopVoice() {
+  if (!active) return;
+  const { rec, button } = active;
+  rec.onresult = rec.onerror = rec.onend = null;
+  finish(button);
+  rec.abort();
+}
+
+function finish(button) {
+  active = null;
+  button.classList.remove('listening');
+  button.textContent = '🎤 말로 입력';
+}
 
 export function attachVoice(button, textarea, onText) {
   if (!SR) { button.hidden = true; return; }
   button.hidden = false;
   button.onclick = () => {
-    if (active) { active.stop(); return; } // 듣는 중에 다시 누르면 멈춤
+    if (active) { active.rec.stop(); return; } // 듣는 중에 다시 누르면 멈춤
     start(button, textarea, onText);
   };
 }
@@ -48,12 +61,10 @@ function start(button, textarea, onText) {
   };
   rec.onend = () => {
     render('');
-    active = null;
-    button.classList.remove('listening');
-    button.textContent = '🎤 말로 입력';
+    finish(button);
   };
 
-  active = rec;
+  active = { rec, button };
   button.classList.add('listening');
   button.textContent = '■ 듣는 중… (누르면 끝)';
   rec.start();
