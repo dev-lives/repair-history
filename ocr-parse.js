@@ -14,7 +14,7 @@ export function flattenLines(blocks = []) {
 // "오더 정보 : 700455" — 사진 왼쪽이 잘려 "오"가 빠지거나 깨져도 "더 정보"로 찾음
 const RE_ORDER = /오\s*더\s*정\s*보|더\s*정\s*보\s*[:：;]/;
 const RE_ADDR_LABEL = /접\s*수\s*주\s*소|수\s*주\s*소\s*[:：]/;
-const RE_WRITER_ADDR = /기\s*사\s*입\s*력|입\s*력\s*주\s*소/;
+const RE_WRITER_ADDR = /기\s*사\s*입\s*력|[입리]\s*력\s*주\s*소|오\s*늘\s*\d\s*\/\s*3(?!\d)/;
 const RE_SYMPTOM_BTN = /증\s*상\s*확\s*인/;
 
 // 접수번호는 정확히 6자리. 5자리·7자리로 읽힌 것은 틀린 값이므로 버림(빈칸 → 직접 입력)
@@ -245,6 +245,7 @@ const BRAND_FIX = [
   [/(^|\s)[S5$][KXk]\s*뷰/g, '$1SK뷰'],
   [/(^|\s)[L|1I]H(?=\s*\S)/g, '$1LH'],
   [/(테크노밸리)\s*[UuVv]?[lI1|]?\s*center\s*/g, '$1U1center '],
+  [/팔리스/g, '팰리스'], // 아파트 이름의 '팰리스'를 두 엔진 모두 '팔리스'로 읽음
 ];
 export function fixBrands(s) {
   let out = String(s || '');
@@ -1370,4 +1371,4 @@ export function copySpaces(text, from) {
 // 주소에서 빠지기 쉬운 띄어쓰기: "번길12-3", "아파트201동", "행복빌라302호", "12-3행복오피스텔"
 // 맨 앞 시·도·구가 전부 붙어 있으면(예전 값이 깨져 띄어쓰기를 못 옮긴 경우) 행정구역 이름으로 나눔
 const splitRegion = s => (/^\S{9,}/.test(s) ? s.replace(/^(서울특별시|서울특별|서울|경기도|경기|인천광역시|인천광역|인천)([가-힣]{2,3}시)?([가-힣]{1,3}[구군])?(?=[가-힣])/, (m, a, b, c) => [a, b, c].filter(Boolean).join(' ') + ' ') : s);
-export const spaceAddress = s => s && splitRegion(s).replace(/(U1center)(?=\d)/, '$1 ').replace(/(번길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');
+export const spaceAddress = s => s && splitRegion(s).replace(/(?<=\s[A-Z]) (?=[A-Z](?!동)[가-힣])/g, '').replace(/팔리스/g, '팰리스').replace(/(U1center)(?=\d)/, '$1 ').replace(/(번길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');

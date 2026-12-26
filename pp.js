@@ -84,7 +84,7 @@ function ctc({ p, T, N }, s, index) {
 }
 
 // 늘 같은 쪽으로 틀리는 글자: 이 모델은 '윈'을 '원'으로 읽음(Tesseract는 맞게 읽음)
-const WIN = /원(?=도우(?!미))|(?<![가-힣])원(?=도|설|오|[0-9]|업|텐|열)/g;
+const WIN = /원(?=도우(?!미))|(?<![가-힣])원(?=도|설|재설|오|[0-9]|업|텐|열)/g;
 export const winFix = s => String(s || '').replace(WIN, '윈');
 const bare = s => String(s || '').replace(/\s/g, '').replace(/^[|ㅣ'"`‘’:;,.!]+(?=.)|[|ㅣ'"`‘’;,]+$/g, '');
 export const ppAgrees = (text, r) => !!text && !!r?.best && winFix(bare(text)) === winFix(bare(r.best));
@@ -103,7 +103,7 @@ export function ppMerge(v, r, align, at = null) {
   if (keep.length > 1 && /[i①]/.test(keep[keep.length - 1][0]) && /[가-힣]/.test(keep[keep.length - 2][0])) { keep.pop(); icon = true; T = T.replace(/(?<=[가-힣])[^가-힣A-Za-z]{0,3}[A-Za-z]?$/, ''); }
   const P = keep.map(k => k[0]).join('').replace(/①/g, ''), votes = r.texts.filter(t => bare(t) === bare(r.best)).length;
   // 두 엔진이 똑같이 틀리는 말도 바로잡음: 윈도우·윈오·윈설, 포맷
-  const fix = s => winFix(s).replace(/포[맺맫맵맛](?!터)/g, '포맷');
+  const fix = s => winFix(s).replace(/포[맺맫맵맛](?!터)/g, '포맷').replace(/(?<=^|[^가-힣]|윈|도우|이버)업[넷댓뎄](?=후|$|[^가-힣])/g, '업뎃');
   const space = s => (at ? spaceAt(fix(s), P, keep.map(k => k[1]), at, align) : spaced(v.text, fix(s), align));
   if (!P) return v;
   if (!T) return P.length >= 2 && votes >= 2 ? { ...v, text: space(P), unsure: !(r.same && r.conf > 0.9), q: 1 } : v;

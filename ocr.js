@@ -455,6 +455,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
         if (!r.visit_date && ds.length && ds.every(x => x === ds[0]) && between(ds[0]) && prev && next) { r.visit_date = days[i] = ds[0]; drop(/방문일/); }
       }
     }
+    if (wide) await ppRows(canvas, rows, lay, cut, sums).catch(e => console.warn('pp', e));
     if (hard) fixOrderNos(rows); // 다시 읽은 접번까지 포함해 한 번 더
     // 콜 구분을 확신하지 못한 줄: 동그라미 모양을 직접 찾음 (일반으로 들어가면 단가가 낮아짐)
     if (wide) for (const r of rows) {
@@ -962,6 +963,40 @@ async function moneyByWidth(canvas, rows, lay, digits) {
   };
   return { count, read };
 }
+// 확신이 없는 정산 줄을 새 모델로 확인: 문자 칸 첫 줄(코드·콜 구분), 금액 세 줄, 결제. 조금씩 다르게 읽은 셋이 모두 같을 때만 씀 (2026.12.26)
+async function ppRows(canvas, rows, lay, cut, sums) {
+  if (!await getPP()) return;
+  const W = canvas.width, pad = W * 0.007, edge = Math.min(lay.pay.x1, W * 0.985); // 화면 끝의 검은 테두리가 걸치면 연한 글자를 못 찾음
+  const read = async l => ppRead(cut({ x0: Math.max(0, l.x0 - pad), x1: Math.min(W, l.x1 + pad), y0: Math.max(0, l.y0 - pad), y1: Math.min(canvas.height, l.y1 + pad) }, 60 / (W * 0.034)), { inset: PAD }).catch(() => null);
+  const same = (r, f) => { const v = (r?.texts || []).map(f); return v.length && v[0] != null && v.every(x => x === v[0]) ? v[0] : null; };
+  for (const [i, r] of rows.entries()) {
+    const has = re => r.flags.some(f => re.test(f)), drop = re => { r.flags = r.flags.filter(f => !re.test(f)); };
+    const y = { y0: Math.max(0, r.band.y0), y1: Math.min(canvas.height, r.band.y1) };
+    // ⓟ 하나로 읽은 줄이 ⓟⓒ인지: 셋 다 코드 뒤를 PC로 읽었을 때만 고치고 노란 칸으로 남김
+    if (r.call_type === 'P') {
+      const l = inkLines(canvas, { x0: lay.code.x0, x1: lay.msg.x1, ...y }, W)[0];
+      const c = l && same(await read(l), t => { const m = t.replace(/\s/g, '').match(/^(?:\d[_.\-]?)?(\d{4})([PpNn][Cc]?)\d{2}:/); return m && r.order_no?.endsWith(m[1]) ? m[2].toUpperCase() : null; });
+      if (c === 'PC') { r.call_type = 'PC'; if (!has(/콜 구분/)) r.flags.push('콜 구분 확인'); }
+    }
+    // 금액: 쉼표 자리까지 맞는 세 줄이고 부가세가 매출의 10%일 때만
+    if (has(/금액|자재|보정/) || !sums?.count(i)) {
+      const ls = inkLines(canvas, { x0: lay.amt.x0 - W * 0.01, x1: lay.amt.x1, ...y }, W, { split: 0.02, near: (lay.amt.x0 + lay.amt.x1) / 2 });
+      if (ls.length === 3) {
+        const v = []; for (const l of ls) v.push(same(await read(l), t => { const m = t.replace(/\s/g, '').match(/^\D{0,2}(\d{1,3}(?:,\d{3})*)$/); return m ? Number(m[1].replace(/,/g, '')) : null; }));
+        const [s, t, m] = v, n = sums?.count(i); // n: 글자 폭으로 센 자릿수
+        if (v.every(x => x != null) && s > 0 && Math.abs(t - Math.round(s / 10)) <= 1 && (s + t) % 500 === 0 && s + t >= 1000 && s + t <= 20000000 && m <= s && m % 1000 === 0 && (!n || v.every((x, k) => String(x).length === n[k]))) {
+          const eq = r.sales === s && r.vat === t && r.material === m, sure = eq || !!n;
+          Object.assign(r, { sales: s, vat: t, material: m, amount: s + t });
+          if (sure) drop(/금액|자재|보정/); else if (!has(/금액/)) r.flags.push('금액 확인'); // 먼저 읽은 값과 다르고 자릿수로도 확인 못 하면 노란 칸
+        }
+      }
+    }
+    if (!r.pay_method && !lay.payHidden) {
+      const seen = []; for (const l of inkLines(canvas, { x0: lay.pay.x0, x1: edge, ...y }, W)) { const v = same(await read(l), t => (t.replace(/\s/g, '').match(/^(카드|통장|현금|미수)$/) || [])[1] ?? null); if (v) seen.push(v); }
+      if (seen.length === 1) { r.pay_method = seen[0]; drop(/결제/); }
+    }
+  }
+}
 // 칸 하나를 줄마다 읽음 → [{ text, unsure }]
 async function readCell(canvas, r, W, cut, worker, tag = '') {
   if (window.__cells) window.__cells.push({ tag });
@@ -1193,7 +1228,9 @@ function remarkLayout(canvas, lines, full) {
   const done = tone[2] < med([tone[0], tone[1], tone[3], tone[4]]) * 0.75;   // 완료내역 탭이 켜짐 → 아래 표에 방문일·증상·조치내용이 있음
   if (!active && !order && !done) return { active };
   // 머리줄(남색 띠): 글자가 없는 오른쪽(폭의 70~95%)이 어두운 구간
-  const paper = active ? others : done ? med([tone[0], tone[1], tone[3], tone[4]]) : med([tone[1], tone[2], tone[3], tone[4]]), dark = y => { const v = []; for (let x = L + W * 0.7; x < L + W * 0.95; x += 7) v.push(g(x, y)); return med(v) < paper * 0.72; };
+  const paper = active ? others : done ? med([tone[0], tone[1], tone[3], tone[4]]) : med([tone[1], tone[2], tone[3], tone[4]]);
+  const navy = Math.max(paper * 0.72, tone[active ? 1 : done ? 2 : 0] * 1.06); // 머리줄은 켜진 탭과 같은 남색 → 뿌연 사진에서는 켜진 탭 밝기를 기준으로
+  const dark = y => { const v = []; for (let x = L + W * 0.7; x < L + W * 0.95; x += 7) v.push(g(x, y)); return med(v) < navy; };
   let y = cy + W * 0.02; const lim = Math.min(H, cy + W * 0.12);
   while (y < lim && !dark(y)) y++;
   if (y >= lim) return { active };
