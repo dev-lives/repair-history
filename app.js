@@ -69,6 +69,7 @@ function goTab(view, extra = {}) {
 }
 window.addEventListener('popstate', e => {
   const st = e.state || { view: 'viewHome' };
+  if (!st.tray) { $('#tray').hidden = true; tray = []; } // 캡처 고르는 창은 뒤로가기로 닫힘
   // 설명서를 열면 기록을 하나 쌓음 → 뒤로가기·닫기는 설명서만 닫고 보던 화면(스크롤 포함)은 그대로
   if (st.manual) { $('#manualView').hidden = false; return; }
   if (!$('#manualView').hidden) { $('#manualView').hidden = true; if (!$('#' + st.view).hidden) { scrollTo(0, manualY); return; } }
@@ -128,14 +129,15 @@ const fmtDate = ms => {
 /* ---------- 입력: 촬영 / 캡처 불러오기 ---------- */
 // 촬영: 폰 기본 카메라 앱. (앱 안 카메라는 브라우저가 렌즈 전환·가까운 거리 초점을 못 해서 기본 카메라보다
 // 사진이 나빴음 → 2026.12.13 되돌림. 대신 찍힌 사진을 검사해서 글자가 작거나 흐리면 다시 찍게 안내)
-$('#btnCamera').onclick = () => $('#fileCamera').click();
-$('#btnGallery').onclick = () => $('#fileGallery').click();
+// 여러 장 읽는 중 다음 사진이 열리기 직전(0.4초)에 누른 것은 무시 (남은 사진이 새로 고른 사진에 밀려 사라졌음)
+$('#btnCamera').onclick = () => { if (!photoQueue.length) $('#fileCamera').click(); };
+$('#btnGallery').onclick = () => { if (!photoQueue.length) $('#fileGallery').click(); };
 $('#fileCamera').addEventListener('change', async e => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
   if (!navigator.onLine) return keepForLater([file]); // 지하 등: 보관했다가 연결되면 읽음
-  lastSource = 'camera';
+  lastSource = 'camera'; queueTotal = 0;
   busy(true, '사진 확인 중…');
   const m = await checkPhoto(file).catch(() => null);
   busy(false);
@@ -154,18 +156,75 @@ $('#fileCamera').addEventListener('change', async e => {
   if (why && await askRetake(why, m, tip)) return $('#fileCamera').click();
   await handleImage(file);
 });
-$('#fileGallery').addEventListener('change', async e => {
-  // 여러 장 고르면 오래된 사진부터 한 장씩: 확인 화면에서 저장(또는 취소)하면 다음 사진이 이어서 열림
-  const files = [...(e.target.files || [])].sort((x, y) => (x.lastModified || 0) - (y.lastModified || 0));
+// 캡처 불러오기: 고른 사진을 아래 창(#tray)에 모아 두고, 더 고르거나 뺀 뒤 한꺼번에 읽음.
+// 삼성 '갤러리'처럼 한 번에 한 장만 넘겨주는 앱이 있어서(multiple을 무시함) 앱 쪽에서 여러 번 고른 것을 모음 (2026.12.26-3)
+let tray = []; // { file, key }
+let trayBusy = Promise.resolve(), thumbBusy = Promise.resolve(); // 고른 순서대로 하나씩 담고 그리기
+$('#fileGallery').addEventListener('change', e => {
+  const files = [...(e.target.files || [])];
   e.target.value = ''; // 같은 파일 다시 선택 가능하게
   if (!files.length) return;
-  if (!navigator.onLine) return keepForLater(files);
-  lastSource = 'gallery';
-  photoQueue = files.slice(1); queueTotal = files.length; queueDone = 0;
-  updateQueuePill();
-  await handleImage(files[0]);
-  if (!$('#viewHome').hidden) runQueue(); // 첫 장이 건너뛰어졌으면 바로 다음
+  if (!navigator.onLine && $('#tray').hidden) return keepForLater(files);
+  if ($('#tray').hidden) {
+    tray = []; $('#trayList').textContent = '';
+    $('#tray').hidden = false;
+    history.pushState({ view: 'viewHome', tray: true }, ''); // 뒤로가기 = 이 창만 닫기
+  }
+  $('#btnTrayRead').disabled = true; // 다 담기 전에 읽기를 눌러 빠지는 사진이 없게
+  trayBusy = trayBusy.then(() => addToTray(files));
 });
+async function addToTray(files) {
+  const added = [];
+  for (const file of files) {
+    // 같은 사진을 두 번 고르면 한 장만 (크기가 같은 것끼리만 내용 비교)
+    const same = tray.filter(t => t.file.size === file.size);
+    if (same.length) {
+      const key = await photoKey(file);
+      let dup = false;
+      for (const t of same) { t.key ??= await photoKey(t.file); if (key && t.key === key) dup = true; }
+      if ($('#tray').hidden) return;
+      if (dup) continue;
+    }
+    const item = { file, key: null }, box = document.createElement('div');
+    box.className = 'thumb';
+    box.innerHTML = '<canvas></canvas><button type="button" aria-label="이 사진 빼기">✕</button>';
+    box.querySelector('button').onclick = () => { tray = tray.filter(t => t !== item); box.remove(); updateTray(); };
+    tray.push(item); added.push([item, box]);
+    $('#trayList').append(box);
+  }
+  updateTray();
+  $('#trayList').scrollTop = $('#trayList').scrollHeight;
+  thumbBusy = thumbBusy.then(() => drawThumbs(added));
+}
+// 미리보기는 한 장씩 작게 (큰 사진 여러 장을 한꺼번에 펼치면 폰 메모리가 모자람)
+async function drawThumbs(added) {
+  for (const [item, box] of added) {
+    if ($('#tray').hidden) return;
+    if (!tray.includes(item)) continue;
+    try {
+      const bmp = await createImageBitmap(item.file, { imageOrientation: 'from-image', resizeWidth: 240 });
+      const c = box.querySelector('canvas'); c.width = bmp.width; c.height = bmp.height;
+      c.getContext('2d').drawImage(bmp, 0, 0); bmp.close();
+    } catch { /* 미리보기만 빈칸, 읽을 때 다시 알림 */ }
+  }
+}
+function updateTray() {
+  $('#trayCount').textContent = `사진 ${tray.length}장`;
+  $('#btnTrayRead').textContent = `${tray.length}장 읽기`;
+  $('#btnTrayRead').disabled = !tray.length;
+}
+// 창을 닫음: 쌓아 둔 뒤로가기 기록도 같이 지움
+const closeTray = () => new Promise(done => { $('#tray').hidden = true; addEventListener('popstate', done, { once: true }); history.back(); });
+$('#btnTrayMore').onclick = () => $('#fileGallery').click();
+$('#btnTrayCancel').onclick = () => { if (!$('#tray').hidden) closeTray(); };
+$('#btnTrayRead').onclick = async () => {
+  if ($('#tray').hidden || !tray.length) return;
+  // 오래된 사진부터 한 장씩: 확인 화면에서 저장(또는 취소)하면 다음 사진이 이어서 열림
+  const files = tray.map(t => t.file).sort((x, y) => (x.lastModified || 0) - (y.lastModified || 0));
+  await closeTray();
+  if (!navigator.onLine) return keepForLater(files);
+  startQueue(files, 'gallery');
+};
 
 /* 인터넷이 없을 때 찍은 사진 보관 → 연결되면 홈에서 '지금 읽기' */
 let lastSource = 'gallery';
@@ -184,13 +243,12 @@ async function refreshPendingNudge() {
   if (n) b.textContent = `📥 연결 없을 때 찍어 둔 사진 ${n}장 · 지금 읽기`;
 }
 $('#pendingNudge').onclick = async () => {
-  const files = await pendingFiles();
-  if (!files.length) return refreshPendingNudge();
-  photoQueue = files.slice(1); queueTotal = files.length; queueDone = 0; lastSource = 'pending';
-  updateQueuePill();
-  await handleImage(files[0]); dropPending(files[0]._pid);
-  refreshPendingNudge();
-  if (!$('#viewHome').hidden) runQueue();
+  const b = $('#pendingNudge');
+  if (b.disabled || photoQueue.length) return;
+  b.disabled = true; // 두 번 눌러도 한 번만
+  const files = await pendingFiles().finally(() => { b.disabled = false; });
+  if (!files.length || photoQueue.length) return refreshPendingNudge();
+  startQueue(files, 'pending');
 };
 
 let nextShotTimer;
@@ -202,7 +260,12 @@ $('#nextShot').onclick = () => { $('#nextShot').hidden = true; $('#fileCamera').
 ['#btnCamera', '#btnGallery', '#q'].forEach(s => $(s).addEventListener('click', () => { $('#nextShot').hidden = true; }));
 
 /* 여러 장 차례로 처리 */
-let photoQueue = [], queueTotal = 0, queueDone = 0, queueRunning = false;
+let photoQueue = [], queueTotal = 0, queueRunning = false;
+function startQueue(files, source) {
+  lastSource = source;
+  photoQueue = files; queueTotal = files.length;
+  return runQueue();
+}
 function updateQueuePill() {
   const p = $('#queuePill');
   p.hidden = !photoQueue.length;
@@ -1491,7 +1554,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

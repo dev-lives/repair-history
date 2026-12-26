@@ -299,6 +299,16 @@ h2.section.first { margin-top: 14px; }
   background: #1b2230; color: #fff; border-radius: 22px; padding: 6px 6px 6px 14px; font-size: 14px; box-shadow: 0 2px 10px #0004; white-space: nowrap; }
 .queue-pill[hidden] { display: none; }
 .queue-pill button { border: 0; border-radius: 16px; background: #ffffff2a; color: #fff; padding: 6px 12px; font-size: 14px; }
+/* 캡처 불러오기: 고른 사진 모아 두기 */
+#btnTrayRead:disabled { opacity: .4; }
+.trayTop { display: flex; justify-content: space-between; align-items: center; }
+.trayTop b { font-size: 19px; }
+.trayTop button { border: 0; background: none; color: var(--muted); font-size: 17px; min-height: 44px; padding: 0 8px; }
+#trayList { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-height: 42vh; overflow-y: auto; overscroll-behavior: contain; }
+#tray .sheetBox { max-height: 100dvh; overflow-y: auto; box-sizing: border-box; }
+.thumb { position: relative; height: 112px; border-radius: 10px; border: 1px solid var(--line); box-sizing: border-box; overflow: hidden; background: var(--line); }
+.thumb canvas { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.thumb button { position: absolute; top: 0; right: 0; width: 44px; height: 44px; border: 0; border-radius: 0 0 0 12px; background: #000a; color: #fff; font-size: 18px; }
 /* 주소로 찾기 */
 .linkbtn { border: 0; background: none; color: var(--primary); font: inherit; font-weight: 700; padding: 4px 2px; }
 #qAddr { width: 100%; font-size: 20px; min-height: 52px; margin: 4px 0 8px; }

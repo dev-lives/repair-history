@@ -237,6 +237,15 @@
       <button class="rtAnyway big">그래도 읽기</button>
     </div>
   </div>
+  <!-- 캡처 불러오기: 고른 사진 모아 두기 → 더 고르기 → 한꺼번에 읽기 -->
+  <div id="tray" class="sheet" hidden>
+    <div class="sheetBox">
+      <div class="trayTop"><b id="trayCount"></b><button id="btnTrayCancel" type="button">취소</button></div>
+      <div id="trayList"></div>
+      <button id="btnTrayMore" class="big" type="button">➕ 사진 더 고르기</button>
+      <button id="btnTrayRead" class="big primary" type="button" disabled>읽기</button>
+    </div>
+  </div>
   <!-- 앱 안 촬영 화면 (지금은 쓰지 않음) -->
   <div id="cam" class="cam" hidden>
     <video playsinline muted autoplay></video>
