@@ -262,6 +262,7 @@ p.center { text-align: center; padding: 20px 0; }
 .xsheet .c-earn { font-weight: 700; }
 .xsheet .c-addr { max-width: 11em; overflow: hidden; text-overflow: ellipsis; }
 .xsheet .c-act { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+.xsheet .c-rem { max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
 .xsheet .c-call, .xsheet .c-pay { text-align: center; }
 .xsheet tbody tr { cursor: pointer; }
 .xsheet tbody tr:active td { background: color-mix(in srgb, var(--card) 75%, var(--primary)); }

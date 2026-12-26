@@ -1089,6 +1089,9 @@ const SHEET = [
   ['자재', 'c-n', r => num(r.material), r => r.material ?? -1],
   ['기사순익', 'c-n c-earn', r => num(earnOf(r)), r => earnOf(r) ?? -1],
   ['결제', 'c-pay', r => esc(payText(r)), r => r.pay_method || ''],
+  // 빈 칸이 많은 열이라 제목을 한 번 누르면 값이 있는 줄부터 보이게 함
+  ['휴대폰', 'c-tel', r => esc(fmtPhone(String(r.phone || ''))), r => String(r.phone || '\uffff')],
+  ['비고', 'c-rem', r => esc(r.remark || ''), r => String(r.remark || '\uffff')],
 ];
 function renderSheet(list, d) {
   const kind = r => (d.pend.includes(r) ? 'pend' : d.canceled.includes(r) ? 'cancel' : '');
@@ -1860,7 +1863,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-10'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-11'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
