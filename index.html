@@ -55,7 +55,6 @@
     <section id="viewConfirm" hidden>
       <div id="mergeNotice" class="notice" hidden></div>
       <div id="revisit" class="revisit" hidden></div>
-      <img id="preview" alt="캡처 미리보기">
       <form id="form" autocomplete="off">
         <label>접수번호<input name="order_no" inputmode="numeric"></label>
         <label>전화 뒤 4자리<input name="phone_last4" inputmode="numeric" maxlength="4"></label>
@@ -77,10 +76,12 @@
         <label>방문일<input name="visit_date" type="date"></label>
         <label>정산일 <span class="muted">(이 날짜의 달 실적으로 셈)</span><input name="settle_seen" type="date"></label>
         <label>메모 (직접 작성)<textarea name="memo" rows="3"></textarea></label>
-        <button type="button" id="btnVoiceForm" class="big voice" hidden>🎤 말로 입력</button>
+        <button type="button" id="btnVoiceForm" class="big voice more" hidden>🎤 말로 입력</button>
+        <button type="button" id="btnMoreFields" class="linkbtn">나머지 칸 · 메모</button>
       </form>
+      <img id="preview" alt="찍은 사진 (누르면 크게)">
       <div class="row">
-        <button id="btnCancel" class="big">취소</button>
+        <button id="btnCancel" class="big">저장 안 함</button>
         <button id="btnSave" class="big primary">저장</button>
       </div>
     </section>
@@ -90,7 +91,7 @@
       <div id="batchNotice" class="notice"></div>
       <div id="batchList"></div>
       <div class="row">
-        <button id="btnBatchCancel" class="big">취소</button>
+        <button id="btnBatchCancel" class="big">저장 안 함</button>
         <button id="btnBatchSave" class="big primary">저장</button>
       </div>
     </section>
@@ -226,10 +227,10 @@
     <button data-tab="viewSend"><span>📧</span>보내기</button>
     <button data-tab="viewSettings"><span>⚙</span>설정</button>
   </nav>
-  <!-- 홈: 촬영 버튼 (아래 메뉴 바로 위) -->
+  <!-- 홈: 촬영 버튼 (아래 메뉴 바로 위, 오른손 엄지 쪽) -->
   <nav id="actionBar">
+    <button id="btnGallery" class="big"><span>🖼</span>캡처 불러오기</button>
     <button id="btnCamera" class="big primary">📷 촬영</button>
-    <button id="btnGallery" class="big">🖼 캡처 불러오기</button>
   </nav>
 
   <!-- 촬영: 후면 카메라 바로 실행 / 불러오기: 갤러리(스크린샷) 선택 -->
@@ -238,7 +239,6 @@
     <div class="sheetBox">
       <p class="rtWhy"></p>
       <p class="rtTip muted"></p>
-      <p class="rtNum muted"></p>
       <button class="rtAgain big primary">📷 다시 찍기</button>
       <button class="rtAnyway big">그래도 읽기</button>
     </div>

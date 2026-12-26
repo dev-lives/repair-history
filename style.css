@@ -50,7 +50,7 @@ body.tabs.act main { padding-bottom: calc(var(--tab-h) + var(--bar-h) + 24px + e
 .badge.complete { color: var(--ok); }
 
 #actionBar { position: fixed; left: 0; right: 0; bottom: calc(var(--tab-h) + env(safe-area-inset-bottom)); z-index: 5; display: grid;
-  grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 12px;
+  grid-template-columns: 2fr 3fr; gap: 10px; padding: 10px 12px;
   background: var(--card); border-top: 1px solid var(--line); }
 
 button.big { min-height: 60px; font-size: 18px; font-weight: 600; border-radius: 14px;
@@ -345,3 +345,51 @@ html { scroll-padding: 70px 0 96px; }
 /* API 키: 비밀번호 칸(type=password)이면 크롬이 '비밀번호를 저장할까요?'를 띄워서, 글자만 가림 */
 .secret { -webkit-text-security: disc; }
 .oaRow { display: grid; gap: 2px; margin: 0; } .oaRow b { font-size: 13px; opacity: .7; }
+
+/* 홈: 촬영은 오른손 엄지 쪽에 넓게, 캡처 불러오기는 왼쪽에 좁게 */
+#btnGallery { font-size: 14px; line-height: 1.25; padding: 4px; } #btnGallery span { display: block; font-size: 18px; }
+.saving .install-banner { display: none; }
+
+/* 확인 화면: 읽은 값이 크게 한눈에, 누르면 바로 고침 */
+#viewConfirm > .row, #viewBatch > .row { grid-template-columns: 2fr 3fr; }
+#form .was, .brow .was { display: block; margin-top: 4px; font-size: 14px; font-weight: 600; color: var(--warn); white-space: pre-line; overflow-wrap: anywhere; }
+#form .was[hidden] { display: none; }
+#form.compact { display: grid; grid-template-columns: 3fr 2fr; gap: 10px; }
+#form.compact > * { grid-column: 1 / -1; margin: 0; min-width: 0; }
+#form.compact > label:nth-of-type(-n+2) { grid-column: auto; }
+#form.compact label { position: relative; margin: 0; }
+#form.compact label::after { content: '고치기'; position: absolute; top: 0; right: 4px; font-size: 13px; font-weight: 600; color: color-mix(in srgb, var(--primary) 72%, var(--text)); }
+#form.compact label:focus-within::after { content: ''; }
+#form.compact label:has(.unsure)::after { content: '확인'; color: var(--warn); }
+#form.compact [name=order_no], #form.compact [name=phone_last4] { font-size: 27px; font-weight: 800; padding: 8px 10px; }
+#form.compact [name=address] { font-size: 19px; font-weight: 700; }
+#form.compact .unsure::placeholder { font-weight: 600; color: var(--warn); opacity: 1; }
+#form.compact:not(.all) .more, #form.all #btnMoreFields, #form:not(.compact) #btnMoreFields { display: none; }
+#form.compact:not(.all) .row2:not(:has(label:not(.more))) { display: none; }
+#btnMoreFields { min-height: 44px; }
+#preview { height: 30vh; max-height: none; object-fit: cover; object-position: top; margin: 10px 0 0; }
+#preview.zoom { height: auto; }
+
+/* 정산 표: 한 줄에 한 오더로 접어 두고, 확인할 줄만 펼쳐서 맨 위에 */
+#batchList { display: flex; flex-direction: column; gap: 8px; }
+.brow { margin: 0; } .brow.first { order: -1; }
+.bline { display: flex; align-items: center; gap: 12px; } .bline > input { width: 26px; height: 26px; margin: 0; flex: none; }
+.btext { flex: 1; min-width: 0; min-height: 48px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.btext > span { display: block; } .btext i { font-style: normal; font-weight: 600; }
+.btext .b1 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; } .btext .b1 b { font-size: 19px; letter-spacing: .5px; }
+.btext em { margin-left: auto; font-style: normal; font-size: 13px; font-weight: 600; color: color-mix(in srgb, var(--primary) 72%, var(--text)); } .brow.open .btext em { display: none; }
+.btext .b2 { font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .btext .b3 { font-size: 15px; }
+.brow:not(.off) .off-tag, .brow:not(.off) .bok, .brow:not(.open) .bbody, .bflags:empty { display: none; }
+.brow .off-tag { background: #b26b00; border-color: #b26b00; color: #fff; }
+.bok { width: 100%; min-height: 48px; margin-top: 8px; border: 0; border-radius: 12px; background: #b26b00; color: #fff; font-size: 16px; font-weight: 700; }
+.bhead label { margin: 6px 0 0; font-size: 12px; } .bhead .bno { width: 8.5em; }
+#batchNotice .shotdate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; } #batchNotice .shotdate input { width: auto; margin: 0; flex: 1; font-size: 16px; }
+#batchNotice .shotdate.unsure input { border-color: #e3b341; } #batchNotice .shotdate small { flex-basis: 100%; } #batchNotice .shotdate small:empty { display: none; }
+#batchNotice:not(.error) { background: none; padding: 0; color: inherit; }
+/* 읽은 칸이 적어도 저장 버튼은 늘 화면 맨 아래 같은 자리에 */
+body.saving { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+body.saving main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding-bottom: 0; }
+#viewConfirm:not([hidden]), #viewBatch:not([hidden]) { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#viewConfirm > .row, #viewBatch > .row { margin-top: auto; } #preview, #batchList { margin-bottom: 14px; }
+#form.compact label:has([name=phone_last4])::after { content: none; } #form.compact .unsure::placeholder { font-size: 20px; }
+@media (prefers-color-scheme: dark) { #form, .brow { --warn: #eab14f; } #btnMoreFields { color: color-mix(in srgb, var(--primary) 72%, var(--text)); } .bflags { color: var(--warn); } .bstate.new { color: color-mix(in srgb, var(--primary) 72%, var(--text)); } }
