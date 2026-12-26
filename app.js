@@ -4,7 +4,7 @@ import { prepareImage } from './image.js';
 import { verifyAddress, splitAddress, editDist } from './juso.js';
 import { checkPhoto, MIN_PX, MIN_SHARP, MIN_STEEP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
-import { attachVoice } from './voice.js';
+import { attachVoice, stopVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
@@ -968,27 +968,38 @@ async function renderDetail(id) {
     <label>정산일 <span class="muted">(이 날짜의 달 실적으로 셈 · 지난정산에 처음 보인 촬영일)</span>
       <input id="detailSettle" type="date" value="${esc(r.settle_seen ?? '')}">
     </label>
-    <button class="big primary" id="btnMemo" hidden>저장</button>
-    <div class="row">
-      <button class="big danger" id="btnDelete">삭제</button>
-      <button class="big primary" id="btnEdit">수정</button>
-    </div>
-    ${cx ? '' : '<button class="big" id="btnCancelMark">이 오더 취소로 표시</button>'}`;
+    <div class="detail-btns">
+      <button class="big primary" id="btnMemo" hidden>저장</button>
+      <div id="detailActions">
+        <div class="row">
+          <button class="big danger" id="btnDelete">삭제</button>
+          <button class="big primary" id="btnEdit">접수·금액 수정</button>
+        </div>
+        ${cx ? '' : '<button class="big" id="btnCancelMark">이 오더 취소로 표시</button>'}
+      </div>
+    </div>`;
 
-  // 메모를 고치면 저장 버튼이 나타남
-  // 메모·휴대폰 번호를 고치면 저장 버튼이 나타남
+  // 메모·휴대폰 번호·정산일을 고치는 동안에는 저장 버튼만 보임 (다른 버튼을 누르면 쓰던 내용이 저장되지 않고 사라졌음)
   const memoBox = $('#detailMemo');
   const phoneBox = $('#detailPhone');
   const settleBox = $('#detailSettle');
-  const changed = () => ($('#btnMemo').hidden = memoBox.value.trim() === (r.memo ?? '') && phoneBox.value === (r.phone ?? '') && settleBox.value === (r.settle_seen ?? ''));
+  const btnMemo = $('#btnMemo'), others = [$('#detailActions'), $('#btnUncancel')].filter(Boolean);
+  const now = () => [memoBox.value.trim(), phoneBox.value.replace(/\D/g, ''), settleBox.value].join('\n');
+  const before = now();
+  const changed = () => {
+    const same = now() === before;
+    btnMemo.hidden = same;
+    for (const el of others) el.style.visibility = same ? '' : 'hidden'; // 자리는 남겨서 쓰는 도중 화면이 밀리지 않게 함
+  };
   settleBox.oninput = settleBox.onchange = changed;
   memoBox.oninput = changed;
   // 휴대폰 번호: 숫자 말고는 입력 즉시 지움 (하이픈·공백 붙여넣기도 숫자만 남김)
   phoneBox.oninput = () => { const d = phoneBox.value.replace(/\D/g, '').slice(0, 11); if (d !== phoneBox.value) phoneBox.value = d; changed(); };
   attachVoice($('#btnVoiceDetail'), memoBox, changed);
-  $('#btnMemo').onclick = async () => {
+  btnMemo.onclick = async () => {
     const phone = phoneBox.value.replace(/\D/g, '');
     if (phone && !/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(phone)) { toast('전화번호 자릿수를 확인해 주세요 (휴대폰 10~11자리)'); phoneBox.focus(); return; }
+    stopVoice();
     r.memo = memoBox.value.trim() || null;
     r.phone = phone || null;
     // 전화 뒤 4자리가 비어 있으면 입력한 번호로 채움 (뒤 4자리 검색에 걸리도록). 업무폰에서 읽은 값은 바꾸지 않음
@@ -1554,7 +1565,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

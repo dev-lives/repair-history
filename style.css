@@ -332,3 +332,7 @@ h2.section.first { margin-top: 14px; }
 
 /* 목록의 비고: 길면 두 줄까지만 */
 .item .remark { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+/* 상세 아래 버튼: 저장과 나머지 버튼이 같은 자리를 씀 (쓰는 중엔 저장만 보임) */
+.detail-btns { display: grid; }
+.detail-btns > * { grid-area: 1 / 1; min-width: 0; align-self: start; }
+.detail-btns .big { word-break: keep-all; }

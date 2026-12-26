@@ -5,6 +5,8 @@ export const voiceSupported = !!SR;
 
 let active = null; // 동시에 하나만 듣기
 
+export function stopVoice() { active?.stop(); }
+
 export function attachVoice(button, textarea, onText) {
   if (!SR) { button.hidden = true; return; }
   button.hidden = false;
@@ -27,6 +29,7 @@ function start(button, textarea, onText) {
   const render = interim => {
     const spoken = (finalText + interim).trim();
     textarea.value = [base, spoken].filter(Boolean).join(base && spoken ? ' ' : '');
+    onText?.(); // 듣는 중에도 바로 알림 (상세 화면의 저장 버튼)
   };
 
   rec.onresult = e => {
@@ -48,7 +51,6 @@ function start(button, textarea, onText) {
     active = null;
     button.classList.remove('listening');
     button.textContent = '🎤 말로 입력';
-    onText?.();
   };
 
   active = rec;
