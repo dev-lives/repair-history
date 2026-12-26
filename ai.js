@@ -1,4 +1,4 @@
-import { dedupRoad } from './juso.js';
+import { dedupRoad, splitAddress } from './juso.js';
 import { blobToBase64 } from './image.js';
 
 const PROMPT = `이 이미지는 컴닥터 출장수리 업무폰 앱의 화면이다.
@@ -35,7 +35,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 안 보이거나 흐린 값은 null.
 
 [단건] 형식:
-{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","symptom":"","action":null,"remark":null,"remark_tab":false,"done_tab":false,"visit_date":null,"amount":null,"table_codes":[]}
+{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","phone_shown":"","symptom":"","action":null,"remark":null,"remark_tab":false,"done_tab":false,"visit_date":null,"amount":null,"table_codes":[],"table_address":null,"remark_order_nos":[],"unclear":[]}
 
 [단건] 규칙:
 - screen_type: 상단에 "오더 정보 : 숫자"가 있는 접수 화면이면 "order",
@@ -60,6 +60,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
   단, 건물번호로 줄이 끝나고 다음 줄이 건물 이름이면 한 칸 띄운다 ("10번길 13" + "행복빌라" → "10번길 13 행복빌라"). 영문은 대소문자까지 그대로 ("CU옆", "a동", "SK").
   그 아래 "기사 입력 주소" 칸의 "기사입력 주소.", "나머지 주소"는 빈 입력칸의 안내 문구이므로 주소로 쓰지 않는다.
 - phone_last4: "대표전화" 아래 번호의 마지막 4자리 숫자만. 번호가 여러 개면 010으로 시작하는 번호를 고르고, 010이 없으면 첫 번호. "기사추가전화" 칸의 번호는 쓰지 않는다.
+- phone_shown: phone_last4를 고른 그 번호 전체를 화면에 보이는 그대로 (예: "010-****-4821"). 가려진 자리는 *로.
 - tech_address: "기사 입력 주소 ▼" 아래 입력칸에 기사가 넣은 주소(첫 칸 + "나머지 주소" 칸에 글자가 있으면 공백으로 이어서). 칸이 회색 안내 문구("기사입력 주소", "나머지 주소")뿐이면 null.
 - symptom: "증상확인" 버튼 왼쪽 입력칸의 텍스트를 입력된 그대로(끝의 동그라미 i 아이콘은 빼고). 칸이 비어 있으면 null.
 - 화면 하단 "오더내역" 표의 주소·날짜·문구는 address 등에 쓰지 않는다 (본문 주소는 짧게 줄인 사본이다).
@@ -67,10 +68,12 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
   같은 오더다. 그 행의 "총매출액+부가세"가 0보다 크면 (예: ₩220,000, 화면 오른쪽 끝에 붙어 마지막 0이 일부 잘려 보일 수 있음) amount에 그 금액(원 단위 정수)을 넣는다.
   ₩0이거나 4자리가 다르면 amount는 null.
 - table_codes: 오더내역 본문마다 시각 앞에 있는 4자리 코드를 위에서부터 보이는 그대로 ("2_4749 00:00…" → "4749", "5685ⓟ00:00…" → "5685", "ⓟ숨고4_5098 ⓢ00:00…" → "5098"). 없으면 [].
+- table_address: 그 코드 가운데 order_no 뒤 4자리와 같은 줄의 본문에서 시각 뒤부터 ♡ 앞까지. 위쪽 주소에 맞추지 말고 표에 보이는 그대로 읽는다. 없으면 null.
 - remark_tab: 화면 아래 탭(오더내역·비고내역·완료내역·SMS내역·상담내역) 가운데 "비고내역"이 파랗게 켜져 있으면 true, 아니면 false.
 - remark: remark_tab이 true일 때만. 그 아래 "접수번호 | 비고" 표에서 접수번호가 order_no와 같은 줄의 비고 칸 글자를 하나도 빠뜨리거나 고치지 않고 화면에 보이는 그대로 넣는다.
   기사가 직접 적은 글이라 줄임말·영어·숫자·"/"·괄호·날짜가 섞여 있다. 맞춤법을 고치거나, 풀어 쓰거나, 날짜 앞에 띄어쓰기를 넣지 않는다 (예: "/전원교체/552026-12-01" 그대로).
   여러 줄이면 화면 폭 때문에 글자 단위로 끊긴 것이므로 공백 없이 이어붙인다 ("…/2202026-12-" + "01" → "…/2202026-12-01"). 다른 접수번호의 줄은 넣지 않는다. 비고가 비어 있으면 null.
+- remark_order_nos: 비고 표의 접수번호 칸에 보이는 번호를 위에서부터, 위쪽 번호에 맞추지 말고 보이는 그대로. 비고 표가 없으면 [].
 - 비고 표의 접수번호도 위쪽 "오더 정보"와 같은 번호이므로, 위쪽 번호가 액정 금·반사로 안 보이면 이 번호를 order_no로 쓴다.
 - 비고내역이 켜져 있으면 오더내역 표가 없으므로 amount는 null, table_codes는 [].
 - done_tab: 그 탭들 가운데 "완료내역"이 파랗게 켜져 있으면 true, 아니면 false. 이 화면도 screen_type은 "order"다 (표 머리줄에 "조치내용"이 있어도 "complete"가 아니다).
@@ -79,12 +82,13 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 
 [공통]
 - 화면 상단의 기사 실적 정보(목표금액, 달성율, 순위 등)는 어떤 항목에도 넣지 않는다.
-- 글자가 흐리거나 잘려서 확실하지 않은 값은 추측하지 말고 null.`;
+- 글자가 흐리거나 잘려서 확실하지 않은 값은 추측하지 말고 null.
+- unclear: [단건]에서 값을 적었지만 흐림·반사·금 때문에 숫자나 글자 하나라도 다르게 볼 수 있는 항목 이름. order_no, phone_last4, address 가운데서만 (예: ["phone_last4"]). 모두 또렷하면 [].`;
 
 // 한 번 부름. 걸린 시간이 길면 끊음 (현장에서 인터넷이 끊기면 끝없이 기다리던 문제)
 const TIMEOUT_MS = 90000;
-async function callOnce(payload, apiKey) {
-  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), globalThis.__aiTimeout || TIMEOUT_MS);
+async function callOnce(payload, apiKey, ms = TIMEOUT_MS) {
+  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), globalThis.__aiTimeout || ms);
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -108,7 +112,35 @@ async function callOnce(payload, apiKey) {
   } finally { clearTimeout(timer); }
 }
 
-export async function extract(blob, { apiKey, model }) {
+// 접수 화면에서 꼭 있어야 하는 세 칸
+const KEYS = ['order_no', 'phone_last4', 'address'];
+const lacks = r => (r.screen_type === 'order' && KEYS.some(k => !r[k])) || r.screen_type === 'unknown';
+
+// whole: 펴서 자른 사진을 보냈을 때, 자르지 않은 사진을 만드는 함수 (없으면 null).
+// 화면을 잘못 찾아 위아래가 잘렸을 때를 위해, 세 칸 가운데 못 읽은 것이 있을 때만 한 번 더 부름
+export async function extract(blob, settings, whole = null) {
+  const r = await ask(blob, settings);
+  if (!whole || !lacks(r)) return r;
+  try {
+    const again = await ask(await whole(), settings, { ms: 30000, once: true });
+    return r.screen_type !== 'unknown' ? fillKeys(r, again) : again.screen_type !== 'unknown' ? again : r;
+  } catch { return r; } // 두 번째가 안 되면 처음 읽은 것
+}
+// 빈 칸만 채움. 두 번 읽은 값이 다르거나 흐린 사진에서 겨우 읽은 칸은 노란 칸
+export function fillKeys(r, b) {
+  if (b.screen_type !== 'order') return r;
+  const out = { ...r, unsure: [...r.unsure] };
+  if (r.order_no && b.order_no && r.order_no !== b.order_no) { out.unsure.push('order_no'); return out; }
+  for (const k of [...KEYS, 'symptom', 'tech_address', 'action', 'remark', 'visit_date', 'amount']) {
+    if (out[k] != null || b[k] == null) continue;
+    out[k] = b[k]; if (KEYS.includes(k) || b.unsure.includes(k)) out.unsure.push(k);
+  }
+  if (r.phone_last4 && b.phone_last4 && r.phone_last4 !== b.phone_last4) out.unsure.push('phone_last4');
+  if (r.address && b.address && r.address.replace(/\D/g, '') !== b.address.replace(/\D/g, '')) out.unsure.push('address');
+  return out;
+}
+
+async function ask(blob, { apiKey, model }, { ms, once = false } = {}) {
   const data = await blobToBase64(blob);
   const payload = {
     model,
@@ -127,7 +159,7 @@ export async function extract(blob, { apiKey, model }) {
   let last;
   for (let tries = 0; tries < 3; tries++) {
     try {
-      const json = await callOnce(payload, apiKey);
+      const json = await callOnce(payload, apiKey, ms);
       if (json.stop_reason === 'max_tokens') { payload.output_config = { effort: 'low' }; throw new Error('응답이 중간에 잘림'); }
       const text = (json.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
       const m = text.match(/\{[\s\S]*\}/);
@@ -137,6 +169,7 @@ export async function extract(blob, { apiKey, model }) {
       return normalize(o);
     } catch (e) {
       last = e;
+      if (once) break;
       // 설정 항목을 모르는 모델이면 빼고 다시
       if (e.status === 400 && payload.output_config && /output_config|effort/i.test(e.detail || '')) { delete payload.output_config; continue; }
       // 키·크레딧·요청 오류는 다시 해도 같음. 시간 초과를 또 기다리게 하지도 않음
@@ -146,6 +179,9 @@ export async function extract(blob, { apiKey, model }) {
   }
   throw last;
 }
+
+// "행복로39번길 8-15" → "39/8-15" (길 이름의 숫자와 건물번호)
+const roadNo = s => { const p = s && splitAddress(dedupRoad(s)); return p ? `${p.road.replace(/\D/g, '')}/${p.bno}` : null; };
 
 const clean = v => {
   if (v == null) return null;
@@ -159,7 +195,9 @@ export function normalize(o = {}) {
   r.screen_type = ['order', 'complete', 'payment'].includes(o.screen_type) ? o.screen_type : 'unknown';
   r.order_no = clean(o.order_no)?.replace(/\D/g, '') || null;
   const p = clean(o.phone_last4)?.replace(/\D/g, '');
-  r.phone_last4 = p && p.length >= 4 ? p.slice(-4) : null;
+  // 전체 번호를 옮긴 것의 끝 4자리와 맞춰 봄
+  const shown = clean(o.phone_shown)?.match(/(\d{4})\D*$/)?.[1] || null, phoneOk = p?.length === 4 && (!shown || shown === p);
+  r.phone_last4 = p && p.length >= 4 ? p.slice(-4) : shown;
   for (const f of ['address', 'tech_address', 'symptom', 'action', 'remark']) r[f] = clean(o[f]);
   r.remark_tab = o.remark_tab === true || !!r.remark;
   r.done_tab = o.done_tab === true;
@@ -171,6 +209,17 @@ export function normalize(o = {}) {
   const codes = (Array.isArray(o.table_codes) ? o.table_codes : []).map(c => String(c ?? '').replace(/\D/g, '').slice(-4)).filter(c => c.length === 4);
   if (r.order_no && (r.order_no.length !== 6 || (codes.length && !codes.includes(r.order_no.slice(-4))))) r.unsure.push('order_no');
   if (r.amount != null && r.amount % 1000 !== 0) r.unsure.push('amount');
+  if (r.screen_type === 'order') {
+    const doubt = k => { if (r[k] && !r.unsure.includes(k)) r.unsure.push(k); };
+    for (const k of KEYS) if (Array.isArray(o.unclear) && o.unclear.includes(k)) doubt(k);
+    if (!phoneOk) doubt('phone_last4');
+    // 비고 표에도 같은 접수번호가 여섯 자리로 나옴
+    const nos = (Array.isArray(o.remark_order_nos) ? o.remark_order_nos : []).map(c => String(c ?? '').replace(/\D/g, '')).filter(c => c.length === 6);
+    if (nos.length && !nos.includes(r.order_no)) doubt('order_no');
+    // 오더내역 본문에도 같은 주소가 줄여서 나옴 → 건물번호까지의 숫자가 다르면 한쪽을 잘못 읽은 것
+    const a = roadNo(r.address), t = roadNo(clean(o.table_address));
+    if (a && t && !a.startsWith(t) && !t.startsWith(a)) doubt('address'); // 줄바꿈으로 뒤의 층·호 숫자가 붙은 것은 봐줌
+  }
   return r;
 }
 

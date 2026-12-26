@@ -43,9 +43,12 @@ export function pickMatch(parts, list) {
     const dist = editDist(parts.road, rn);
     // 도로명 글자 수의 1/4까지(최소 1자) 틀린 것만 같은 도로로 인정
     if (dist > Math.max(1, Math.floor(rn.length / 4))) continue;
+    // 숫자가 다른 길(39번길 ↔ 30번길)은 둘 다 실제로 있을 수 있어 글자 오독으로 보지 않음
+    if (rn.replace(/\D/g, '') !== parts.road.replace(/\D/g, '')) continue;
+    if (best && dist === best.dist && rn !== best.rn) { best.tie = true; continue; }
     if (!best || dist < best.dist) best = { dist, rn, bno, roadAddr: j.roadAddr, bdNm: j.bdNm || '' };
   }
-  return best;
+  return best?.tie ? null : best; // 비슷한 길이 둘이면 고르지 않음
 }
 
 // 시·도 이름을 두 글자로 맞춤 (인천광역 → 인천, 충청북도 → 충북, 전북특별자치도 → 전북)
@@ -152,7 +155,8 @@ export async function verifyAddress(addr, callFn = call) {
       if (bld) {
         res = await call(`${parts.city} ${bld}`.trim());
         if (!res?.juso?.length && parts.city) res = await call(`${sido} ${bld}`.trim());
-        const near = sameSido(res?.juso).filter(j => (j.bdNm || '').replace(/\s/g, '').includes(bld) && bnoClose(parts.bno, j));
+        const near = sameSido(res?.juso).filter(j => (j.bdNm || '').replace(/\s/g, '').includes(bld) && bnoClose(parts.bno, j)
+          && editDist(parts.road, (j.rn || '').replace(/\s+/g, '')) <= Math.max(1, (j.rn || '').length * 0.7)); // 길 이름이 전혀 다르면 같은 이름의 다른 건물
         const names = new Set(near.map(j => `${j.rn} ${bnoOf(j)}`));
         if (names.size === 1) { const j = near[0]; hit = { dist: 99, rn: j.rn.replace(/\s+/g, ''), bno: bnoOf(j), roadAddr: j.roadAddr, bdNm: j.bdNm || '' }; }
       }

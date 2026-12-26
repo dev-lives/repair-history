@@ -167,8 +167,12 @@ export function phoneRect(lines, addrRect, width, height) {
 // 전화번호가 여러 개면 010으로 시작하는 번호를 먼저 씀(사용자 결정 2026.12.15).
 // 010이 없으면 다른 번호(070·02·032…, 가운데가 ****로 가려진 꼴)의 뒤 4자리
 export function phoneFromText(text) {
-  const t = String(text || '');
-  const m = t.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/)
+  // 010이 두 번 나오면 앞의 것(대표전화)만 봄: 대표전화가 반사로 안 읽혔을 때 아래 기사추가전화를 가져오지 않게
+  const all = String(text || ''), one = all.search(/(?<!\d)01[0O](?!\d)/), two = one < 0 ? -1 : all.slice(one + 3).search(/(?<!\d)01[0O](?!\d)/);
+  const t = two < 0 ? all : all.slice(0, one + 3 + two);
+  // 가림표(****)가 숫자로 읽히거나 가려지지 않은 번호면 네 자리가 두 번 → 뒤의 것
+  const m = t.match(/01[0O][^\d\n]{0,3}\d{4}[-—_. ]{1,3}(\d{4})(?!\d)/)
+    || t.match(/01[0O][^\d]{0,15}?(\d{4})(?!\d)/)
     || t.match(/(?<!\d)0[2-9]\d?[^\d]{0,4}[*＊※xX]{2,}[^\d]{0,4}(\d{4})(?!\d)/)
     || t.match(/[*＊※xX]{2,}[^\d]{0,4}(\d{4})(?!\d)/);
   return m ? m[1] : null;
@@ -906,6 +910,7 @@ export function orderTableAmount(lines, orderNo) {
 // 오더내역 표에서 이 오더(뒤 4자리 일치) 행의 줄 번호
 // 앞 순번이 없거나("5685ⓟ00:00") 코드와 시각 사이에 ⓟ·ⓢ·ⓒ 표식이 낀 꼴("2_7131 ⓟ12:00")도 받음
 const RE_ORDER_CODE = /(?:^|\D)(?:\d\s?[_\s.。]{1,3}\s?)?(\d{4})(?:[^\d:：]{0,6}|0?[.,]?0?[)）][^\d:：]{0,4}|[^\d:：]{0,3}[0-9&]?[)）>][^\d:：]{0,4})[0-2Oo][0-9Oo]\s*[:：;.]{1,2}\s*[0-9Oo]{2}/;
+export const tableCodes = lines => lines.map(l => (l.text.match(RE_ORDER_CODE) || [])[1]).filter(Boolean);
 function orderCodeLine(lines, orderNo) {
   if (!orderNo) return -1;
   return lines.findIndex(l => (l.text.match(RE_ORDER_CODE) || [])[1] === orderNo.slice(-4));
@@ -954,7 +959,7 @@ export function parseOrderScreen(lines) {
   // 접수번호 교차 확인: 아래 오더내역에 코드(N_XXXX)가 보이는데 뒤 4자리가 같은 게 하나도 없으면 의심
   r.unsure = [];
   if (r.order_no) {
-    const codes = lines.map(l => (l.text.match(RE_ORDER_CODE) || [])[1]).filter(Boolean);
+    const codes = tableCodes(lines);
     if (codes.length && !codes.includes(r.order_no.slice(-4))) r.unsure.push('order_no');
   }
   // 같은 숫자 4개(7777)는 흔한 오독(2377 → 7777) → 노란 칸 (검수 2026.12.15)
@@ -1376,4 +1381,6 @@ export function copySpaces(text, from) {
 // 주소에서 빠지기 쉬운 띄어쓰기: "번길12-3", "아파트201동", "행복빌라302호", "12-3행복오피스텔"
 // 맨 앞 시·도·구가 전부 붙어 있으면(예전 값이 깨져 띄어쓰기를 못 옮긴 경우) 행정구역 이름으로 나눔
 const splitRegion = s => (/^\S{9,}/.test(s) ? s.replace(/^(서울특별시|서울특별|서울|경기도|경기|인천광역시|인천광역|인천)([가-힣]{2,3}시)?([가-힣]{1,3}[구군])?(?=[가-힣])/, (m, a, b, c) => [a, b, c].filter(Boolean).join(' ') + ' ') : s);
-export const spaceAddress = s => s && splitRegion(s).replace(/(?<=\s[A-Z]) (?=[A-Z](?!동)[가-힣])/g, '').replace(/팔리스/g, '팰리스').replace(/(U1center)(?=\d)/, '$1 ').replace(/(번길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');
+// 흐린 사진에서 '동'·'호'가 '등·통'·'후·초'로 읽힌 것 (39통 204후 → 39동 204호)
+const unitFix = s => s.replace(/(\d{2,4})[등통놈능농톰](?=\s?\d{3,4}(?!\d))/g, '$1동').replace(/(?<=[\s동층]\d{3,4})[후효초뽀]$/, '호');
+export const spaceAddress = s => s && splitRegion(unitFix(s)).replace(/(?<=\s[A-Z]) (?=[A-Z](?!동)[가-힣])/g, '').replace(/팔리스/g, '팰리스').replace(/(U1center)(?=\d)/, '$1 ').replace(/(번길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');

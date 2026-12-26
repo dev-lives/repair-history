@@ -21,12 +21,13 @@ const toJpeg = async (canvas, quality) => {
   return blob;
 };
 
-export async function prepareImage(file, quality = 0.9) {
+// whole: 화면을 찾아 자르지 않고 사진 전체
+export async function prepareImage(file, quality = 0.9, whole = false) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   try {
     let flat = null;
-    try { flat = rectifyScreen(bmp, { color: true, fit: fitSize }); } catch { /* 펴기에 실패하면 아래에서 사진 전체를 보냄 */ }
-    if (flat) return await toJpeg(flat, quality);
+    if (!whole) try { flat = rectifyScreen(bmp, { color: true, fit: fitSize }); } catch { /* 펴기에 실패하면 아래에서 사진 전체를 보냄 */ }
+    if (flat) return Object.assign(await toJpeg(flat, quality), { cropped: true });
     // 화면을 못 찾으면(캡처 등) 사진 전체를 한도까지
     const { w, h } = fitSize(bmp.width, bmp.height);
     const canvas = document.createElement('canvas');

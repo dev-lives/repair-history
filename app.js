@@ -430,7 +430,7 @@ async function handleImage(file) {
   let error = null;
   let used = engine;
   try {
-    extracted = engine === 'claude' ? await extract(blob, settings) : await runOcr(file);
+    extracted = engine === 'claude' ? await extract(blob, settings, blob.cropped ? () => prepareImage(file, 0.9, true) : null) : await runOcr(file);
   } catch (err) {
     error = err;
     // 자동 모드에서 Claude가 실패하면(인터넷·키 문제 등) 무료 OCR로 한 번 더
@@ -1977,7 +1977,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-14'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-15'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

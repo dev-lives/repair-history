@@ -65,7 +65,7 @@ export async function ppRead(src, { views = VIEWS, only = null, inset = 0 } = {}
   const uniq = [...new Set(texts)].filter(Boolean);
   const best = uniq.map(t => [t, score(t)]).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
   const top = runs.find(r => r.text === best);
-  return { texts, best, score, xs: top?.xs || [], conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
+  return { texts, best, score, confs: runs.map(r => r.conf), xs: top?.xs || [], conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
 }
 
 // CTC: 이 글자열이 나올 확률의 로그. 띄어쓰기는 셈하지 않음(빈칸과 같이 봄)

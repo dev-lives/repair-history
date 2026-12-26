@@ -272,7 +272,9 @@ const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 export function rectifyScreen(bmp, { width = OUT_W, color = false, fit = null } = {}) {
   const found = screenQuad(bmp);
   if (!found) return null;
-  const { quad, fullWidth } = found;
+  const { fullWidth } = found; let { quad } = found;
+  // Claude에 보낼 사진은 위아래를 조금 넉넉히: 어두운 머리 부분이나 금 때문에 화면 끝이 안쪽에 잡혀 접번 줄이 잘리는 것을 막음
+  if (color) quad = [[0, 3], [1, 2], [2, 1], [3, 0]].map(([i, j]) => found.quad[i].map((v, a) => v + (v - found.quad[j][a]) * 0.02));
   const w = (dist2(quad[0], quad[1]) + dist2(quad[3], quad[2])) / 2, h = (dist2(quad[0], quad[3]) + dist2(quad[1], quad[2])) / 2;
   let OW = width, OH = Math.round(OW * h / w);
   if (fit) ({ w: OW, h: OH } = fit(w, h));
