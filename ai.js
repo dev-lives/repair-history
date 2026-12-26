@@ -1,5 +1,6 @@
 import { dedupRoad, splitAddress } from './juso.js';
 import { blobToBase64 } from './image.js';
+import { companyCount } from './band.js';
 
 const PROMPT = `이 이미지는 컴닥터 출장수리 업무폰 앱의 화면이다.
 휴대폰 화면 캡처이거나, 다른 폰 카메라로 찍은 화면을 반듯하게 편 사진이다(빛 반사, 모아레 무늬, 얼룩이 있을 수 있음).
@@ -17,7 +18,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 그 외 화면은 아래 [단건] 형식으로 출력한다.
 
 [정산 표] 형식:
-{"screen_type":"settlement","row_count":10,"rows":[{"order_no":"500310","code":"0310","call_type":null,"visit_date":"2026-12-02","address":"행복로123 행복프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}]}
+{"screen_type":"settlement","row_count":10,"rows":[{"order_no":"500310","code":"0310","call_type":null,"visit_date":"2026-12-02","address":"행복로123 행복프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}],"band_total":null,"band_unit":null}
 - 표의 행마다 하나씩, 위에서 아래 순서로.
 - order_no: 첫 칸 위쪽 6자리 접번. visit_date: 그 아래 날짜(26.12.02 → 2026-12-02).
 - code: "문자" 칸 맨 앞 코드의 4자리 숫자 (예: "1_0310 00:00…" → "0310", "6075ⓟ00:00…" → "6075"). 접번과 따로, 보이는 그대로 읽는다.
@@ -31,11 +32,11 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
   앞의 순번·4자리 코드·ⓟ/ⓝ/ⓢ/ⓒ 표식·숨고/내방 같은 채널·시각은 빼고, 시각 뒤부터 ♡ 앞까지를 그대로 쓴다. ♡가 없으면 "고객방문요청" 같은 요청 문구 앞까지.
   칸 폭 때문에 글자 단위로 줄바꿈되므로 줄은 공백 없이 이어붙인다 ("행복로456번" + "길24-4" → "행복로456번길24-4").
 - action: "조치" 칸 글자를 입력된 그대로(끝 숫자 포함, 예: "윈설대행 17.6", "256ssd/29.7", "H310보드/리퍼파워/2대/57.2"). 줄바꿈은 위와 같이 이어붙인다.
-- 기사수입금, 단가, 합산결과(매출액계·카드계·통장입금계 등), "리셋" 버튼, 페이지 번호는 넣지 않는다.
+- 표 위의 "금번 기사수입금"과 그 옆 단가, 합산결과(매출액계·카드계·통장입금계 등), "리셋" 버튼, 페이지 번호는 넣지 않는다.
 - 안 보이거나 흐린 값은 null.
 
 [단건] 형식:
-{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","phone_shown":"","symptom":"","action":null,"remark":null,"remark_tab":false,"done_tab":false,"visit_date":null,"amount":null,"table_codes":[],"table_address":null,"remark_order_nos":[],"unclear":[]}
+{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","phone_shown":"","symptom":"","action":null,"remark":null,"remark_tab":false,"done_tab":false,"visit_date":null,"amount":null,"table_codes":[],"table_address":null,"remark_order_nos":[],"unclear":[],"band_total":null,"band_unit":null}
 
 [단건] 규칙:
 - screen_type: 상단에 "오더 정보 : 숫자"가 있는 접수 화면이면 "order",
@@ -81,7 +82,9 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - done_tab이 false이면 action과 visit_date는 null. amount는 위 오더내역 규칙으로만 넣는다.
 
 [공통]
-- 화면 상단의 기사 실적 정보(목표금액, 달성율, 순위 등)는 어떤 항목에도 넣지 않는다.
+- band_total, band_unit: 화면 맨 위 오른쪽의 짙은 띠에서만 읽는다. band_total은 "금일 순 총액 00위 (₩" 뒤의 숫자를 쉼표까지 보이는 그대로("6,809,225", 끝이 잘렸으면 보이는 데까지 "6,809,22"),
+  band_unit은 그 아래 "단가 ₩" 뒤의 숫자("117,400"). 두 줄 가운데 안 보이는 것은 null. 표 위의 "금번 기사수입금 … 단가"는 여기에 쓰지 않는다. 계산해서 채우지 않는다.
+- 그 밖의 기사 실적 정보(목표금액, 달성율, 순위, 취소율 등)는 어떤 항목에도 넣지 않는다.
 - 글자가 흐리거나 잘려서 확실하지 않은 값은 추측하지 말고 null.
 - unclear: [단건]에서 값을 적었지만 흐림·반사·금 때문에 숫자나 글자 하나라도 다르게 볼 수 있는 항목 이름. order_no, phone_last4, address 가운데서만 (예: ["phone_last4"]). 모두 또렷하면 [].`;
 
@@ -166,7 +169,7 @@ async function ask(blob, { apiKey, model }, { ms, once = false } = {}) {
       if (!m) throw new Error('응답에서 JSON을 찾지 못함');
       let o;
       try { o = JSON.parse(m[0]); } catch { throw new Error('응답 JSON이 깨짐'); }
-      return normalize(o);
+      return Object.assign(normalize(o), { band: companyCount(clean(o.band_total), clean(o.band_unit)) });
     } catch (e) {
       last = e;
       if (once) break;

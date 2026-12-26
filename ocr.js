@@ -10,6 +10,7 @@ import { getPP, ppRead, ppMerge, ppAgrees } from './pp.js';
 
 import { splitAddress } from './juso.js';
 import { rectifyScreen } from './rectify.js';
+import { companyCount } from './band.js';
 
 const BASE = new URL('./vendor/tesseract/', import.meta.url).href;
 // 기본은 한글 전용 (전체를 한글+영어로 읽으면 시험에서 더 틀리고 2~3배 느렸음).
@@ -190,6 +191,7 @@ function cropEnhance(src, r, scale = 1.5) {
 }
 
 let doneSeen = null, remarkSeen = null; // 방금 읽은 비고 (같은 사진을 명암·크기만 바꿔 다시 읽을 때 씀)
+let bandHi = null; // 처음 편 화면 (위쪽 띠 읽기용)
 let geo = null; // 방금 읽은 정산 표의 문자/조치 경계 (같은 화면 다시 읽을 때 씀)
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
 // hi: 같은 화면을 더 크게 편 캔버스(있으면). 칸을 잘라 다시 읽을 때 여기서 잘라 원본 해상도를 그대로 씀
@@ -1391,6 +1393,7 @@ async function readPhoto(worker, bmp, onStatus) {
   geo = null;
   // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
   const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
+  bandHi ||= hi;
   const flat = hi && shrink(hi, 1300);
   if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
   let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
@@ -1458,7 +1461,7 @@ export async function extractOcr(file, onStatus) {
   try {
     const worker = await getWorker(); getPP();
     onStatus?.({ status: 'recognizing text', progress: 0 });
-    remarkSeen = null; doneSeen = null;
+    remarkSeen = null; doneSeen = null; bandHi = null;
     let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const extra = [];
     if (window.__forceSmooth) { const s = await smoothed(bmp, window.__forceSmooth); bmp.close?.(); bmp = s; }
@@ -1486,11 +1489,45 @@ export async function extractOcr(file, onStatus) {
           best = plausibleRows(r) > plausibleRows(best) ? combineSettlement(r, best) : combineSettlement(best, r);
         else best = readable(best) ? fillFrom(best, r) : (score(r) > score(best) ? r : best);
       }
+      if (readable(best)) try { best.band = await readBand(bandHi); } catch (e) { console.warn('band', e); }
       return dropJunkAddress(best);
     } finally {
       bmp.close?.(); extra.forEach(b => b.close?.());
     }
   } finally {
-    statusCb = null;
+    statusCb = null; bandHi = null;
   }
+}
+
+// 화면 오른쪽 위 띠에서 '금일 순 총액 …(₩0,000,000'과 '단가 ₩000,000' 읽기 → { lo, hi, n }. 띠가 안 보이거나 셈이 안 맞으면 null
+// 띠는 짙은 바탕에 흰 글자 → 뒤집어서 읽고, 안 되면(바랜 사진) 그대로도 읽음. hi: 이미 펴 둔 화면
+export async function readBand(hi) {
+  if (!hi || !await getPP()) return null;
+  const W = hi.width, x0 = Math.round(W * 0.5), h = Math.min(hi.height, Math.round(W * 0.25)), K = 2;
+  const draw = (w, hh, flip) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = hh;
+    const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(hi, x0, 0, W - x0, h, 0, 0, w, hh);
+    if (flip) { const m = x.getImageData(0, 0, w, hh), d = m.data; for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = 255 - d[i]; x.putImageData(m, 0, 0); }
+    return c;
+  };
+  const totals = new Set(), units = new Set(); let seen = '';
+  for (const flip of [true, false]) {
+    const c = draw(W - x0, h, flip), small = draw(Math.round((W - x0) / K), Math.round(h / K), flip); // 줄 찾기는 반으로 줄인 그림에서 (빠르게)
+    for (const l of inkLines(small, { x0: 0, x1: small.width, y0: 0, y1: small.height }, W / K, { split: 0.1, lean: 14 })) {
+      if ((l.x1 - l.x0) * K < W * 0.15) continue;
+      const p = W * 0.005, r = await ppRead(cropEnhance(c, { x0: Math.max(0, l.x0 * K - p), x1: Math.min(c.width, l.x1 * K + p), y0: Math.max(0, l.y0 * K - p), y1: Math.min(h, l.y1 * K + p) }, 60 / (W * 0.03)), { inset: PAD });
+      if (window.__bandDbg) window.__bandDbg.push([flip, Math.round(l.y0 * K), ...(r?.texts || [])]);
+      seen += r?.best || '';
+      for (const t of r?.texts || []) {
+        const s = t.replace(/\s/g, ''), a = s.match(/위\D{0,3}?(\d{1,3}[,.]\d{3}(?:[,.]\d{0,3})?)/), b = s.match(/가\D{0,3}(\d{2,3}[,.]\d{3})(?!\d)/);
+        if (a) totals.add(a[1]); if (b) units.add(b[1]);
+      }
+      if (/총\d+점|게시판/.test(r?.best || '')) break; // 띠 아래로 내려옴
+    }
+    // 서로 다른 오더 수가 나오면 믿지 않음
+    const got = [...totals].flatMap(t => [...units].map(u => companyCount(t, u))).filter(Boolean);
+    if (got.length) return got.every(g => g.n === got[0].n) ? got.sort((a, b) => (a.hi - a.lo) - (b.hi - b.lo))[0] : null;
+    if (!/위|총|단가/.test(seen)) return null; // 띠가 안 보이는 사진
+  }
+  return null;
 }

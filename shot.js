@@ -2,7 +2,7 @@
 //  1) 카메라 사진: EXIF 촬영 시각(DateTimeOriginal)
 //  2) 캡처·EXIF 없는 사진: 파일 시각(lastModified)
 //  3) 둘 다 이상하면(미래, 60일 넘게 지난 값): 지금
-// 반환: 'YYYY-MM-DD' (폰의 지역 시각 기준)
+// 반환: date 'YYYY-MM-DD'(폰의 지역 시각 기준), t 찍은 시각
 
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const today = () => ymd(globalThis.__today ? new Date(globalThis.__today + 'T12:00:00') : new Date());
@@ -37,8 +37,8 @@ export async function shotDate(file) {
   const now = globalThis.__today ? new Date(globalThis.__today + 'T23:59:00') : new Date();
   const ok = d => d && !isNaN(d) && d <= new Date(now.getTime() + 3600e3) && d >= new Date(now.getTime() - 60 * 86400e3);
   const ex = await exifTime(file);
-  if (ok(ex)) return { date: ymd(ex), src: 'exif' };
+  if (ok(ex)) return { date: ymd(ex), t: +ex, src: 'exif' };
   const lm = file.lastModified ? new Date(file.lastModified) : null;
-  if (ok(lm)) return { date: ymd(lm), src: 'file' };
-  return { date: ymd(now), src: 'now' };
+  if (ok(lm)) return { date: ymd(lm), t: +lm, src: 'file' };
+  return { date: ymd(now), t: +now, src: 'now' };
 }

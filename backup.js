@@ -1,5 +1,6 @@
 // 백업(JSON 파일 만들기, 보내기는 report.js) / 복원(JSON 파일 읽어서 합치기)
 import { allRecords, findByOrderNo, saveRecord, migrateRecord } from './db.js';
+import { loadCounts, putCounts } from './band.js';
 
 const pad = n => String(n).padStart(2, '0');
 const stamp = (d = new Date()) =>
@@ -8,7 +9,7 @@ const stamp = (d = new Date()) =>
 export async function makeBackupFile() {
   const records = await allRecords();
   const data = { app: 'repair-history', version: 1, exported_at: new Date().toISOString(),
-                 count: records.length, records };
+                 count: records.length, records, order_counts: loadCounts() };
   const name = `수리이력_백업_${stamp()}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
   return { file, count: records.length,
@@ -23,6 +24,7 @@ export async function restoreFromFile(file) {
   if (data?.app !== 'repair-history' || !Array.isArray(data.records) || data.records.some(r => !r || typeof r !== 'object')) {
     throw new Error('수리이력 백업 파일이 아니에요');
   }
+  putCounts(data.order_counts, true);
   const existing = await allRecords();
   const byCreated = new Map(existing.map(r => [r.created_at, r]));
   let added = 0, updated = 0, skipped = 0;

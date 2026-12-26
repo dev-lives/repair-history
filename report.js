@@ -172,7 +172,7 @@ export async function buildMonthReport(month) {
     [{ v: `${y}년 ${m}월 실적 (정산일 기준)`, s: 1 }, { v: '', s: 1 }],
     L('만든 날', ymdhm(Date.now())),
     L('기사순익 합계', st.earn),
-    L('단가 (기사순익 ÷ (일반 + 취소) 오더 수)', st.unitPrice),
+    L(st.company ? '단가 (업무폰 단가에 맞춤)' : '단가 (기사순익 ÷ (일반 + 취소) 오더 수)', st.unitPrice),
     L('정산된 오더 수', settled.length, 0),
     L(' - 일반', st.normal, 0),
     L(' - P·N·PC콜 (단가 계산에서 오더 수 제외)', st.special, 0),

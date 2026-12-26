@@ -6,7 +6,7 @@ import { checkPhoto, MIN_PX, MIN_SHARP, MIN_STEEP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { attachVoice, stopVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
-import { monthStats, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
+import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending } from './pending.js';
@@ -469,6 +469,8 @@ async function handleImage(file) {
       r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status); r.address_ocr = v.address;
     }));
   }
+  // 위쪽 띠의 총액·단가로 구한 회사 오더 수 → 단가에 씀. 총액은 저장하지 않으므로 앱을 켜 둔 동안만 들고 있음
+  if (extracted.band && !(bandNow?.t > lastShot.t)) bandNow = { ...extracted.band, date: lastShot.date, t: lastShot.t, at: Date.now() };
   busy(false);
   const info = { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' };
   openPhoto = { pid: file._pid, key: error ? null : key, info };
@@ -910,9 +912,11 @@ q.addEventListener('input', () => {
   refreshHome(true);
 });
 
+let bandNow = null; // 이번에 찍은 사진의 띠. 띠 사진 다음에 정산 화면을 저장하면 그 기록까지 넣어 다시 맞춤
 // 첫 화면 맨 위 카드: 이번 달 기사순익·단가. 저장·삭제·취소 뒤 첫 화면으로 올 때마다 다시 계산
 async function refreshEarn() {
   const all = await allRecords();
+  if (bandNow && useBand(bandNow, all)) bandNow = null; // 딱 맞았으면 끝. 그 뒤에 바뀐 기록은 monthStats가 더하고 뺌
   const s = monthStats(all);
   // 빠짐 방지: 마지막 정산 촬영일과, 정산 화면에 아직 안 나온 오더
   const last = [localStorage.lastSettleShot, ...all.map(r => r.settle_seen)].filter(Boolean).sort().pop();
@@ -1066,7 +1070,7 @@ async function renderMonth(month) {
     <div class="earn-row"><div><div class="earn-label">${d.m}월 기사순익</div><div class="earn-big">${won(s.earn)}</div></div>
       <div class="earn-right"><div class="earn-label">단가</div><div class="earn-big">${s.unitPrice != null ? won(s.unitPrice) : '-'}</div></div></div>
     <div class="mgrid">
-      <div><span>정산 오더</span><b>${d.settled.length}건</b><small>${special || s.canceled ? [`일반 ${s.normal}`, special && `P·N·PC ${special}`, s.canceled && `취소 ${s.canceled}`].filter(Boolean).join(' · ') : ''}</small></div>
+      <div><span>정산 오더</span><b>${d.settled.length}건</b><small>${special || s.canceled ? [`일반 ${s.normal}`, special && `P·N·PC ${special}`, s.canceled && `취소 ${s.canceled}`].filter(Boolean).join(' · ') : ''}</small>${s.company ? `<small>업무폰 단가에 맞춤</small>` : ''}</div>
       <div><span>매출</span><b>${won(d.sales)}</b></div>
       <div><span>자재</span><b>${won(d.material)}</b></div>
       <div><span>처리금액</span><b>${won(d.amount)}</b><small>부가세 포함</small></div>
@@ -1977,7 +1981,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-15'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.27-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
