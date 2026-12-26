@@ -956,7 +956,7 @@ async function renderDetail(id) {
   const cx = isCanceledRec(r);
   box.innerHTML = `
     ${cx ? `<div class="cancel-banner"><b>🚫 취소된 오더예요</b><span>금액은 빠지고, 단가의 오더 수에는 들어가요.</span>
-      <button class="big primary" id="btnRestore">↩ 정상 접수로 되돌리기</button></div>` : ''}
+      <button class="big primary" id="btnUncancel">↩ 정상 접수로 되돌리기</button></div>` : ''}
     <dl class="detail">${rows}</dl>
     <label>메모 (직접 작성)
       <textarea id="detailMemo" rows="4" placeholder="현장 메모, 부품, 다음 방문 시 참고할 내용">${esc(r.memo ?? '')}</textarea>
@@ -1014,7 +1014,7 @@ async function renderDetail(id) {
     backToHome();
   };
   // 취소 → 정상 접수로 되돌리기: 조치내역·금액이 있으면 '완료', 없으면 '접수'로. 상세 화면에 그대로 머물러 바뀐 상태를 보여 줌
-  if ($('#btnRestore')) $('#btnRestore').onclick = async () => {
+  if ($('#btnUncancel')) $('#btnUncancel').onclick = async () => {
     r.canceled = false;
     r.status = computeStatus(r);
     r.updated_at = Date.now();
@@ -1554,7 +1554,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
