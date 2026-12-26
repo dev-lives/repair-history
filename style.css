@@ -393,3 +393,10 @@ body.saving main { flex: 1; min-width: 0; display: flex; flex-direction: column;
 #viewConfirm > .row, #viewBatch > .row { margin-top: auto; } #preview, #batchList { margin-bottom: 14px; }
 #form.compact label:has([name=phone_last4])::after { content: none; } #form.compact .unsure::placeholder { font-size: 20px; }
 @media (prefers-color-scheme: dark) { #form, .brow { --warn: #eab14f; } #btnMoreFields { color: color-mix(in srgb, var(--primary) 72%, var(--text)); } .bflags { color: var(--warn); } .bstate.new { color: color-mix(in srgb, var(--primary) 72%, var(--text)); } }
+
+/* 정산에 아직 안 나온 오더: 줄마다 취소 표시 버튼 */
+.item.has-cancel { position: relative; padding-right: 104px; min-height: 76px; }
+.item.has-cancel .badge { display: none; }
+.item-cancel { position: absolute; right: 10px; top: 50%; margin-top: -26px; width: 84px; height: 52px; padding: 0; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--bg); color: #cf222e; font-size: 15px; font-weight: 700; white-space: nowrap; }
+.item.is-canceled .item-cancel { color: var(--text); }

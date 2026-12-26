@@ -955,7 +955,7 @@ async function refreshHome(typing = false) {
     title = list.length ? `정산에 아직 안 나온 오더 ${list.length}건` : '정산에 안 나온 오더가 없어요.';
     $('#homeFilter').hidden = true;
     $('#resultTitle').textContent = title;
-    $('#results').innerHTML = byOrderNo(list).map(itemHTML).join('');
+    $('#results').innerHTML = byOrderNo(list).map(r => itemHTML(r, true)).join('');
     return;
   }
   if (v.length === 4) {
@@ -1033,16 +1033,18 @@ const shortDate = r => (r.visit_date ? r.visit_date.slice(2).replace(/-/g, '.') 
 
 // 결제 표시. 결제 칸이 안 보여 기본값으로 넣은 것은 '통장(추정)'
 const payText = r => (r.pay_method ? r.pay_method + (r.pay_guess ? '(추정)' : '') : '');
-function itemHTML(r) {
+// cancelBtn: '정산에 아직 안 나온 오더' 목록에서만 줄마다 취소 표시 버튼 (취소가 빠지면 단가가 회사보다 높게 나옴)
+function itemHTML(r, cancelBtn) {
   const e = earnOf(r);
   const money = [r.amount != null ? won(r.amount) : '', r.material ? `자재 ${won(r.material)}` : '', e != null ? `기사순익 ${won(e)}` : '', payText(r)]
     .filter(Boolean).join(' · ');
-  return `<div class="item ${r.status === 'canceled' ? 'is-canceled' : ''}" data-id="${r.id}">
+  return `<div class="item ${r.status === 'canceled' ? 'is-canceled' : ''}${cancelBtn === true ? ' has-cancel' : ''}" data-id="${r.id}">
     <div class="top"><span>${shortDate(r)} · ${esc(r.phone_last4 || '----')} · #${esc(r.order_no || '')}${r.call_type ? `<span class="callbadge">${esc(r.call_type)}콜</span>` : ''}</span>${STATUS_BADGE[r.status] || ''}</div>
     <div class="addr">${esc(r.address || '(주소 없음)')}</div>
     ${r.tech_address ? `<div class="muted">기사 입력: ${esc(r.tech_address)}</div>` : ''}
     <div class="muted">${esc(r.symptom || '')}${r.action ? ' · 조치 ' + esc(r.action) : ''}${money ? ' · ' + money : ''}</div>
     ${r.remark ? `<div class="muted remark">비고 ${esc(r.remark)}</div>` : ''}
+    ${cancelBtn === true ? '<button class="item-cancel" type="button">취소 표시</button>' : ''}
   </div>`;
 }
 
@@ -1190,8 +1192,27 @@ $('#results').addEventListener('click', e => {
   const el = e.target.closest('.item');
   if (!el) return;
   const id = Number(el.dataset.id);
+  const cb = e.target.closest('.item-cancel');
+  if (cb) { toggleCancel(id, el, cb); return; }
   renderDetail(id).then(() => go('viewDetail', { id }));
 });
+
+// 목록에서 바로 취소 표시 / 되돌리기. 줄은 그 자리에 두어 다음 줄을 잘못 누르지 않게 함 (목록을 다시 열면 빠짐)
+async function toggleCancel(id, el, btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const r = await getRecord(id);
+    if (!r) return;
+    r.canceled = !el.classList.contains('is-canceled');
+    r.status = computeStatus(r);
+    r.updated_at = Date.now();
+    await saveRecord(r);
+    el.classList.toggle('is-canceled', r.canceled);
+    btn.textContent = r.canceled ? '되돌리기' : '취소 표시';
+    await refreshEarn();
+  } finally { setTimeout(() => { btn.disabled = false; }, 800); } // 두 번 톡 눌러 바로 되돌아가지 않게
+}
 
 /* ---------- 상세 ---------- */
 // 01012345678 → 010-1234-5678, 0212345678 → 02-1234-5678
@@ -1956,7 +1977,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-13'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-14'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

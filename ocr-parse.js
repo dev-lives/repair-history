@@ -707,12 +707,12 @@ export function buildSettlementRows(col, lineH = 30) {
     } else if (s && v && s.bad !== v.bad) {
       // 한쪽 앞자리를 못 읽은 경우(0으로 시작): 다른 쪽으로 계산한 값이 천 원 단위일 때만
       const ss = s.bad ? vat * 10 : sales, vv = s.bad ? vat : Math.round(sales / 10);
-      if ((ss + vv) % 500 === 0 && ss > 0) amount = ss + vv;
+      if ((ss + vv) % 500 === 0 && ss > 0 && ss + vv <= 20000000) { sales = ss; vat = vv; amount = ss + vv; } // 매출도 같이 바로잡음 (기사순익은 매출로 계산)
       flags.push('금액 확인');
     } else flags.push('금액 확인');
     if (amount != null && (amount < 1000 || amount > 20000000)) { amount = null; flags.push('금액 확인'); }
     // 자재비는 매출 안에서 나가는 돈이라 매출보다 클 수 없음 (₩를 1로 읽어 1,155,000이 되는 경우 등)
-    const cap = sales != null && !s?.bad ? sales : 1000000;
+    const cap = sales != null && (!s?.bad || amount != null) ? sales : 1000000;
     if (material != null && material > cap) { material = null; flags.push('자재 확인'); }
     if (m?.bad || m?.guess || money.length < 3 || (material != null && material % 1000 !== 0)) {
       if (m?.bad || (material != null && material % 1000 !== 0)) material = null;
