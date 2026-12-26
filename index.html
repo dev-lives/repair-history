@@ -74,7 +74,7 @@
         <label>결제
           <select name="pay_method"><option value=""></option><option>카드</option><option>통장</option><option>현금</option><option>미수</option></select>
         </label>
-        <label>방문일<input name="visit_date" placeholder="2026-12-02"></label>
+        <label>방문일<input name="visit_date" type="date"></label>
         <label>정산일 <span class="muted">(이 날짜의 달 실적으로 셈)</span><input name="settle_seen" type="date"></label>
         <label>메모 (직접 작성)<textarea name="memo" rows="3"></textarea></label>
         <button type="button" id="btnVoiceForm" class="big voice" hidden>🎤 말로 입력</button>
@@ -178,7 +178,7 @@
           <option value="ocr">무료 OCR (폰 안에서 처리, 키 불필요)</option>
         </select>
       </label>
-      <label>Claude API 키 (선택)<input id="setKey" type="password" placeholder="sk-ant-... 없으면 무료 OCR 사용"></label>
+      <label>Claude API 키 (선택)<input id="setKey" type="text" class="secret" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-... 없으면 무료 OCR 사용"></label>
       <label>Claude 모델
         <select id="setModel">
           <option value="claude-sonnet-5-5">Sonnet 5.5 (정확도 우선)</option>
@@ -241,6 +241,16 @@
       <p class="rtNum muted"></p>
       <button class="rtAgain big primary">📷 다시 찍기</button>
       <button class="rtAnyway big">그래도 읽기</button>
+    </div>
+  </div>
+  <!-- 접번은 같은데 전화·주소가 둘 다 다를 때: 덮어쓰기 전에 물음 -->
+  <div id="otherAsk" class="sheet" hidden>
+    <div class="sheetBox">
+      <p class="rtWhy"></p>
+      <p class="oaRow"><b>저장된 기록</b><span class="oaOld"></span></p>
+      <p class="oaRow"><b>지금 화면</b><span class="oaNew"></span></p>
+      <button class="oaFix big primary">접번 고치기</button>
+      <button class="oaSame big">같은 고객, 합치기</button>
     </div>
   </div>
   <!-- 캡처 불러오기: 고른 사진 모아 두기 → 더 고르기 → 한꺼번에 읽기 -->

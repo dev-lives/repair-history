@@ -247,6 +247,21 @@ function longestOrdered(rs) {
 export function parseAmount(v) {
   const s = clean(v);
   if (s == null) return null;
+  if (/[억만천백십]/.test(s)) return parseKorean(s);
   const digits = s.replace(/[^\d]/g, '');
   return digits ? Number(digits) : null;
+}
+// 손으로 쓴 '5만', '12만5천원', '1.5만', '십만' → 숫자 (숫자만 남기면 '5만'이 5원이 됐음). 모르는 꼴이면 null
+function parseKorean(v) {
+  // '5만5'·'12만5'는 5만5천·12만5천. '3천5'처럼 뜻이 갈리는 것은 null
+  const s = v.replace(/[\s,₩]|원$/g, '').replace(/만(\d)$/, '만$1천'), N = '(\\d+(?:\\.\\d+)?)?';
+  const m = s.match(/^(?:(.+)만)?(.*)$/), part = t => {
+    if (!t) return 0;
+    const p = t.match(new RegExp(`^(?:${N}(천))?(?:${N}(백))?(?:${N}(십))?(\\d+(?:\\.\\d+)?)?$`));
+    if (p?.[7] && (p[2] || p[4]) && p[7].length < 3) return NaN;
+    return p ? (p[2] ? Number(p[1] ?? 1) * 1000 : 0) + (p[4] ? Number(p[3] ?? 1) * 100 : 0) + (p[6] ? Number(p[5] ?? 1) * 10 : 0) + Number(p[7] ?? 0) : NaN;
+  };
+  if (/만\d\d$/.test(s)) return null;
+  const n = s.startsWith('만') ? 10000 + part(s.slice(1)) : part(m[1]) * 10000 + part(m[2]);
+  return Number.isFinite(n) ? Math.round(n) : null;
 }

@@ -69,6 +69,15 @@ export async function allRecords() {
   return req((await store('records')).getAll());
 }
 
+// 두 기록을 하나로: 합친 기록을 저장하고 남는 기록을 지움. 한 번에 처리해서 중간에 끊겨도 한쪽만 바뀌지 않음
+export async function replaceRecords(rec, removeId) {
+  const s = await store('records', 'readwrite'), done = new Promise((res, rej) => {
+    s.transaction.oncomplete = () => res(rec.id); s.transaction.onerror = s.transaction.onabort = () => rej(s.transaction.error);
+  });
+  s.put(rec); s.delete(removeId);
+  return done;
+}
+
 export async function deleteRecord(rec) {
   return req((await store('records', 'readwrite')).delete(rec.id));
 }

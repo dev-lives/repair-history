@@ -157,8 +157,9 @@ export async function buildMonthReport(month) {
   const { list, st, y, m } = await monthData(month);
   const head = COLS.map(c => ({ v: c[0], s: 1 }));
   const body = list.map(r => COLS.map(([, , f, money]) => { const v = f(r); return money ? { v: v == null ? null : Math.round(v), s: 2 } : v; }));
-  const ST = colName(COLS.findIndex(c => c[0] === '상태')); // 합계에서 취소는 뺌 (요약·앱 화면과 같게)
-  const n = list.length, sumRow = COLS.map(([t, , , money], i) => (i === 0 ? { v: '합계', s: 1 } : money ? { v: n ? { f: `SUMIF(${ST}2:${ST}${n + 1},"<>취소",${colName(i)}2:${colName(i)}${n + 1})` } : 0, s: 3 } : { v: '', s: 1 }));
+  const ST = colName(COLS.findIndex(c => c[0] === '상태')); // 합계에서 취소와 정산 전은 뺌 (요약·앱 화면과 같게)
+  const SE = colName(COLS.findIndex(c => c[0] === '기사순익')), rng = c => `${c}2:${c}${list.length + 1}`;
+  const n = list.length, sumRow = COLS.map(([t, , , money], i) => (i === 0 ? { v: '합계', s: 1 } : money ? { v: n ? { f: `SUMIFS(${rng(colName(i))},${rng(ST)},"<>취소",${rng(SE)},"<>")` } : 0, s: 3 } : { v: '', s: 1 }));
   const main = { name: '정산내역', cols: COLS.map(c => ({ w: c[1] })), rows: [head, ...body, sumRow], freeze: 1, filter: true, filterRows: n + 1 };
 
   // 요약: 앱 첫 화면 카드와 같은 계산 (정산 전 제외, P·N·PC콜은 오더 수에서만 빼고 취소는 오더 수에 넣음)

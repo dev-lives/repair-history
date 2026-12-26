@@ -119,7 +119,7 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
 .bstate { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .bstate.solid { background: var(--ok); color: #fff; border-color: var(--ok); }
 .bstate.muted { color: var(--muted, #8b949e); }
-.bstate.ok { color: var(--ok); } .bstate.new { color: var(--primary); } .bstate.warn { color: #b26b00; }
+.bstate.ok:not(.solid) { color: var(--ok); } .bstate.new { color: var(--primary); } .bstate.warn { color: #b26b00; }
 .bflags { font-size: 13px; color: #8a5a00; margin-top: 6px; }
 .bgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
 .bgrid label { margin: 6px 0 0; font-size: 12px; }
@@ -161,7 +161,7 @@ body.camOpen { overflow: hidden; }
 .cam .camFail { position: absolute; left: 0; right: 0; top: 40%; padding: 0 24px; text-align: center; }
 .cam .camFail button { width: 100%; }
 
-#toast { z-index: 70; }
+#toast { z-index: 70; pointer-events: none; } /* 알림이 떠 있어도 아래 버튼이 눌리게 */
 .cam .camBar .camShot.ready { background: #2e9e5b; border-color: rgba(46,158,91,.5); }
 .cam .camInfo { position: absolute; left: 0; right: 0; bottom: calc(110px + env(safe-area-inset-bottom)); text-align: center; color: rgba(255,255,255,.75); font-size: 12px; text-shadow: 0 1px 2px #000; }
 
@@ -305,7 +305,7 @@ h2.section.first { margin-top: 14px; }
 .trayTop b { font-size: 19px; }
 .trayTop button { border: 0; background: none; color: var(--muted); font-size: 17px; min-height: 44px; padding: 0 8px; }
 #trayList { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-height: 42vh; overflow-y: auto; overscroll-behavior: contain; }
-#tray .sheetBox { max-height: 100dvh; overflow-y: auto; box-sizing: border-box; }
+#tray .sheetBox, #otherAsk .sheetBox { max-height: 100dvh; overflow-y: auto; box-sizing: border-box; }
 .thumb { position: relative; height: 112px; border-radius: 10px; border: 1px solid var(--line); box-sizing: border-box; overflow: hidden; background: var(--line); }
 .thumb canvas { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
 .thumb button { position: absolute; top: 0; right: 0; width: 44px; height: 44px; border: 0; border-radius: 0 0 0 12px; background: #000a; color: #fff; font-size: 18px; }
@@ -336,3 +336,11 @@ h2.section.first { margin-top: 14px; }
 .detail-btns { display: grid; }
 .detail-btns > * { grid-area: 1 / 1; min-width: 0; align-self: start; }
 .detail-btns .big { word-break: keep-all; }
+
+/* 확인·정산 화면: 저장·취소를 화면 아래에 늘 보이게 */
+#viewConfirm > .row, #viewBatch > .row { position: sticky; bottom: 0; z-index: 4; margin: 14px -14px 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  background: var(--card); border-top: 1px solid var(--line); }
+html { scroll-padding: 70px 0 96px; }
+/* API 키: 비밀번호 칸(type=password)이면 크롬이 '비밀번호를 저장할까요?'를 띄워서, 글자만 가림 */
+.secret { -webkit-text-security: disc; }
+.oaRow { display: grid; gap: 2px; margin: 0; } .oaRow b { font-size: 13px; opacity: .7; }

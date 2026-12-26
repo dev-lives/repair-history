@@ -1,4 +1,4 @@
-import { saveRecord, getRecord, findByOrderNo, searchByLast4,
+import { saveRecord, replaceRecords, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo, migrateAll } from './db.js';
 import { prepareImage } from './image.js';
 import { verifyAddress, splitAddress, editDist } from './juso.js';
@@ -44,8 +44,11 @@ let pending = null;
 const VIEWS = ['viewHome', 'viewConfirm', 'viewDetail', 'viewSettings', 'viewBatch', 'viewMonth', 'viewSend'];
 // 아래 메뉴 4칸으로 오가는 화면
 const TABS = ['viewHome', 'viewMonth', 'viewSend', 'viewSettings'];
-function show(view) {
+function show(view, byBack) {
   stopVoice(); // 말로 입력을 켠 채 화면을 옮기면 멈춤 (앞 오더의 메모가 다음 오더에 들어갔음)
+  closeOther?.();
+  if (!byBack && (!$('#viewConfirm').hidden || !$('#viewBatch').hidden)) guardTap();
+  if (view !== 'viewConfirm' && view !== 'viewBatch') openPhoto = null; // 뒤로가기로 나온 사진은 보관함에 남김
   for (const v of VIEWS) $('#' + v).hidden = v !== view;
   $('#actionBar').hidden = view !== 'viewHome';
   const tab = TABS.includes(view);
@@ -56,38 +59,80 @@ function show(view) {
   if (view === 'viewHome' && photoQueue.length && !queueRunning) setTimeout(runQueue, 400); // 여러 장: 다음 사진
   window.scrollTo(0, 0);
 }
-function go(view, extra = {}) {
-  history.pushState({ view, ...extra }, '');
+// 뒤로가기 기록: 첫 화면에서 몇 칸 들어왔는지(d)를 같이 적어 둠 → 저장·취소하면 그만큼 되돌려, 뒤로가기로 방금 나온 화면이 다시 열리지 않게
+const pushView = st => history.pushState({ ...st, d: (history.state?.d || 0) + 1 }, '');
+const replaceView = st => history.replaceState({ ...st, d: history.state?.d || 0 }, '');
+let unwinding = null; // 되돌리는 중(잠깐)이면 끝날 때 풀리는 약속
+function unwindHome() {
+  const d = history.state?.d || 0;
+  if (unwinding) return;
+  if (!d) { replaceView({ view: 'viewHome' }); return; }
+  unwinding = new Promise(done => {
+    const end = () => { clearTimeout(t); removeEventListener('popstate', stop, true); unwinding = null; done(); };
+    // 화면은 이미 첫 화면이라 아래 popstate 처리는 건너뜀. 브라우저가 예전에 내려 보던 자리로 옮기므로 다시 맨 위로 (기사순익·검색 칸이 바로 보이게)
+    const top = () => { if (!$('#viewHome').hidden) scrollTo(0, 0); };
+    let hold;
+    const free = () => { clearTimeout(hold); ['scroll', 'pointerdown', 'wheel'].forEach(n => removeEventListener(n, n === 'scroll' ? top : free, true)); };
+    const stop = e => {
+      e.stopImmediatePropagation(); end();
+      addEventListener('scroll', top, true); addEventListener('pointerdown', free, true); addEventListener('wheel', free, true); // 손을 대면 바로 그만둠
+      top(); hold = setTimeout(() => { top(); free(); }, 400);
+    };
+    const t = setTimeout(end, 1000);
+    addEventListener('popstate', stop, true);
+  });
+  history.go(-d);
+}
+/* 두 번 톡 친 두 번째 누름은 무시: 저장 버튼 자리에 새로 나온 버튼(같은 고객·아래 메뉴)이 눌리지 않게.
+   같은 자리(40px 안)만 막아서 다른 버튼은 바로 눌림 */
+let lastTap = null, tapGuard = null;
+const guardTap = () => { if (lastTap && performance.now() - lastTap.t < 1500) tapGuard = { ...lastTap, until: performance.now() + 600 }; };
+document.addEventListener('click', e => {
+  if (!e.isTrusted || !e.detail) return;
+  if (tapGuard && performance.now() < tapGuard.until && Math.hypot(e.clientX - tapGuard.x, e.clientY - tapGuard.y) < 40) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  tapGuard = null; // 다른 곳을 눌렀으면 두 번 톡이 아님
+  lastTap = { x: e.clientX, y: e.clientY, t: performance.now() };
+}, true);
+async function go(view, extra = {}) {
+  if (unwinding) await unwinding;
+  pushView({ view, ...extra });
   show(view);
 }
 // 메뉴 화면으로 이동: 홈에서 가면 기록을 쌓고(뒤로가기 = 홈), 메뉴끼리는 바꿔치기(뒤로가기 한 번에 홈)
-function goTab(view, extra = {}) {
+async function goTab(view, extra = {}) {
+  if (unwinding) await unwinding;
   const cur = history.state?.view || 'viewHome';
   if (view === 'viewHome') { if (cur !== 'viewHome' && TABS.includes(cur)) history.back(); else backToHome(); return; }
-  if (cur === view) { history.replaceState({ view, ...extra }, ''); show(view); return; }
-  if (TABS.includes(cur) && cur !== 'viewHome') history.replaceState({ view, ...extra }, ''); else history.pushState({ view, ...extra }, '');
+  if (cur === view) { replaceView({ view, ...extra }); show(view); return; }
+  if (TABS.includes(cur) && cur !== 'viewHome') replaceView({ view, ...extra }); else pushView({ view, ...extra });
   show(view);
 }
-window.addEventListener('popstate', e => {
+window.addEventListener('popstate', async e => {
   const st = e.state || { view: 'viewHome' };
   if (!st.tray) { $('#tray').hidden = true; tray = []; } // 캡처 고르는 창은 뒤로가기로 닫힘
   // 설명서를 열면 기록을 하나 쌓음 → 뒤로가기·닫기는 설명서만 닫고 보던 화면(스크롤 포함)은 그대로
   if (st.manual) { $('#manualView').hidden = false; return; }
   if (!$('#manualView').hidden) { $('#manualView').hidden = true; if (!$('#' + st.view).hidden) { scrollTo(0, manualY); return; } }
+  // 상세에서 쓰던 메모·번호·정산일이 있으면 묻고 나감
+  if (!$('#viewDetail').hidden && detailDraft?.dirty() && confirm('쓰던 내용을 저장할까요?\n취소를 누르면 저장하지 않고 나가요.')) {
+    if (!await detailDraft.save()) { pushView({ view: 'viewDetail', id: detailDraft.id }); return; } // 번호가 틀리면 그대로 머묾
+  }
+  detailDraft = null;
   if (st.view === 'viewDetail' && st.id != null) renderDetail(st.id);
   if (st.view === 'viewHome') refreshHome();
-  show(st.view);
+  show(st.view, true);
   // 상세에서 돌아오면 목록을 다시 그리고(고친 내용 반영) 보던 자리로
   if (st.view === 'viewMonth') renderMonth(st.month || monthView.month).then(() => { scrollTo(0, monthView.y); fitSheet(); const sh = $('#sheet'); if (sh) { sh.scrollLeft = monthView.sx; sh.scrollTop = monthView.sy; } });
 });
 
 /* ---------- 사용 설명서 (앱 안에서 열기) ---------- */
 let manualY = 0;
-function openManual(hash = '') {
+async function openManual(hash = '') {
+  if (unwinding) await unwinding;
   const v = $('#manualView'), old = $('#manualFrame');
   // 매번 새 칸을 만들어야 설명서 안 이동이 앱의 뒤로가기 기록에 섞이지 않음
   const f = old.cloneNode(); f.src = 'manual/?app=1' + (hash ? '#' + hash : ''); old.replaceWith(f);
-  if (v.hidden) { manualY = scrollY; history.pushState({ ...(history.state || { view: 'viewHome' }), manual: true }, ''); }
+  if (v.hidden) { manualY = scrollY; pushView({ ...(history.state || { view: 'viewHome' }), manual: true }); }
   v.hidden = false;
 }
 const closeManual = () => { if (!$('#manualView').hidden) history.back(); };
@@ -169,7 +214,7 @@ $('#fileGallery').addEventListener('change', e => {
   if ($('#tray').hidden) {
     tray = []; $('#trayList').textContent = '';
     $('#tray').hidden = false;
-    history.pushState({ view: 'viewHome', tray: true }, ''); // 뒤로가기 = 이 창만 닫기
+    pushView({ view: 'viewHome', tray: true }); // 뒤로가기 = 이 창만 닫기
   }
   $('#btnTrayRead').disabled = true; // 다 담기 전에 읽기를 눌러 빠지는 사진이 없게
   trayBusy = trayBusy.then(() => addToTray(files));
@@ -262,6 +307,16 @@ $('#nextShot').onclick = () => { $('#nextShot').hidden = true; $('#fileCamera').
 
 /* 여러 장 차례로 처리 */
 let photoQueue = [], queueTotal = 0, queueRunning = false;
+// 지금 확인·정산 화면에 열린 사진 { pid(보관해 둔 사진이면), key, info }
+//  - 보관함에서는 저장이나 취소를 해야 지움 (읽자마자 지우면 확인 화면에서 앱이 닫혔을 때 사진도 기록도 남지 않았음)
+//  - '이미 읽은 사진'으로는 저장했을 때만 기억함 (취소한 사진을 다시 넣어도 묻지 않게)
+let openPhoto = null;
+async function finishPhoto(saved) {
+  const k = openPhoto; openPhoto = null;
+  if (!k) return;
+  if (saved) rememberPhoto(k.key, k.info);
+  if (k.pid) await dropPending(k.pid);
+}
 function startQueue(files, source) {
   lastSource = source;
   photoQueue = files; queueTotal = files.length;
@@ -276,10 +331,12 @@ async function runQueue() {
   if (queueRunning || !photoQueue.length) return;
   queueRunning = true;
   try {
+    await unwinding;
     while (photoQueue.length) {
       const f = photoQueue.shift(); updateQueuePill();
-      await handleImage(f);
-      if (f._pid) { await dropPending(f._pid); refreshPendingNudge(); }
+      const res = await handleImage(f);
+      if (f._pid && res === 'nokey') { photoQueue = []; break; } // 못 읽었으니 남은 사진까지 보관함에 그대로 둠
+      if (f._pid && res !== 'open') { await dropPending(f._pid); refreshPendingNudge(); }
       if ($('#viewHome').hidden) break; // 확인 화면이 열림 → 저장·취소 뒤 홈으로 오면 이어서
     }
   } finally { queueRunning = false; updateQueuePill(); }
@@ -297,7 +354,7 @@ function rememberPhoto(key, info) {
   const s = seenPhotos(); s[key] = { t: Date.now(), ...info };
   const keys = Object.keys(s).sort((x, y) => s[y].t - s[x].t);
   for (const k of keys.slice(500)) delete s[k];
-  localStorage.setItem('seenPhotos', JSON.stringify(s));
+  try { localStorage.setItem('seenPhotos', JSON.stringify(s)); } catch {} // 폰 저장 공간이 모자라도 오더 저장은 끝까지
 }
 
 // 다시 찍기 안내: true = 다시 찍기, false = 그래도 읽기
@@ -344,13 +401,15 @@ function failReason(err) {
   return m.slice(0, 60);
 }
 
+// 반환: 'open' 확인·정산 화면을 엶, 'nokey' API 키가 없어 읽지 않음, 그 밖(건너뜀·못 여는 사진)은 없음
 async function handleImage(file) {
+  openPhoto = null;
   $('#busyText').textContent = '';
   const engine = pickEngine();
   if (engine === 'claude' && !settings.apiKey) {
     toast('Claude 인식은 API 키가 필요해요. 설정에서 키를 넣거나 무료 OCR을 고르세요.', 4000);
     openSettings();
-    return;
+    return 'nokey';
   }
   const key = await photoKey(file), seen = key && seenPhotos()[key];
   if (seen && !confirm(`이 사진은 ${fmtDate(seen.t)}에 이미 읽었어요${seen.what ? ` (${seen.what})` : ''}.\n다시 읽을까요?`)) {
@@ -411,18 +470,20 @@ async function handleImage(file) {
     }));
   }
   busy(false);
-  if (!error) rememberPhoto(key, { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' });
+  const info = { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' };
+  openPhoto = { pid: file._pid, key: error ? null : key, info };
   if (!error && extracted.screen_type === 'settlement') {
     payHiddenBatch = (extracted.rows || []).length > 0 && (extracted.rows || []).every(r => !r.pay_method);
     await openBatch(extracted.rows || [], used, extracted.missing || 0, (used === 'ocr-fallback' ? `⚠ Claude 인식 안 됨(${extracted.claude_fail}) → ` : '') + (extracted.diag || ''));
-    return;
+    return 'open';
   }
   await openConfirm({ mode: 'capture', blob, extracted, error, engine: used });
+  return 'open';
 }
 
 /* ---------- 확인/수정 화면 ---------- */
 async function openConfirm({ mode, blob = null, extracted = {}, target = null, error = null, engine = null }) {
-  pending = { mode, blob, extracted, target, engine };
+  pending = { mode, blob, extracted, target, engine, typed: {} }; // typed: 사람이 고친 칸과 그 값
   if (mode === 'capture') pending.target = await findByOrderNo(extracted.order_no);
 
   const preview = $('#preview');
@@ -435,9 +496,7 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
   // 확신이 낮은 칸 표시 (노란 칸): 교차 확인에 걸린 칸 + 실제 주소로 확인 안 된 새 주소
   const f = $('#form');
   pending.memo = { old: pending.target?.memo ?? '', own: '', shown: f.memo.value };
-  pending.filledAddress = f.address.value;
-  const newAddr = mode === 'capture' && !empty(extracted.address) && f.address.value === extracted.address;
-  pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) : !!pending.target?.address_ok;
+  pending.filled = formValues();
   // 모든 인식 경로가 끝난 뒤 한 번 더 검사 (검수 2026.12.15):
   // - 처리금액(매출+부가세 10%)은 보통 11,000 또는 10,000의 배수. 아니면(977,000·4,000) 잘못 읽은 것일 수 있음
   // - 전화 뒤 4자리가 같은 숫자 4개(7777)면 흔한 오독
@@ -448,13 +507,24 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
     if (/^(\d)\1{3}$/.test(extracted.phone_last4 || '')) u.add('phone_last4');
     extracted.unsure = [...u];
   }
-  const unsure = new Set(mode === 'capture' ? (extracted.unsure || []).filter(k => f[k].value === String(extracted[k] ?? '')) : []);
-  if (newAddr && !pending.addrOk) unsure.add('address');
-  pending.unsure = unsure;
-  for (const k of FIELDS) f[k].classList.toggle('unsure', unsure.has(k));
+  markUnsure();
   updateNotice(error);
   renderRevisit();
-  go('viewConfirm');
+  await go('viewConfirm');
+}
+
+const formValues = () => Object.fromEntries(FIELDS.map(k => [k, $('#form')[k].value]));
+// 주소 확인 상태와 노란 칸. 앱이 채운 값(pending.filled)을 기준으로 하고, 사람이 고친 칸은 표시하지 않음
+function markUnsure() {
+  const f = $('#form'), { mode, extracted, target, filled } = pending;
+  pending.filledAddress = filled.address;
+  const newAddr = mode === 'capture' && !empty(extracted.address) && filled.address === extracted.address;
+  pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) : !!target?.address_ok;
+  const unsure = new Set(mode === 'capture' ? (extracted.unsure || []).filter(k => filled[k] === String(extracted[k] ?? '')) : []);
+  if (newAddr && !pending.addrOk) unsure.add('address');
+  for (const k in pending.typed) unsure.delete(k);
+  pending.unsure = unsure;
+  for (const k of FIELDS) f[k].classList.toggle('unsure', unsure.has(k));
 }
 
 /* 재방문 고객: 같은 전화 뒤 4자리나 같은 건물(도로명+건물번호)의 지난 기록을 확인 화면 위에 보여줌 */
@@ -510,6 +580,8 @@ function overwrite(existing, incoming) {
     if ((incoming.unsure || []).includes(k) && !empty(existing[k])) continue;
     // 정산 표에서 들어온 금액(매출·부가·자재·처리금액)은 접수·결제 화면에서 읽은 금액으로 덮지 않음 (검수 2026.12.15)
     if (MONEY.has(k) && existing.amount_src === 'settle' && !empty(existing[k])) continue;
+    // 매출이 적힌 기록에 처리금액만 읽힌 화면이 오면 그대로 둠 (처리금액만 바뀌면 매출+부가세와 어긋남)
+    if (k === 'amount' && !empty(existing.sales) && empty(incoming.sales)) continue;
     out[k] = incoming[k];
   }
   return out;
@@ -526,8 +598,10 @@ function updateNotice(error) {
     const check = st === 'complete' ? '조치내용' : st === 'payment' ? '금액' : '주소';
     if (pending.engine === 'ocr-fallback') msgs.push(`⚠ Claude 인식이 안 돼서(${pending.extracted.claude_fail || '이유 모름'}) 무료 OCR로 읽었어요. 틀린 글자가 더 많을 수 있어요. ${check === '주소' ? '주소를' : check + '을'} 확인해 주세요.`);
     if (pending.target) {
-      const what = st === 'complete' ? '조치내용을 ' : st === 'payment' ? '처리금액을 ' : '';
+      const kept = st === 'payment' && !empty(pending.extracted.amount) && !empty(pending.target.sales) && !('amount' in pending.typed) && pending.extracted.amount !== pending.target.amount;
+      const what = kept ? '' : st === 'complete' ? '조치내용을 ' : st === 'payment' ? '처리금액을 ' : '';
       msgs.push(`접수번호 ${pending.target.order_no} 기존 기록에 ${what}합칩니다.`);
+      if (kept) msgs.push(`매출이 이미 적혀 있어서 처리금액은 그대로 뒀어요. (읽은 금액: ${won(pending.extracted.amount)})`);
       if (isCanceledRec(pending.target)) msgs.push('↩ 이 오더는 취소로 표시돼 있어요. 저장하면 정상 접수로 되돌려요.');
     } else if (st === 'complete' || st === 'payment')
       msgs.push('이 접수번호의 접수 기록이 없어서 새 기록으로 저장해요. 전화 뒤 4자리를 넣어두면 검색돼요.');
@@ -554,13 +628,16 @@ function updateNotice(error) {
   n.hidden = !n.textContent;
 }
 
-$('#form').addEventListener('input', e => e.target.classList.remove('unsure'));
+$('#form').addEventListener('input', e => { e.target.classList.remove('unsure'); if (pending) pending.typed[e.target.name] = e.target.value; });
 
 // 매출·부가세·처리금액은 하나를 고치면 나머지도 맞춤 (처리금액만 고치면 매출이 옛 값으로 남아 기사순익이 안 바뀌었음)
 // 칸에서 나올 때(change) 한 번만 맞춤. 쓰는 도중에 맞추면 지웠다 다시 쓸 때 다른 칸 값이 사라짐. 비운 칸 때문에 다른 칸을 지우지 않음
 $('#form').addEventListener('change', e => {
-  const f = $('#form'), k = e.target.name; if (!['sales', 'vat', 'amount'].includes(k)) return;
-  const n = parseAmount(f[k].value), sales = parseAmount(f.sales.value), set = (key, v) => { f[key].value = v; f[key].classList.remove('unsure'); };
+  const f = $('#form'), k = e.target.name; if (!MONEY.has(k)) return;
+  const typed = parseAmount(f[k].value); if (typed != null) f[k].value = typed; // '5만' → 50000으로 바꿔 보여 줌
+  if (k === 'material') { if (pending?.typed) pending.typed[k] = f[k].value; return; }
+  const n = parseAmount(f[k].value), sales = parseAmount(f.sales.value), set = (key, v) => { f[key].value = v; f[key].classList.remove('unsure'); if (pending) delete pending.typed[key]; }; // 따라 바뀐 칸은 사람이 적은 값으로 치지 않음
+  if (pending) pending.typed[k] = f[k].value;
   // 처리금액만 있는 접수 기록은 매출을 채우지 않음 (매출이 있으면 정산된 오더로 세므로)
   if (n == null || sales == null) return;
   if (k === 'amount') { const s = Math.round(n / 1.1); set('sales', s); set('vat', n - s); }
@@ -569,18 +646,33 @@ $('#form').addEventListener('change', e => {
 
 // 접수번호를 손으로 고치면 기존 기록을 다시 찾아 합치기 대상 변경
 let orderLookup = null; // 찾는 중에 저장을 누르면 끝난 뒤 저장
-$('#form').order_no.addEventListener('change', e => { orderLookup = retarget(e.target.value.trim()); });
+$('#form').order_no.addEventListener('change', e => { orderLookup = retarget(e.target.value.replace(/\D/g, '')); });
 async function retarget(no) {
   if (pending?.mode !== 'capture') return;
   const p = pending, found = await findByOrderNo(no);
   if (pending !== p || found?.id === p.target?.id) return;
   p.target = found;
   const memo = $('#form').memo, m = p.memo, own = memo.value === m.shown ? m.own : ownMemo(memo.value, m.old);
-  if (found) fillForm(overwrite(found, readForm()));
+  // 앞서 맞춘 기록에서 온 값은 버리고, 사진에서 읽은 값과 사람이 고친 칸만으로 다시 채움
+  // (다른 고객 번호로 잘못 읽힌 접번을 바로잡아도 그 고객의 금액·비고·전화 뒤 4자리가 남았음)
+  // 고친 금액은 읽은 값처럼 넣어서, 정산에서 온 금액은 그대로 지킴. 지운 칸은 못 읽은 칸으로 봄
+  const f = $('#form'), { order_no: _no, memo: _memo, ...typed } = p.typed, read = { ...p.extracted, order_no: no };
+  const SUM = ['sales', 'vat', 'amount'], sums = SUM.some(k => k in typed); // 셋은 서로 맞물린 금액
+  read.unsure = (read.unsure || []).filter(k => !(k in typed) && !(sums && SUM.includes(k)));
+  for (const k in typed) read[k] = MONEY.has(k) ? parseAmount(typed[k]) : null;
+  // 매출·부가세·처리금액 중 안 적은 칸은 적은 칸에 맞춤 (앞서 맞춘 기록의 매출로 계산된 값은 버림)
+  if (read.sales != null && 'sales' in typed) { read.vat ??= Math.round(read.sales / 10); if (!('amount' in typed)) read.amount = read.sales + read.vat; }
+  else if (read.amount != null && 'amount' in typed && found?.sales != null) { read.sales = Math.round(read.amount / 1.1); read.vat = read.amount - read.sales; }
+  else if (read.vat != null && 'vat' in typed && found?.sales != null) { read.sales = found.sales; read.amount = read.sales + read.vat; }
+  fillForm(found ? overwrite(found, read) : read);
+  p.filled = formValues();
+  for (const k in typed) if (!MONEY.has(k) && (typed[k] !== '' || k === 'call_type')) f[k].value = typed[k];
   memo.value = joinMemo(found?.memo, own);
   p.memo = { old: found?.memo ?? '', own, shown: memo.value };
   memo.dispatchEvent(new Event('input')); // 말로 입력을 듣는 중이면 바뀐 글 뒤에 이어 적게 함
+  markUnsure();
   updateNotice();
+  renderRevisit();
 }
 // 메모 칸에서 기존 기록의 메모(old)를 뺀, 이번에 새로 쓴 글
 function ownMemo(value, old) {
@@ -626,13 +718,97 @@ function merge(existing, incoming) {
   return out;
 }
 
-$('#btnCancel').onclick = () => backToHome();
+$('#btnCancel').onclick = async () => { if (saving) return; await finishPhoto(false); backToHome(); };
 
+// 이미 저장된 두 기록을 하나로: 방금 고친 기록(mine)의 값을 쓰고, 빈 칸은 그 번호의 기록(base)에서 채움
+// typed: 이번에 사람이 고친 칸 (늘 우선)
+function joinRecords(base, mine, typed) {
+  const out = { ...base };
+  // 금액은 섞지 않고 한쪽 것만 씀: 정산에서 온 쪽 → 둘 다 같으면 방금 고친 쪽
+  const full = r => r.amount_src === 'settle' || !empty(r.sales), edited = [...MONEY].some(k => k in typed);
+  const keepMoney = full(base) && !(full(mine) && (edited || base.amount_src !== 'settle' || mine.amount_src === 'settle'));
+  const keepAddr = !empty(base.address) && base.address_ok && !mine.address_ok && !('address' in typed);
+  for (const k of [...FIELDS, 'phone']) {
+    if (k === 'memo' || k === 'settle_seen' || MONEY.has(k) || empty(mine[k])) continue;
+    if (k === 'address' && keepAddr) continue;
+    if (k === 'visit_date' && !empty(base[k]) && !(k in typed)) continue; // 방문일은 먼저 저장된 값
+    out[k] = mine[k];
+  }
+  if ('call_type' in typed) out.call_type = mine.call_type || null; // '일반'으로 고친 것도 고친 값
+  if (keepMoney) out.material = base.material ?? mine.material ?? null;
+  else if (!full(mine)) { for (const k of MONEY) out[k] = mine[k] ?? base[k] ?? null; } // 둘 다 정산 전: 빈 칸만 채움
+  else { for (const k of MONEY) out[k] = mine[k] ?? null; if (mine.amount_src) out.amount_src = mine.amount_src; else delete out.amount_src; }
+  if (!empty(mine.pay_method)) { if (mine.pay_guess && !empty(base.pay_method)) out.pay_method = base.pay_method; else if (mine.pay_guess) out.pay_guess = true; else delete out.pay_guess; }
+  if (!empty(mine.address) && !keepAddr) { out.address_ok = mine.address_ok; if (mine.address_src) out.address_src = mine.address_src; else delete out.address_src; }
+  // 정산일: 직접 고친 값 → 더 이른 값
+  const by = mine.settle_manual && mine.settle_seen ? mine : base.settle_manual && base.settle_seen ? base : null;
+  out.settle_seen = by ? by.settle_seen : [base.settle_seen, mine.settle_seen].filter(Boolean).sort()[0] ?? null;
+  out.settle_manual = !!by;
+  out.memo = joinMemo(base.memo, (mine.memo || '').trim()) || null;
+  out.created_at = Math.min(base.created_at || Infinity, mine.created_at || Infinity); if (!Number.isFinite(out.created_at)) out.created_at = Date.now();
+  out.canceled = isCanceledRec(base) && isCanceledRec(mine);
+  out.status = computeStatus(out);
+  return out;
+}
+
+// 두 기록에 서로 다르게 적혀 있어 합치면 없어지는 값 (합치기 전에 보여 줌)
+function lostValues(base, mine, out) {
+  const names = { ...LABELS, phone: '고객 휴대폰' }, lost = [];
+  for (const k of ['phone', ...FIELDS]) {
+    if (k === 'order_no' || k === 'memo') continue;
+    const v = [base[k], mine[k]].find(x => !empty(x) && String(x) !== String(out[k] ?? ''));
+    if (v != null) lost.push(`${names[k]} ${MONEY.has(k) ? won(v) : k === 'phone' ? fmtPhone(v) : v}`);
+  }
+  if (isCanceledRec(base) !== isCanceledRec(mine)) lost.push('취소 표시');
+  return lost;
+}
+
+/* 접번은 같은데 전화 뒤 4자리와 주소가 둘 다 다르면 접번을 잘못 읽은 다른 고객일 수 있음 → 덮어쓰기 전에 물음 (사용자 결정 2026.12.26)
+   하나라도 같거나 어느 쪽에 빈 칸이 있으면 묻지 않음. 정산 화면은 전화가 없어 여기 해당하지 않고, 접번 확인 표시(crossCheckAddress)로 거름 */
+function sameAddr(a, b) {
+  const x = splitAddress(a), y = splitAddress(b);
+  const nums = s => s.replace(/\D+/g, ' ').trim(); // 행복로12번길과 행복로13번길은 다른 길
+  if (x && y) return x.bno === y.bno && nums(x.road) === nums(y.road) && editDist(x.road, y.road) <= Math.max(1, Math.floor(y.road.length / 4));
+  const s = addrSim(a, b);
+  return s == null || s >= ADDR_SAME; // 견줄 수 없으면 같은 것으로 봄
+}
+function otherCustomer() {
+  const { mode, target, typed, extracted } = pending;
+  if (mode !== 'capture' || !target || empty(target.phone_last4) || empty(target.address)) return null;
+  const get = k => (k in typed ? typed[k].trim() : extracted[k]), phone_last4 = String(get('phone_last4') ?? '').replace(/\D/g, ''), address = get('address');
+  if (phone_last4.length !== 4 || empty(address) || phone_last4 === target.phone_last4 || sameAddr(address, target.address)) return null;
+  return { phone_last4, address, ok: 'address' in typed || ADDR_OK.has(extracted.address_status) };
+}
+let closeOther = null; // 묻는 창이 열려 있으면 닫는 함수 (뒤로가기로 화면을 나갈 때)
+function askOther(o) {
+  const box = $('#otherAsk'), t = pending.target;
+  box.querySelector('.rtWhy').textContent = `접수번호 ${t.order_no}, 다른 고객인가요?`;
+  box.querySelector('.oaOld').textContent = `${t.phone_last4} · ${t.address}`;
+  box.querySelector('.oaNew').textContent = `${o.phone_last4} · ${o.address}`;
+  box.hidden = false;
+  guardTap();
+  return new Promise(resolve => {
+    const end = v => { box.hidden = true; closeOther = null; resolve(v); };
+    closeOther = () => end('left');
+    box.querySelector('.oaFix').onclick = () => end('fix');
+    box.querySelector('.oaSame').onclick = () => end('same');
+  });
+}
+
+let saving = false; // 저장 중에 또 누른 것은 무시
 $('#btnSave').onclick = async () => {
+  if (saving) return;
+  saving = true;
+  try { await saveForm(); } finally { saving = false; }
+};
+async function saveForm() {
   document.activeElement?.blur(); // 금액을 쓰던 중에 바로 저장을 눌러도 나머지 금액 칸을 맞춤
-  await orderLookup; // 접수번호를 고치고 바로 저장을 눌러도 기존 기록을 찾은 뒤 합침
+  try { await orderLookup; } catch { await (orderLookup = retarget($('#form').order_no.value.replace(/\D/g, ''))); } // 찾다가 오류가 났으면 한 번 더
+  // 접수번호를 고치고 바로 저장을 눌러도 기존 기록을 찾은 뒤 합침
   if (!pending) return;
   const v = readForm();
+  const bad = [...MONEY].find(k => $('#form')[k].value.trim() && v[k] == null);
+  if (bad) { toast(`${LABELS[bad]}: 숫자로 적어 주세요`); $('#form')[bad].focus(); return; }
   if (!v.order_no && !v.phone_last4) {
     toast('접수번호나 전화 뒤 4자리 중 하나는 있어야 해요');
     return;
@@ -640,6 +816,16 @@ $('#btnSave').onclick = async () => {
   if (v.phone_last4 && v.phone_last4.length !== 4) {
     toast('전화번호 뒤 4자리를 확인해 주세요');
     return;
+  }
+  if (v.order_no && v.order_no.length !== 6 && v.order_no !== pending.target?.order_no) { toast('접수번호 6자리를 확인해 주세요'); $('#form').order_no.focus(); return; }
+  // 날짜 칸에 안 보이는 예전 꼴(12/14)의 방문일은 고치지 않았으면 그대로 둠
+  if (!v.visit_date && pending.target?.visit_date && !('visit_date' in pending.typed)) v.visit_date = pending.target.visit_date;
+  const other = otherCustomer();
+  if (other) {
+    const a = await askOther(other);
+    if (a === 'left' || !pending) return;
+    if (a === 'fix') { const n = $('#form').order_no; n.classList.add('unsure'); n.focus(); n.select(); return; }
+    v.phone_last4 = other.phone_last4; v.address = pending.filledAddress = other.address; pending.addrOk = other.ok;
   }
   const now = Date.now();
   // 원본 사진은 저장하지 않음 (인식·확인 화면에서만 메모리로 사용)
@@ -649,12 +835,23 @@ $('#btnSave').onclick = async () => {
   // 주소 출처: 접수·결제 화면이나 사람이 쓴 주소. 예전 정산 주소를 그대로 둔 경우만 settle 유지
   if (!v.address) delete rec.address_src;
   else if (!(pending.target?.address_src === 'settle' && v.address === pending.target.address)) rec.address_src = 'intake';
-  if (pending.target && (v.settle_seen ?? null) !== (pending.target.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
+  if ((v.settle_seen ?? null) !== (pending.target?.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
   // 취소였던 오더의 화면을 새로 찍어 합치면 다시 살아난 오더 → 정상으로 (수정 화면에서 고친 경우는 그대로)
   const revived = pending.mode === 'capture' && pending.target && isCanceledRec(pending.target);
   if (pending.target && (v.pay_method || null) !== (pending.target.pay_method || null)) delete rec.pay_guess; // 결제를 직접 고침
   if (revived) rec.canceled = false;
   else if (pending.target && isCanceledRec(pending.target)) rec.canceled = true; // 예전 기록(status만 취소)을 수정해도 취소 유지
+  // 수정 화면에서 접번을 이미 있는 번호로 바꾸면 그 기록과 합침 (같은 접번이 2건 생겼음)
+  const same = pending.mode === 'edit' && v.order_no !== pending.target.order_no ? await findByOrderNo(v.order_no) : null;
+  if (same && same.id !== rec.id) {
+    const one = joinRecords(same, rec, pending.typed), lost = lostValues(same, rec, one);
+    if (!confirm(`접수번호 ${v.order_no} 기록이 이미 있어요.\n(${[same.phone_last4, same.address || same.symptom].filter(Boolean).join(' · ') || '내용 없음'})\n두 기록을 하나로 합칠까요?` + (lost.length ? `\n\n없어지는 값: ${lost.join(', ')}` : ''))) return;
+    one.updated_at = now;
+    await replaceRecords(one, rec.id);
+    toast('두 기록을 합쳤어요');
+    backToHome();
+    return;
+  }
   rec.status = computeStatus(rec);
   rec.updated_at = now;
   rec.id = await saveRecord(rec);
@@ -663,26 +860,29 @@ $('#btnSave').onclick = async () => {
     for (const k of ['address', 'symptom', 'remark', 'action']) if (pending.extracted?.[k] && v[k]) learn(pending.extracted[k], v[k]);
   toast(revived ? '기존 기록에 합치고 정상 접수로 되돌렸어요' : pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
   pending = null;
+  await finishPhoto(true);
   // 저장 후에는 첫 화면(검색)으로. 방금 저장한 기록이 최근 기록 맨 위에 보임
   $('#q').value = '';
   backToHome();
-};
+}
 
 // 확인 화면 → 첫 화면. (상세에서 수정으로 들어온 경우에도 첫 화면까지 돌아감)
 // 어떤 작업(저장·취소·삭제·메모·설정 등)을 마쳐도 첫 화면으로
 function backToHome() {
   pending = null;
   $('#q').value = '';
-  history.replaceState({ view: 'viewHome' }, '');
+  unwindHome();
   refreshHome();
   show('viewHome');
 }
 
 /* ---------- 홈: 검색 ---------- */
 const q = $('#q');
+let blurTimer;
 q.addEventListener('input', () => {
   q.value = q.value.replace(/\D/g, '').slice(0, 6);
-  refreshHome();
+  clearTimeout(blurTimer);
+  refreshHome(true);
 });
 
 // 첫 화면 맨 위 카드: 이번 달 기사순익·단가. 저장·삭제·취소 뒤 첫 화면으로 올 때마다 다시 계산
@@ -710,7 +910,7 @@ function pendingSettle(all) {
 }
 let pendingMode = false;
 
-async function refreshHome() {
+async function refreshHome(typing = false) {
   refreshEarn();
   refreshBackupNudge();
   refreshPendingNudge();
@@ -736,7 +936,8 @@ async function refreshHome() {
   if (v.length === 4) {
     list = await searchByLast4(v);
     title = list.length ? `전화 뒤 ${v} · ${list.length}건` : `${v} 기록 없음 (접수번호는 6자리로 검색)`;
-    if (list.length) q.blur(); // 키보드 내려서 결과 보이게
+    // 키보드 내려서 결과 보이게. 접수번호 6자리를 이어서 치는 중일 수 있어 1초 기다림
+    if (list.length && typing) blurTimer = setTimeout(() => { if (q.value === v) q.blur(); }, 1000);
   } else if (v.length === 6) {
     list = await searchByOrderNo(v);
     title = list.length ? `접수번호 ${v}` : `접수번호 ${v} 기록 없음`;
@@ -879,7 +1080,7 @@ const SHEET = [
   // [제목, 칸 class, 보이는 값, 정렬 값]
   ['정산일', 'c-date fz1', (r, k) => k === 'pend' ? '<i class="t-pend">정산 전</i>' : k === 'cancel' ? '<i class="t-cancel">취소</i>' : mdd(settleTimeOf(r)), (r, k) => (k === 'pend' ? 9e15 : k === 'cancel' ? 9.1e15 : settleTimeOf(r))],
   ['뒤4', 'c-p4 fz2', r => esc(r.phone_last4 || ''), r => r.phone_last4 || ''],
-  ['방문', 'c-date', r => (r.visit_date ? mdd(r.visit_date + 'T00:00:00') : ''), r => r.visit_date || ''],
+  ['방문', 'c-date', r => (/^\d{4}-\d\d-\d\d$/.test(r.visit_date || '') ? mdd(r.visit_date + 'T00:00:00') : esc(r.visit_date || '')), r => r.visit_date || ''],
   ['접수번호', 'c-no', r => esc(r.order_no || ''), r => Number(r.order_no) || 0],
   ['주소', 'c-addr', r => esc(r.address || ''), r => r.address || ''],
   ['조치', 'c-act', r => esc(r.action || r.symptom || ''), r => r.action || r.symptom || ''],
@@ -896,7 +1097,8 @@ function renderSheet(list, d) {
     const x = SHEET[ci][3](a, kind(a)), y = SHEET[ci][3](b, kind(b));
     return (x < y ? -1 : x > y ? 1 : 0) * dir || (Number(a.order_no) || 0) - (Number(b.order_no) || 0);
   });
-  const live = rows.filter(r => kind(r) !== 'cancel'), sum = f => live.reduce((t, r) => t + (f(r) || 0), 0);
+  // 합계는 위 요약·엑셀과 같게 정산된 오더만 ('정산 전'만 골라 볼 때는 보이는 오더의 합)
+  const live = rows.filter(r => kind(r) !== 'cancel' && (monthView.filter === 'pend' || earnOf(r) != null)), sum = f => live.reduce((t, r) => t + (f(r) || 0), 0);
   const foot = { '정산일': `합계`, '뒤4': `${rows.length}건`, '매출': num(sum(salesOf)), '자재': num(sum(r => r.material)), '기사순익': num(sum(earnOf)) };
   $('#monthList').innerHTML = `<div class="xsheet" id="sheet"><table>
     <thead><tr>${SHEET.map(([t, c], i) => `<th class="${c}" data-sort="${t}">${t}${i === ci ? (dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>
@@ -922,9 +1124,9 @@ async function openMonth(month, mode = 'list') {
 }
 const moveMonth = async step => {
   const months = await reportMonths(), i = months.indexOf(monthView.month) - step;
-  if (months[i]) { await renderMonth(months[i]); history.replaceState({ view: 'viewMonth', month: months[i] }, ''); scrollTo(0, 0); }
+  if (months[i]) { await renderMonth(months[i]); replaceView({ view: 'viewMonth', month: months[i] }); scrollTo(0, 0); }
 };
-$('#monthSel').onchange = async e => { await renderMonth(e.target.value); history.replaceState({ view: 'viewMonth', month: monthView.month }, ''); scrollTo(0, 0); };
+$('#monthSel').onchange = async e => { await renderMonth(e.target.value); replaceView({ view: 'viewMonth', month: monthView.month }); scrollTo(0, 0); };
 $('#btnRepList').onclick = () => openMonth($('#repMonth').value, localStorage.getItem('monthMode') || 'list');
 $('#btnMonthPrev').onclick = () => moveMonth(-1);
 $('#btnMonthNext').onclick = () => moveMonth(1);
@@ -962,6 +1164,7 @@ function fmtPhone(p) {
   return d.replace(/^(0\d{2})(\d{3,4})(\d{4})$/, '$1-$2-$3');
 }
 
+let detailDraft = null; // 상세에서 쓰는 중인 내용 { id, dirty(), save() }
 async function renderDetail(id) {
   const r = await getRecord(id);
   const box = $('#viewDetail');
@@ -1020,9 +1223,9 @@ async function renderDetail(id) {
   // 휴대폰 번호: 숫자 말고는 입력 즉시 지움 (하이픈·공백 붙여넣기도 숫자만 남김)
   phoneBox.oninput = () => { const d = phoneBox.value.replace(/\D/g, '').slice(0, 11); if (d !== phoneBox.value) phoneBox.value = d; changed(); };
   attachVoice($('#btnVoiceDetail'), memoBox, changed);
-  btnMemo.onclick = async () => {
+  const save = async () => {
     const phone = phoneBox.value.replace(/\D/g, '');
-    if (phone && !/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(phone)) { toast('전화번호 자릿수를 확인해 주세요 (휴대폰 10~11자리)'); phoneBox.focus(); return; }
+    if (phone && !/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(phone)) { toast('전화번호 자릿수를 확인해 주세요 (휴대폰 10~11자리)'); phoneBox.focus(); return false; }
     stopVoice();
     r.memo = memoBox.value.trim() || null;
     r.phone = phone || null;
@@ -1035,8 +1238,10 @@ async function renderDetail(id) {
     r.updated_at = Date.now();
     await saveRecord(r);
     toast('저장했어요');
-    backToHome();
+    return true;
   };
+  btnMemo.onclick = async () => { if (await save()) backToHome(); };
+  detailDraft = { id, dirty: () => now() !== before, save };
 
   $('#btnEdit').onclick = () => openConfirm({ mode: 'edit', target: r });
   if ($('#btnCancelMark')) $('#btnCancelMark').onclick = async () => {
@@ -1088,7 +1293,7 @@ async function openBatch(rows, engine, missing = 0, diag = '') {
     r.flags = (r.flags || []).filter(f => f !== '결제 확인');
   }
   await renderBatch();
-  go('viewBatch');
+  await go('viewBatch');
 }
 
 // 정산 표의 접번을 이미 저장된 기록과 맞춤. 접번을 잘못 읽어 기록과 안 맞는 줄은
@@ -1229,7 +1434,7 @@ async function renderBatch() {
       ${r.flags?.length ? `<div class="bflags">확인: ${esc(r.flags.join(', '))}</div>` : ''}
       <div class="bgrid">
         <label class="wide">주소 <span class="muted">(접번 확인용 · 저장 안 함)</span><input data-k="address" value="${esc(r.address || '')}" placeholder="(주소 없음)"></label>
-        <label>방문일<input data-k="visit_date" value="${esc(r.visit_date || '')}" placeholder="2026-12-02"></label>
+        <label>방문일<input data-k="visit_date" type="date" value="${esc(r.visit_date || '')}"></label>
         <label>결제${r.pay_guess ? ' <span class="muted" data-guess>(안 보여 추정)</span>' : ''}<select data-k="pay_method">${PAYS.map(p => `<option ${p === (r.pay_method || '') ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
         <label>콜 구분<select data-k="call_type">${['', 'P', 'N', 'PC'].map(v => `<option value="${v}" ${(r.call_type || '') === v ? 'selected' : ''}>${v ? v + '콜' : '일반'}</option>`).join('')}</select></label>
         <label class="wide">조치내역${r.action_odd ? ' <span class="addrq">(글자 확인)</span>' : ''}<input data-k="action" class="${r.action_odd ? 'unsure' : ''}" value="${esc(r.action || '')}" placeholder="(못 읽음)"></label>
@@ -1276,8 +1481,10 @@ $('#batchList').addEventListener('input', async e => {
   } else if (MONEY.has(k)) {
     r[k] = parseAmount(e.target.value);
     // 매출·부가세를 고치면 처리금액 = 매출 + 부가세
+    // 매출을 고치면 부가세(10%)도 맞춤 (확인 화면과 같게. 부가세가 빈 줄은 매출을 적어도 금액이 저장되지 않았음)
     if (k === 'sales' || k === 'vat') {
-      r.amount = r.sales != null && r.vat != null ? r.sales + r.vat : null;
+      if (k === 'sales' && r.sales != null) { r.vat = Math.round(r.sales / 10); box.querySelector('[data-k=vat]').value = r.vat; }
+      r.amount = r.sales != null ? r.sales + (r.vat || 0) : null;
       box.querySelector('[data-sum]').textContent = r.amount != null ? won(r.amount) : '-';
     }
   }
@@ -1294,11 +1501,24 @@ $('#batchList').addEventListener('input', async e => {
     if (k === 'address') { r.address_manual = !!r[k] && r[k] !== r.address_ocr; r.address_ok = r.address_manual || (r[k] === r.address_ocr && !!r.address_juso); }
   }
 });
-$('#batchList').addEventListener('change', e => { if (e.target.dataset.k === 'use') updateBatchCount(); });
+$('#batchList').addEventListener('change', e => {
+  const k = e.target.dataset.k;
+  if (k === 'use') updateBatchCount();
+  if (MONEY.has(k)) { const n = parseAmount(e.target.value); if (n != null) e.target.value = n; } // '5만' → 50000
+});
 
-$('#btnBatchCancel').onclick = () => backToHome();
+$('#btnBatchCancel').onclick = async () => { if (saving) return; await finishPhoto(false); backToHome(); };
 $('#btnBatchSave').onclick = async () => {
+  if (saving || !batch) return;
+  saving = true;
+  try { await saveBatch(); } finally { saving = false; }
+};
+async function saveBatch() {
   const boxes = [...$('#batchList').querySelectorAll('.brow')];
+  for (const box of boxes) {
+    const bad = box.querySelector('input[data-k=use]').checked && [...box.querySelectorAll('input[data-k]')].find(i => MONEY.has(i.dataset.k) && i.value.trim() && parseAmount(i.value) == null);
+    if (bad) { toast(`${LABELS[bad.dataset.k]}: 숫자로 적어 주세요`); bad.focus(); return; }
+  }
   let merged = 0, created = 0, skipped = 0;
   const now = Date.now();
   for (const box of boxes) {
@@ -1339,11 +1559,12 @@ $('#btnBatchSave').onclick = async () => {
   }
   try { if (!localStorage.lastSettleShot || batch.shot.date > localStorage.lastSettleShot) localStorage.lastSettleShot = batch.shot.date; } catch {}
   batch = null;
+  await finishPhoto(true);
   toast(`기존 기록 반영 ${merged}건 · 새 기록 ${created}건` + (skipped ? ` · 제외 ${skipped}건` : ''), 4000);
   backToHome();
   // 카메라로 찍은 정산 화면이면 다음 페이지를 바로 찍을 수 있게 (여러 장 불러오기 중이면 다음 장이 알아서 열림)
   if (lastSource === 'camera' && !photoQueue.length) showNextShot();
-};
+}
 
 /* ---------- 설정 ---------- */
 function openSettings() {
@@ -1639,7 +1860,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-9'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-10'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -1720,7 +1941,7 @@ window.addEventListener('offline', updateOnline);
 updateOnline();
 
 /* ---------- 시작 ---------- */
-history.replaceState({ view: 'viewHome' }, '');
+unwindHome(); // 다른 화면을 보다 앱이 새로 열렸으면 그 기록도 치움
 show('viewHome'); // 아래 메뉴 '홈' 표시
 // 한 번만: 12.16-1에서 정산 화면으로 채운 주소(address_src=settle)는 지움 — 주소는 접수 화면 것만 씀
 (async () => {

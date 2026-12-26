@@ -18,8 +18,9 @@ export async function makeBackupFile() {
 
 // 복원: 접수번호가 같으면 더 최근에 수정된 쪽을 남기고, 없는 기록은 새로 추가
 export async function restoreFromFile(file) {
-  const data = JSON.parse(await file.text());
-  if (data?.app !== 'repair-history' || !Array.isArray(data.records)) {
+  let data = null;
+  try { data = JSON.parse(await file.text()); } catch { /* 아래에서 알림 */ }
+  if (data?.app !== 'repair-history' || !Array.isArray(data.records) || data.records.some(r => !r || typeof r !== 'object')) {
     throw new Error('수리이력 백업 파일이 아니에요');
   }
   const existing = await allRecords();
