@@ -204,15 +204,17 @@ export function findTechAddress(lines) {
 }
 
 // 업무폰 화면은 글자 단위로 줄바꿈하므로 줄은 공백 없이 이어붙임 ("정" + "육점" → "정육점")
+// 줄이 바뀐 자리에 띄어쓰기를 넣을지: 숫자끼리 만나거나, 건물번호 뒤에 건물 이름이 올 때 ("행복로12" + "로얄빌라"가 "12로얄"로 붙으면 도로 이름처럼 보임)
+const joinGap = (a, b) => (/\d$/.test(a) && /^\d/.test(b)) || (/[로길]\s?\d+(?:-\d+)?$/.test(a) && /^[가-힣]{2}/.test(b) && !/^(?:번|길|호|층|동|단지|차|로\s?\d|[가-하]길|[가-힣]{1,2}길|대로|가역|[가나다라]동)/.test(b));
 export function cleanAddress(text) {
   // 바로 아래 안내 줄("기사 입력 주소 ▼ (오늘 3/3회 남음)")이 딸려 들어오면 그 줄부터 버림.
   // (2026.12.17-2: 예전에는 "(오늘…"만 지워서 앞의 '소'가 "는·ㄴ·홍"으로 주소 끝에 붙었음)
-  const raw = String(text || '').split('\n').filter(l => l.trim());
+  const raw = String(text || '').replace(/[→←]/g, ' ').split('\n').filter(l => l.trim());
   const note = raw.findIndex(l => /오\s*[늘능].{0,4}\d|남\s*[음을]\s*[)）]|\d\s*\/\s*3\s*회|\d\s*회\s*\S{1,4}\s*[)）]/.test(l));
   const lines = (note >= 0 ? raw.slice(0, note) : raw).map(cleanAddrLine).filter(Boolean);
   // 화면은 글자 단위로 줄이 바뀌지만 숫자 중간에서는 안 끊김 → '13' + '1층'처럼 숫자끼리 만나면 원래 띄어쓰기가 있던 자리
   lines.forEach((l, i) => { lines[i] = l.replace(/\s*[:：;]?\s*[길결킬]?\s?찾기\s*[|\]}]?$/, ''); }); // 길찾기 버튼 글자
-  let s = fixBrands(lines.reduce((a, b) => a + (/\d$/.test(a) && /^\d/.test(b) ? ' ' : '') + b, '')).replace(/\s{2,}/g, ' ').trim();
+  let s = fixBrands(lines.reduce((a, b) => a + (joinGap(a, b) ? ' ' : '') + b, '')).replace(/\s{2,}/g, ' ').trim();
   // 바로 아래 "기사 입력 주소 ▼ (오늘 3/3회 남음)" 줄이 딸려 들어온 경우: 업무폰 화면 고정 문구라 거기서 자름
   // 길찾기 버튼 테두리가 줄 끝에 자음·모음 한 글자나 '호는/호홍'으로 붙음
   s = s.replace(/\s*[ㄱ-ㅎㅏ-ㅣ]+$/, '').replace(/(\d호)[가-힣]$/, (m, a) => (/[실옆앞내]$/.test(m) ? m : a));
@@ -245,6 +247,7 @@ const BRAND_FIX = [
   [/(^|\s)[S5$][KXk]\s*뷰/g, '$1SK뷰'],
   [/(^|\s)[L|1I]H(?=\s*\S)/g, '$1LH'],
   [/(테크노밸리)\s*[UuVv]?[lI1|]?\s*center\s*/g, '$1U1center '],
+  [/(?<![가-힣])로덤(?=[가-힣])/g, '로뎀'],
   [/팔리스/g, '팰리스'], // 아파트 이름의 '팰리스'를 두 엔진 모두 '팔리스'로 읽음
 ];
 export function fixBrands(s) {
@@ -985,7 +988,7 @@ export function correctSymptom(symptom, vocab = SYMPTOM_SEED) {
   if (!symptom) return symptom;
   // 분류명 뒤에 붙는 잡음 자르기: 한글·영어·숫자·'/'·괄호가 아닌 글자(~ … | · — 등)가 나오면 거기서 끝
   let base = String(symptom).replace(/^[^\p{L}\p{N})]+/u, '');
-  const cut = base.search(/[^\p{L}\p{N}\/()\s,.+\-&=]|=(?![가-힣])/u); // 쉼표·점은 상담원이 실제로 쓰는 글자("엑셀,한글 문제")
+  const cut = base.search(/[^\p{L}\p{N}\/()\s,.+\-&=→←]|[=→←](?!\s?[가-힣\d])/u); // 쉼표·점은 상담원이 실제로 쓰는 글자("엑셀,한글 문제")
   if (cut > 0) base = base.slice(0, cut);
   base = base.replace(/(\s+[A-Za-z]{1,2})+\s*$/, ''); // 끝에 떨어져 붙은 영어 한두 글자("L") 제거
   const parts = base.split('/').map(t => t.trim()).filter(Boolean);
@@ -1345,6 +1348,8 @@ export function joinRemark(lines) {
   }
   // 날짜 사이의 빼기표가 빠진 것: 2026-1217 → 2026-12-17
   s = s.replace(/(20[23]\d)(?:-([01]\d)([0-3]\d)|([01]\d)-([0-3]\d))(?!\d)/g, (m, y, a, b, c, d) => `${y}-${a || c}-${b || d}`);
+  // 맨 앞 I를 두 엔진 모두 1로 읽음: 15-9th → I5-9th (15-6400 꼴은 날짜·시각·가격일 수도 있어 그대로 둠)
+  s = s.replace(/(^|\/)1([3579])-(?=\d{1,2}th)/g, '$1I$2-');
   // '놋북'(노트북)은 엔진이 모르는 줄임말이라 늦북·녹북으로 읽힘
   s = s.replace(/(^|[\/\s\d])[늦녹늣높놈논놓]\s?북/g, '$1놋북');
   return s || null;

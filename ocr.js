@@ -459,11 +459,11 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     if (hard) fixOrderNos(rows); // 다시 읽은 접번까지 포함해 한 번 더
     // 콜 구분을 확신하지 못한 줄: 동그라미 모양을 직접 찾음 (일반으로 들어가면 단가가 낮아짐)
     if (wide) for (const r of rows) {
-      if (r.call_type || !r.flags.includes('콜 구분 확인')) continue;
+      if (r.call_type || r.not_call || !r.flags.includes('콜 구분 확인')) continue;
       const t = circleMark(canvas, { x0: lay.code.x0, x1: lay.msg.x1, y0: r.band.y0, y1: r.band.y1 }, hi, hk);
-      if (t) { r.call_type = t; r.flags = r.flags.filter(f => f !== '콜 구분 확인'); }
+      if (t) { r.call_type = t; r.flags = r.flags.filter(f => f !== '콜 구분 확인'); } else if (r.maybe_p) r.call_type = 'P';
     }
-    rows.forEach(r => { delete r.band; delete r.code_sure; });
+    rows.forEach(r => { delete r.band; delete r.code_sure; delete r.not_call; delete r.maybe_p; });
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
     const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
     // 자재가 1~4,999원이면 잘못 읽었을 가능성 (시험: 0원을 1,000원으로 읽음) → 확인 표시
@@ -820,7 +820,7 @@ async function readRemark(rl, { cut, worker, orderNo }) {
     const r = { x0: Math.max(rl.split, l.x0 - pad), x1: Math.min(rl.x1, l.x1 + pad), y0: l.y0 + m - sk - pad, y1: l.y1 + m + sk + pad };
     const v = await readRemarkLine(r, H, cut, worker, l.gaps.map(g => (g.x - r.x0) / H), true);
     if (v.text && /^\/?북(?=\d)/.test(v.text)) { v.text = v.text.replace('북', '놋북'); v.unsure = true; } // 앞 글자를 놓친 '놋북25구입'
-    if (v.text && /[가-힣A-Za-z0-9]/.test(v.text)) { out.push(v.text); if (v.unsure) unsure = true; }
+    if (v.text && /[가-힣A-Za-z0-9]/.test(v.text)) { out.push(v.text + (v.semi ? ';' : '')); if (v.unsure) unsure = true; }
   }
   return { rows: Math.max(1, nums.length), order_no: nums.length ? no(nums[Math.max(0, k)]) : null, sure: nums.length > 0 && sure(nums[Math.max(0, k)]),
            remark: out.join('').length > 1 ? joinRemark(out) : null, unsure };
@@ -972,11 +972,21 @@ async function ppRows(canvas, rows, lay, cut, sums) {
   for (const [i, r] of rows.entries()) {
     const has = re => r.flags.some(f => re.test(f)), drop = re => { r.flags = r.flags.filter(f => !re.test(f)); };
     const y = { y0: Math.max(0, r.band.y0), y1: Math.min(canvas.height, r.band.y1) };
-    // ⓟ 하나로 읽은 줄이 ⓟⓒ인지: 셋 다 코드 뒤를 PC로 읽었을 때만 고치고 노란 칸으로 남김
-    if (r.call_type === 'P') {
-      const l = inkLines(canvas, { x0: lay.code.x0, x1: lay.msg.x1, ...y }, W)[0];
-      const c = l && same(await read(l), t => { const m = t.replace(/\s/g, '').match(/^(?:\d[_.\-]?)?(\d{4})([PpNn][Cc]?)\d{2}:/); return m && r.order_no?.endsWith(m[1]) ? m[2].toUpperCase() : null; });
-      if (c === 'PC') { r.call_type = 'PC'; if (!has(/콜 구분/)) r.flags.push('콜 구분 확인'); }
+    // 문자 칸 첫 줄: 코드 뒤 표식(ⓟ·ⓟⓒ·ⓢ)과 코드 4자리. 고친 값은 노란 칸으로 남김
+    if (r.call_type === 'P' || (!r.call_type && has(/콜 구분/)) || has(/접번/)) {
+      const l = inkLines(canvas, { x0: lay.code.x0, x1: lay.msg.x1, ...y }, W)[0], got = ((l && await read(l))?.texts || []).map(t => t.replace(/\s/g, '').match(/^(?:\d[_.,\-])?(\d{4})(\D{0,2})\d{2}[:.]\d{2}/));
+      const mark = m => { const c = m?.[2] || ''; return /^p[c©ⓒ]$/i.test(c) ? 'PC' : /^[p④@®]$/i.test(c) ? 'P' : /^[③⑤⑧s]$/i.test(c) ? 'S' : ''; }; // ⓢ는 콜 구분이 아님. 모델 글자표에 ⓢ가 없어 ⑤·③으로 읽음
+      const n = k => got.filter(m => m && mark(m) === k && (has(/접번/) || r.order_no?.endsWith(m[1]))).length, ask = () => { if (!has(/콜 구분/)) r.flags.push('콜 구분 확인'); };
+      if (r.call_type === 'P' && got.length && n('PC') === got.length) { r.call_type = 'PC'; ask(); }
+      else if (r.call_type === 'P' && n('S') >= 2 && !n('P') && !n('PC')) { r.call_type = null; r.not_call = true; ask(); }
+      else if (!r.call_type && has(/콜 구분/) && n('S') >= 2) r.not_call = true;
+      else if (!r.call_type && has(/콜 구분/) && n('P') >= 2 && !n('S') && !n('PC')) r.maybe_p = true;
+      // 접번 칸이 금 간 액정에 가려진 줄: 셋 다 같게 읽은 코드 + 표의 다른 접번들
+      if (has(/접번/) && got.length && got.every(m => m && m[1] === got[0][1]) && !r.order_no?.endsWith(got[0][1])) {
+        const near = rows.filter(q => q.order_no && !q.flags.some(f => /접번/.test(f))).map(q => Number(q.order_no)).sort((a, b) => a - b), m = near[near.length >> 1];
+        const no = near.length >= 3 && [-10000, 0, 10000].map(d => Math.floor(m / 10000) * 10000 + d + Number(got[0][1])).sort((a, b) => Math.abs(a - m) - Math.abs(b - m))[0];
+        if (no && Math.abs(no - m) <= 3000 && !rows.some(q => Number(q.order_no) === no)) r.order_no = String(no);
+      }
     }
     // 금액: 쉼표 자리까지 맞는 세 줄이고 부가세가 매출의 10%일 때만
     if (has(/금액|자재|보정/) || !sums?.count(i)) {
@@ -1026,10 +1036,11 @@ async function readRemarkLine(r, H, cut, worker, gaps, jamo = false) {
   const w = (r.x1 - r.x0) / H, pad = 0.007 / 0.034, str = k => k.map(s => s.t).join('').replace(/\s/g, '').replace(/^[|ㅣ'"`‘’:;,.!]+|[|ㅣ'"`‘’;,.]+$/g, '');
   // 새 모델(PaddleOCR)이 처음 두 번 읽은 것과 똑같으면 거기서 끝 (서로 다른 엔진이 같은 글자를 틀리는 일은 거의 없음)
   const pp = await ppRead(cut(r, 60 / H), { inset: PAD }).catch(() => null);
+  const semi = !!pp?.texts?.length && pp.texts.every(t => /[가-힣0-9];$/.test(t)); // 줄 끝의 ;는 합칠 때 지워지므로 따로 알림 (비고에만 씀)
   const kor = await read(worker, [34, 42]);
   if (pp && str(kor[0]) && str(kor[0]) === str(kor[1]) && ppAgrees(str(kor[0]), pp)) {
     const v = mergeLine(kor, [], w, gaps, pad, jamo);
-    if (ppAgrees(v.text, pp)) return { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: true };
+    if (ppAgrees(v.text, pp)) return { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: true, semi };
   }
   kor.push(...await read(worker, [52]));
   const one = str(kor[0]), same = one && kor.every(k => str(k) === one);
@@ -1042,7 +1053,7 @@ async function readRemarkLine(r, H, cut, worker, gaps, jamo = false) {
       if (u.text !== v.text || u.unsure) { eng.push(...await read(ew, [38, 47])); v = mergeLine(kor, eng, w, gaps, pad, jamo); } else v = u;
     }
   }
-  v = { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: !!pp?.best };
+  v = { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: !!pp?.best, semi };
   if (window.__cells) window.__cells.push({ kor, eng, w, gaps, pad });
   if (window.__remarkReads) window.__remarkReads.push([...kor.map(k => ['kor', str(k)]), ...eng.map(k => ['eng', str(k)]), ['=>', v.text, v.unsure]]);
   return v;
@@ -1268,14 +1279,21 @@ function remarkLayout(canvas, lines, full) {
   }
   // 줄마다 글자가 있는 가로 범위만 (짧은 줄 '19'를 넓은 빈칸과 함께 읽으면 얼룩을 글자로 읽음). 오른쪽 끝의 검은 테두리는 뺌
   for (const r of rows) {
-    const cols = [];
-    for (let x = x0; x < x1; x++) {
-      const v = []; for (let yy = r.y0; yy <= r.y1; yy++) v.push(g(x, yy + (x - xc) * slope));
-      const n = v.filter(q => q < paper * 0.66).length; cols.push(n >= v.length * 0.92 && x > L + W * 0.975 ? -1 : n >= 2 ? 1 : 0);
-    }
-    const stop = cols.indexOf(-1), end2 = stop < 0 ? cols.length : stop, gs = [];
-    for (let i = 0; i < end2; i++) if (cols[i]) { const p = gs[gs.length - 1]; if (p && i - p[1] < W * 0.045) p[1] = i; else gs.push([i, i]); }
-    const main = [...gs].sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0];
+    const span = th => {
+      const cols = [];
+      for (let x = x0; x < x1; x++) {
+        const v = []; for (let yy = r.y0; yy <= r.y1; yy++) v.push(g(x, yy + (x - xc) * slope));
+        const n = v.filter(q => q < th).length; cols.push(n >= v.length * 0.92 && x > L + W * 0.975 ? -1 : n >= 2 ? 1 : 0);
+      }
+      const stop = cols.indexOf(-1), end2 = stop < 0 ? cols.length : stop, gs = [];
+      for (let i = 0; i < end2; i++) if (cols[i]) { const p = gs[gs.length - 1]; if (p && i - p[1] < W * 0.045) p[1] = i; else gs.push([i, i]); }
+      return { cols, main: [...gs].sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0] };
+    };
+    let { cols, main } = span(paper * 0.66);
+    // 뿌옇게 찍힌 줄은 글자가 연해 한쪽이 잘려 나감 → 그 줄에서 가장 진한 글자와 바탕의 가운데를 기준으로 다시 재서, 훨씬 길어질 때만 씀 (글자가 몇 자뿐인 줄은 lo가 바탕이라 안 씀)
+    const all = []; for (let yy = r.y0; yy <= r.y1; yy += 2) for (let x = x0; x < L + W * 0.972; x += 3) all.push(g(x, yy + (x - xc) * slope));
+    all.sort((a, b) => a - b); const lo = all[Math.floor(all.length * 0.03)], base = all[Math.floor(all.length * 0.7)];
+    if (lo < base * 0.75) { const t = span(Math.max(paper * 0.66, Math.min(base * 0.85, (lo + base) / 2))); if (t.main && t.main[1] - t.main[0] > (main ? main[1] - main[0] : 0) + W * 0.04) ({ cols, main } = t); }
     r.x0 = main ? x0 + main[0] : x0; r.x1 = main ? x0 + main[1] : x1;
     // 띄어쓰기: 글자 사이가 눈에 띄게 빈 곳
     r.gaps = []; let from = -1;

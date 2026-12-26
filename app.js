@@ -157,7 +157,7 @@ $('#fileCamera').addEventListener('change', async e => {
   await handleImage(file);
 });
 // 캡처 불러오기: 고른 사진을 아래 창(#tray)에 모아 두고, 더 고르거나 뺀 뒤 한꺼번에 읽음.
-// 삼성 '갤러리'처럼 한 번에 한 장만 넘겨주는 앱이 있어서(multiple을 무시함) 앱 쪽에서 여러 번 고른 것을 모음 (2026.12.26-3)
+// 삼성 '갤러리'처럼 한 번에 한 장만 넘겨주는 앱이 있어서(multiple을 무시함) 앱 쪽에서 여러 번 고른 것을 모음 (2026.12.26-4)
 let tray = []; // { file, key }
 let trayBusy = Promise.resolve(), thumbBusy = Promise.resolve(); // 고른 순서대로 하나씩 담고 그리기
 $('#fileGallery').addEventListener('change', e => {
@@ -1554,7 +1554,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.26-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.26-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

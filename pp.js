@@ -95,7 +95,7 @@ const TAKE = 3.2;
 // at: 띄어쓰기가 있는 자리 (줄 폭을 1로). 없으면 원래 글의 띄어쓰기를 옮김
 export function ppMerge(v, r, align, at = null) {
   if (!r?.best) return v;
-  const all = [...r.best], keep = all.map((c, i) => [c, r.xs[i]]).filter(([c]) => /[가-힣ㄱ-ㅎA-Za-z0-9\/().,+\-?%#~:=*&!@①]/.test(c));
+  const all = [...r.best], keep = all.map((c, i) => [c, r.xs[i]]).filter(([c]) => /[가-힣ㄱ-ㅎA-Za-z0-9\/().,+\-?%#~:=*&!@①→←]/.test(c));
   while (keep.length > 1 && /[,:.!]/.test(keep[0][0])) keep.shift();
   while (keep.length && /[,]/.test(keep[keep.length - 1][0])) keep.pop();
   let T = bare(v.text), icon = false;
