@@ -135,55 +135,111 @@ async function call(keyword) {
   }
 }
 
-// 결과: { status: 'verified' | 'corrected' | 'unverified' | 'error', address, official }
-export async function verifyAddress(addr, callFn = call) {
-  addr = dedupRoad(addr);
-  const parts = splitAddress(addr);
-  if (!parts) return { status: 'unverified', address: addr };
-  const call = callFn;
-  const sido = sidoOf(addr);
-  // 시·도가 다르면 같은 도로명이라도 다른 주소 (예: 거제 청마로)
-  const sameSido = list => (list || []).filter(j => !sido || sidoOf(j.roadAddr) === sido);
-  try {
-    // 1) 읽은 그대로 검색
-    let res = await call(`${parts.city} ${parts.road} ${parts.bno}`.trim());
-    if (res?.common?.errorCode && res.common.errorCode !== '0') return { status: 'error', address: addr, message: res.common.errorMessage };
-    let hit = pickMatch(parts, res?.juso);
-    // 1-1) 구 이름이 바뀐 곳(2026.7 인천 서구 → 서해구·검단구 등)은 구 이름을 빼고 도로명+번호로 다시 (같은 시·도만)
+// 찾은 주소(hit)로 도로명·번호와 건물 이름을 고친 결과
+function fixed(addr, parts, hit) {
+  const s = addr.trim(), rest = s.slice(parts.end), bfix = fixBuilding(rest, hit.bdNm);
+  const head = hit.rn === parts.road && hit.bno === parts.bno ? s.slice(0, parts.end) : s.slice(0, parts.start) + `${hit.rn} ${hit.bno}`;
+  return { status: hit.rn === parts.road && hit.bno === parts.bno && !bfix ? 'verified' : 'corrected', address: head + (bfix ?? rest), official: hit.roadAddr, building: bfix ? hit.bdNm : undefined };
+}
+// 시·도가 다르면 같은 도로명이라도 다른 주소 (예: 거제 청마로)
+const inSido = (list, sido) => (list || []).filter(j => !sido || sidoOf(j.roadAddr) === sido);
+// 시·군·구까지 맞는지. 인천 서구는 2026.7에 서해구·검단구로 나뉨. 한 글자짜리(깨진 '구')는 보지 않음
+const inCity = (city, roadAddr) => city.split(' ').map(w => w.replace(/^(서울|경기|인천)(특별시|특별|광역시|광역|도)?(?=[가-힣]{2})/, '')).filter(w => w.length > 1)
+  .every(w => roadAddr.includes(w) || (w === '서구' && /^인천.*(서해구|검단구)/.test(roadAddr)));
+const serverError = res => (res?.common?.errorCode && res.common.errorCode !== '0' ? new Error(res.common.errorMessage) : null);
+
+// 지번 주소("행복동 12-3"): 동 이름과 번지가 똑같이 있는지
+const isLot = parts => /[가-힣](동|리)$/.test(parts.road);
+function pickLot(parts, list, sido) {
+  const same = isLot(parts) && sido && parts.city ? inSido(list, sido).filter(j => inCity(parts.city, j.roadAddr) && (j.liNm || j.emdNm) === parts.road && (j.lnbrSlno && j.lnbrSlno !== '0' ? `${j.lnbrMnnm}-${j.lnbrSlno}` : `${j.lnbrMnnm}`) === parts.bno) : [];
+  return same.length ? { dist: 0, rn: parts.road, bno: parts.bno, roadAddr: same[0].roadAddr, bdNm: same.length === 1 ? same[0].bdNm || '' : '' } : null;
+}
+
+// 1) 읽은 그대로 검색. exact: 도로명이 글자까지 똑같은 것만
+async function findAsRead(parts, sido, call, exact = false, strict = false) {
+  const pick = list => pickLot(parts, list, sido) || pickMatch(parts, exact ? (list || []).filter(j => (j.rn || '').replace(/\s+/g, '') === parts.road) : list);
+  let res = await call(`${parts.city} ${parts.road} ${parts.bno}`.trim()); const e = serverError(res); if (e) throw e;
+  let hit = pick(exact ? inSido(res?.juso, sido) : res?.juso);
+  // 1-1) 구 이름이 바뀐 곳(2026.7 인천 서구 → 서해구·검단구 등)은 구 이름을 빼고 도로명+번호로 다시 (같은 시·도만)
+  if (!hit && parts.city) { res = await call(`${parts.road} ${parts.bno}`); const e = strict && serverError(res); if (e) throw e; hit = pick(inSido(res?.juso, sido)); }
+  return hit;
+}
+// 비슷한 도로명까지 넓혀서 찾기
+async function findAlike(addr, parts, sido, call) {
+  if (isLot(parts)) return null; // 지번 주소를 이름이 비슷한 도로명으로 바꾸지 않음 (행복동 1 → 행복로 1)
+  // 2) 도로명 앞 2글자 + 건물번호로 넓혀서 비슷한 도로명 찾기 (OCR이 도로명 일부를 틀린 경우)
+  if (parts.road.length >= 3) {
+    let res = await call(`${parts.city} ${parts.road.slice(0, 2)} ${parts.bno}`.trim()), hit = pickMatch(parts, res?.juso);
     if (!hit && parts.city) {
-      res = await call(`${parts.road} ${parts.bno}`);
-      hit = pickMatch(parts, sameSido(res?.juso));
+      res = await call(`${sido} ${parts.road.slice(0, 2)} ${parts.bno}`.trim());
+      hit = pickMatch(parts, inSido(res?.juso, sido));
     }
-    // 2) 없으면 도로명 앞 2글자 + 건물번호로 넓혀서 비슷한 도로명 찾기 (OCR이 도로명 일부를 틀린 경우)
-    if (!hit && parts.road.length >= 3) {
-      res = await call(`${parts.city} ${parts.road.slice(0, 2)} ${parts.bno}`.trim());
-      hit = pickMatch(parts, res?.juso);
-      if (!hit && parts.city) {
-        res = await call(`${sido} ${parts.road.slice(0, 2)} ${parts.bno}`.trim());
-        hit = pickMatch(parts, sameSido(res?.juso));
-      }
-    }
-    // 3) 도로명을 많이 틀린 경우: 건물 이름(예: "금호타운")으로 찾아서, 건물번호가 같거나 한 자리만 다르고
-    //    도로명도 비슷한 후보가 딱 하나면 그 주소로 봄 (예: "햄복도 212 …행복타운" → "행복로 272")
-    if (!hit) {
-      const bld = buildingName(addr.slice(parts.end));
-      if (bld) {
-        res = await call(`${parts.city} ${bld}`.trim());
-        if (!res?.juso?.length && parts.city) res = await call(`${sido} ${bld}`.trim());
-        const near = sameSido(res?.juso).filter(j => (j.bdNm || '').replace(/\s/g, '').includes(bld) && bnoClose(parts.bno, j)
-          && editDist(parts.road, (j.rn || '').replace(/\s+/g, '')) <= Math.max(1, (j.rn || '').length * 0.7)); // 길 이름이 전혀 다르면 같은 이름의 다른 건물
-        const names = new Set(near.map(j => `${j.rn} ${bnoOf(j)}`));
-        if (names.size === 1) { const j = near[0]; hit = { dist: 99, rn: j.rn.replace(/\s+/g, ''), bno: bnoOf(j), roadAddr: j.roadAddr, bdNm: j.bdNm || '' }; }
-      }
-    }
-    if (!hit) return { status: 'unverified', address: addr };
-    const s = addr.trim();
-    const head = hit.rn === parts.road ? s.slice(0, parts.end) : s.slice(0, parts.start) + `${hit.rn} ${hit.bno}`;
-    const rest = s.slice(parts.end);
-    const bfix = fixBuilding(rest, hit.bdNm);
-    const fixed = head + (bfix ?? rest);
-    return { status: hit.rn === parts.road && !bfix ? 'verified' : 'corrected', address: fixed, official: hit.roadAddr, building: bfix ? hit.bdNm : undefined };
-  } catch (e) {
-    return { status: 'error', address: addr, message: e.message };
+    if (hit) return hit;
   }
+  // 3) 도로명을 많이 틀린 경우: 건물 이름(예: "금호타운")으로 찾아서, 건물번호가 같거나 한 자리만 다르고
+  //    도로명도 비슷한 후보가 딱 하나면 그 주소로 봄 (예: "햄복도 212 …행복타운" → "행복로 272")
+  const bld = buildingName(addr.slice(parts.end)); if (!bld) return null;
+  let res = await call(`${parts.city} ${bld}`.trim());
+  if (!res?.juso?.length && parts.city) res = await call(`${sido} ${bld}`.trim());
+  const near = inSido(res?.juso, sido).filter(j => (j.bdNm || '').replace(/\s/g, '').includes(bld) && bnoClose(parts.bno, j)
+    && editDist(parts.road, (j.rn || '').replace(/\s+/g, '')) <= Math.max(1, (j.rn || '').length * 0.7)); // 길 이름이 전혀 다르면 같은 이름의 다른 건물
+  const names = new Set(near.map(j => `${j.rn} ${bnoOf(j)}`)); if (names.size !== 1) return null;
+  const j = near[0]; return { dist: 99, rn: j.rn.replace(/\s+/g, ''), bno: bnoOf(j), roadAddr: j.roadAddr, bdNm: j.bdNm || '' };
+}
+
+// 사진에서 비슷하게 읽힌 후보(ocr.js address_near)를 주소 자료와 대조해, 실제로 있는 것 가운데 사진과 가장 맞는 것을 고름 (2026.12.27)
+//  도로명·건물번호가 똑같이 있는 후보만 보고, 2등과 차이(margin)가 작거나 하나라도 확인하지 못하면 고르지 않음
+export const NEAR = { gap: 5, margin: 1.5, tries: 8 };
+async function findNear(addr, parts, near, sido, call) {
+  if (!near?.list?.length || near.of !== addr) return null;
+  const seen = new Map();
+  for (const x of near.list) { const p = splitAddress(x.address), k = p && `${p.road} ${p.bno}`; if (p && x.gap <= NEAR.gap && !seen.has(k)) seen.set(k, { gap: x.gap, address: x.address, p }); }
+  let ok; try { ok = await Promise.all([...seen.values()].slice(0, NEAR.tries).map(async x => ({ ...x, hit: await findAsRead(x.p, sido, call, true, true) }))); } catch { return null; }
+  ok = ok.filter(x => x.hit && inCity(parts.city, x.hit.roadAddr)).sort((a, b) => a.gap - b.gap);
+  return ok.length && !(ok[1] && ok[1].gap - ok[0].gap < NEAR.margin) ? ok[0] : null;
+}
+
+// 두 주소가 도로명·번호 자리만 다른지 (앞은 똑같고, 뒤는 숫자가 모두 같고 글자가 비슷함) → 도로명·번호만 옮겨도 됨
+function sameFrame(a, p, b, q) {
+  const n = s => s.replace(/[^가-힣A-Za-z0-9]/g, ''), d = s => s.replace(/\D/g, ''), x = a.slice(p?.end), y = b.slice(q.end);
+  return !!p && n(a.slice(0, p.start)) === n(b.slice(0, q.start)) && d(x) === d(y) && editDist(n(x), n(y)) <= n(x).length * 0.4;
+}
+
+// alt: 다른 방법으로 읽은 주소, near: 사진에서 비슷하게 읽힌 후보
+// 결과: { status: 'verified' | 'corrected' | 'unverified' | 'error', address, read, official, guess } (read: 고치기 전 글자, guess: 후보에서 고른 값이라 노란 칸)
+export async function verifyAddress(addr, { alt = null, near = null, callFn = call } = {}) {
+  const raw = addr; addr = dedupRoad(addr); alt = alt && dedupRoad(alt);
+  const parts = splitAddress(addr), ap = alt && splitAddress(alt), sido = sidoOf(addr) || sidoOf(alt);
+  const memo = new Map(), ask = k => { if (!memo.has(k)) memo.set(k, callFn(k)); return memo.get(k); };
+  const done = (a, p, hit, more) => ({ ...fixed(a, p, hit), read: a, ...more });
+  try {
+    // 글자까지 똑같이 있는 주소부터: 읽은 그대로 → 붙은 글자를 나눈 것 → 다른 방법으로 읽은 것 → 사진과 비슷한 후보
+    let hit = parts && await findAsRead(parts, sido, ask); if (hit) return done(addr, parts, hit);
+    for (const a of [unglue(addr), unglue(alt)]) {
+      const p = a && splitAddress(a); hit = p && await findAsRead(p, sidoOf(a), ask, true);
+      if (hit) return done(a, p, hit, { status: 'corrected', read: raw });
+    }
+    const other = (a, b) => !!a && (a.rn !== b.rn || a.bno !== b.bno);
+    hit = ap && await findAsRead(ap, sidoOf(alt), ask);
+    if (hit) { // 첫째로 읽은 주소를 비슷한 도로명으로 고친 것과 다르거나 시·구가 다르게 읽혔으면 노란 칸
+      const guess = !!parts && (parts.city !== ap.city || other(await findAlike(addr, parts, sido, ask), hit));
+      return sameFrame(addr, parts, alt, ap) ? done(addr, parts, hit, { status: 'corrected', guess }) : done(alt, ap, hit, { status: 'corrected', read: raw, guess });
+    }
+    const near1 = parts && await findNear(addr, parts, near, sido, ask), like = parts && await findAlike(addr, parts, sidoOf(addr), ask);
+    if (near1) return done(near1.address, near1.p, near1.hit, { status: 'corrected', read: raw, guess: !like || other(like, near1.hit) }); // 글자 모양으로 찾은 것과도 같으면 노란 칸이 아님
+    if (like) return done(addr, parts, like, { guess: like.bno !== parts.bno }); // 건물번호까지 바꾼 것은 노란 칸
+    hit = ap && await findAlike(alt, ap, sidoOf(alt), ask); if (hit) return done(alt, ap, hit, { status: 'corrected', read: raw, guess: hit.bno !== ap.bno });
+    return { status: 'unverified', address: addr, read: addr };
+  } catch (e) {
+    return { status: 'error', address: addr, read: addr, message: e.message };
+  }
+}
+
+// 띄어쓰기가 없어져 시·구 이름과 앞의 글자까지 도로명에 붙은 주소("추가도경기부천시원미구행복로79") → 시·도부터 다시 나눔. 나눌 것이 없으면 null
+const RE_GLUED = /(서울특별시|서울특별|서울|경기도|경기|인천광역시|인천광역|인천)\s*([가-힣]{2,3}시)?\s*([가-힣]{1,3}[구군])?\s*([가-힣][가-힣0-9]*?(?:대로|로|길)(?:\d{1,4}번?안?길)?)\s*(\d{1,5}(?:-\d{1,4})?)(?!\d|번|길|로)/;
+export function unglue(addr) {
+  const p = splitAddress(addr), m = RE_GLUED.exec(addr || '');
+  if (!m || (!m[2] && !m[3])) return null;
+  const s = [m[1], m[2], m[3], m[4], m[5]].filter(Boolean).join(' '), rest = addr.slice(m.index + m[0].length).trim();
+  return (p && p.road === m[4] && m.index === 0) || /^[층호동]/.test(rest) ? null : s + (rest ? ' ' + rest : '');
 }

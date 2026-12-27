@@ -45,27 +45,34 @@ function toInput(src, inset, { trim = 0, wide = 1, gamma = 1 } = {}) {
 const VIEWS = [{ wide: 1.15 }, { trim: 0.09 }, { trim: -0.1, gamma: 1.6 }];
 
 // 한 줄을 조금씩 다르게 세 번 읽음. 반환: { texts, best, score(text) } (score = 이 글자열일 로그 확률의 평균)
-export async function ppRead(src, { views = VIEWS, only = null, inset = 0 } = {}) {
+export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near = false } = {}) {
   const pp = await getPP(); if (!pp || src.width - inset * 2 < 8 || src.height - inset * 2 < 8) return null;
   const { ort, session, chars, index } = pp, allow = only && [0, ...[...only].map(c => index.get(c)).filter(Boolean)], runs = [];
   for (const o of views) {
     const { f, w, side } = toInput(src, inset, o);
     const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, w]) });
     const t = out[session.outputNames[0]], [, T, N] = t.dims, p = t.data;
-    let text = '', last = 0; const conf = [], xs = []; // xs: 글자의 가로 자리 (그림 폭을 1로)
+    let text = '', last = 0; const conf = [], xs = [], alts = []; // xs: 글자의 가로 자리 (그림 폭을 1로)
     for (let i = 0; i < T; i++) {
       let a = 0, m = -1; const q = i * N;
       if (allow) { for (const j of allow) if (p[q + j] > m) { m = p[q + j]; a = j; } } else for (let j = 0; j < N; j++) if (p[q + j] > m) { m = p[q + j]; a = j; }
-      if (a && a !== last && chars[a] !== ' ') { text += chars[a]; conf.push(m); xs.push(((i + 0.5) / T * w - side) / (w - side * 2)); }
+      if (a && a !== last && chars[a] !== ' ') { text += chars[a]; conf.push(m); if (near) alts.push(topOf(p, q, N, chars)); xs.push(((i + 0.5) / T * w - side) / (w - side * 2)); }
       last = a;
     }
-    runs.push({ p, T, N, text, conf, xs });
+    runs.push({ p, T, N, text, conf, xs, alts });
   }
   const texts = runs.map(r => r.text), score = s => runs.reduce((a, r) => a + ctc(r, s, index), 0) / runs.length;
   const uniq = [...new Set(texts)].filter(Boolean);
   const best = uniq.map(t => [t, score(t)]).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
   const top = runs.find(r => r.text === best);
-  return { texts, best, score, confs: runs.map(r => r.conf), xs: top?.xs || [], conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
+  return { texts, best, score, confs: runs.map(r => r.conf), xs: top?.xs || [], alts: runs.filter(r => r.text.length === best.length).map(r => r.alts), conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
+}
+
+// 이 자리에서 그럴듯한 글자들 [글자, 확률] (가장 그럴듯한 것부터 6개)
+function topOf(p, q, N, chars) {
+  const t = []; let least = 0.002;
+  for (let j = 1; j < N; j++) if (p[q + j] > least) { t.push([chars[j], p[q + j]]); if (t.length > 6) { t.sort((a, b) => b[1] - a[1]); t.length = 6; least = t[5][1]; } }
+  return t.sort((a, b) => b[1] - a[1]);
 }
 
 // CTC: 이 글자열이 나올 확률의 로그. 띄어쓰기는 셈하지 않음(빈칸과 같이 봄)
@@ -151,4 +158,36 @@ function spaced(old, now, align) {
   const { sub, ins } = align(plain, now); let out = '';
   for (let i = 0; i <= plain.length; i++) { const x = (ins[i] || '') + (sub[i] || ''); if (at.has(i) && out && x) out += ' '; out += x; }
   return out;
+}
+
+// 주소에서 도로명·건물번호 자리만 한두 글자 다르게 읽었을 때의 후보들. lines: 줄마다의 ppRead 결과, seg: 주소에서 바꿔 볼 자리 [처음, 끝)
+//  반환: [{ address, gap }] gap = 지금 값보다 사진과 덜 맞는 정도(로그 확률 차이, 음수면 더 잘 맞음). 실제로 있는 주소인지는 부르는 쪽에서 확인
+export function nearReads(address, lines, seg, align, max = 12) {
+  const at = [], P = []; lines.forEach((r, l) => [...(r?.best || '')].forEach((c, i) => P.push({ c, l, li: i })));
+  if (!P.length) return [];
+  const A = [...address].map((c, i) => ({ c, i })).filter(x => /\S/.test(x.c)), { sub, ins } = align(A.map(x => x.c).join(''), P.map(x => x.c).join(''));
+  let j = 0; A.forEach((x, k) => { j += ins[k].length; if (sub[k]) { if (x.i >= seg[0] && x.i < seg[1]) at.push({ i: x.i, c: x.c, l: P[j].l, i0: P[j].li, p: P[j].c }); j++; } });
+  if (!at.length) return [];
+  const base = lines.map(r => [...(r?.best || '')]); for (const x of at) base[x.l][x.i0] = x.c;
+  const memo = new Map(), fit = (l, a) => { const k = l + ':' + a.join(''); if (!memo.has(k)) memo.set(k, lines[l].score(a.join(''))); return memo.get(k); };
+  const one = [];
+  for (const x of at) {
+    const sum = new Map(); for (const r of lines[x.l].alts) for (const [c, p] of r[x.i0] || []) sum.set(c, (sum.get(c) || 0) + p / lines[x.l].alts.length);
+    const mine = Math.max(sum.get(x.c) || 0, 1e-3); if (x.p !== x.c && !sum.has(x.p)) sum.set(x.p, 0.5);
+    for (const [c, p] of sum) if (c !== x.c && /[가-힣0-9-]/.test(c)) one.push({ set: [[x, c]], g: Math.log(mine / p) });
+    one.push({ set: [[x, '']], g: 5 });
+  }
+  one.sort((a, b) => a.g - b.g);
+  const top = one.slice(0, 14), all = [...one.slice(0, 40)];
+  for (let a = 0; a < top.length; a++) for (let b = a + 1; b < top.length; b++) if (top[a].set[0][0] !== top[b].set[0][0]) all.push({ set: [...top[a].set, ...top[b].set], g: top[a].g + top[b].g });
+  all.sort((a, b) => a.g - b.g);
+  const seen = new Set([address]), out = [];
+  for (const { set } of all.slice(0, 45)) {
+    const t = [...address], by = new Map(); let gap = 0;
+    for (const [x, c] of set) { t[x.i] = c; if (!by.has(x.l)) by.set(x.l, [...base[x.l]]); by.get(x.l)[x.i0] = c; }
+    const s = t.join(''); if (seen.has(s)) continue; seen.add(s);
+    for (const [l, a] of by) gap += fit(l, base[l]) - fit(l, a);
+    out.push({ address: s, gap: Math.round(gap * 100) / 100 });
+  }
+  return out.sort((a, b) => a.gap - b.gap).slice(0, max);
 }

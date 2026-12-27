@@ -453,10 +453,9 @@ async function handleImage(file) {
   // 주소 확인: 정부 도로명주소 데이터로 "도로명 + 건물번호"가 실제로 있는지 확인, 도로명 오독은 고침
   if (!error && extracted?.address) {
     $('#busyText').textContent = '주소 확인 중…';
-    let v = await verifyAddress(extracted.address);
-    // 무료 OCR이 두 방법으로 읽은 주소가 다르고 첫째가 실제 주소로 확인되지 않으면 둘째로도 확인
-    if (v.status === 'unverified' && extracted.address_alt) { const w = await verifyAddress(extracted.address_alt); if (ADDR_OK.has(w.status)) { v = w; extracted.address = extracted.address_alt; } }
-    extracted.address_read = extracted.address;
+    const v = await verifyAddress(extracted.address, { alt: extracted.address_alt, near: extracted.address_near });
+    extracted.address_guess = !!v.guess; if (v.guess) (extracted.unsure ||= []).push('address');
+    extracted.address_read = v.read;
     extracted.address = v.address;
     extracted.address_status = v.status;
     extracted.address_building = v.building || null;
@@ -466,7 +465,7 @@ async function handleImage(file) {
     $('#busyText').textContent = '주소 확인 중…';
     await Promise.all(extracted.rows.filter(r => r.address).map(async r => {
       const v = await verifyAddress(r.address);
-      r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status); r.address_ocr = v.address;
+      r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status) && !v.guess; r.address_ocr = v.address;
     }));
   }
   // 위쪽 띠의 총액·단가로 구한 회사 오더 수 → 단가에 씀. 총액은 저장하지 않으므로 앱을 켜 둔 동안만 들고 있음
@@ -524,7 +523,7 @@ function markUnsure() {
   const f = $('#form'), { mode, extracted, target, filled } = pending;
   pending.filledAddress = filled.address;
   const newAddr = mode === 'capture' && !empty(extracted.address) && filled.address === extracted.address;
-  pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) : !!target?.address_ok;
+  pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) && !extracted.address_guess : !!target?.address_ok;
   const unsure = new Set(mode === 'capture' ? (extracted.unsure || []).filter(k => filled[k] === String(extracted[k] ?? '')) : []);
   if (newAddr && !pending.addrOk) unsure.add('address');
   // 꼭 있어야 하는 칸을 못 읽었으면 빈 채로 지나치지 않게 표시 (전화가 비면 나중에 뒤 4자리로 찾을 수 없음)
@@ -804,7 +803,7 @@ function otherCustomer() {
   if (mode !== 'capture' || !target || empty(target.phone_last4) || empty(target.address)) return null;
   const get = k => (k in typed ? typed[k].trim() : extracted[k]), phone_last4 = String(get('phone_last4') ?? '').replace(/\D/g, ''), address = get('address');
   if (phone_last4.length !== 4 || empty(address) || phone_last4 === target.phone_last4 || sameAddr(address, target.address)) return null;
-  return { phone_last4, address, ok: 'address' in typed || ADDR_OK.has(extracted.address_status) };
+  return { phone_last4, address, ok: 'address' in typed || (ADDR_OK.has(extracted.address_status) && !extracted.address_guess) };
 }
 let closeOther = null; // 묻는 창이 열려 있으면 닫는 함수 (뒤로가기로 화면을 나갈 때)
 function askOther(o) {
@@ -1983,7 +1982,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.27-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.27-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
