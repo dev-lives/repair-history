@@ -14,18 +14,21 @@ import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent 
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
-const tries = Number(sessionStorage.getItem('fresh') || 0);
-if (MIXED && navigator.onLine && tries < 2) {
-  sessionStorage.setItem('fresh', tries + 1);
-  location.replace(`${location.pathname}?r=${Date.now()}`);
-  await new Promise(r => setTimeout(r, 8000)); // 다시 여는 동안 멈춰 있음. 못 열면 그대로 켬
+const fresh = { get() { try { return Number(sessionStorage.getItem('fresh') || 0); } catch { return 9; } }, set(n) { try { n ? sessionStorage.setItem('fresh', n) : sessionStorage.removeItem('fresh'); } catch {} } }; // 다시 받은 횟수. 셀 수 없으면 다시 받지 않음
+if (MIXED && navigator.onLine && fresh.get() < 2) {
+  const n = fresh.get() + 1; fresh.set(n);
+  if (fresh.get() === n) {
+    location.replace(`${location.pathname}?r=${Date.now()}`);
+    await new Promise(r => setTimeout(r, 8000)); // 다시 여는 동안 멈춰 있음
+    window.stop(); // 못 열었으면 그만두고 그대로 켬 (쓰는 도중에 뒤늦게 다시 열리면 고른 사진이 사라짐)
+  }
 }
-if (!MIXED) { sessionStorage.removeItem('fresh'); if (/[?&]r=/.test(location.search)) history.replaceState(history.state, '', location.pathname + location.hash); }
-const $ = s => document.querySelector(s) || (MIXED && /^#\w+$/.test(s) ? document.createElement('div') : null);
+if (/[?&]r=/.test(location.search)) history.replaceState(history.state, '', location.pathname + location.hash); // 다시 연 화면: 주소를 원래대로
+const $ = s => document.querySelector(s) || (MIXED && /^#\w+$/.test(s) ? document.createElement('input') : null);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
 const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'remark', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
@@ -227,10 +230,14 @@ $('#fileCamera').addEventListener('change', async e => {
 });
 // 설정에서 켠 경우에만: 찍은 원본을 다운로드 폴더에 남김 (웹 앱은 갤러리 폴더에 바로 못 넣음). 다시 찍기로 버린 사진과 불러온 사진은 안 남김
 // 크롬은 화면을 누른 뒤 첫 다운로드는 묻지 않으므로 찍을 때마다 한 장씩 받음
+const copyNames = new Set();
 async function keepCopy(file) {
   if (localStorage.getItem('keepShots') !== '1') return;
   const d = new Date((await shotDate(file)).t), p = n => String(n).padStart(2, '0');
-  downloadFile(new File([file], `수리이력_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`, { type: file.type || 'image/jpeg' }));
+  const base = `수리이력_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  let name = base; for (let n = 2; copyNames.has(name); n++) name = `${base}_${n}`; // 이름이 같으면 크롬이 다시 받을지 물음
+  copyNames.add(name);
+  downloadFile(new File([file], `${name}.jpg`, { type: file.type || 'image/jpeg' }));
 }
 // 찍거나 고른 사진을 아래 창(#tray)에 모아 두고, 더 찍거나 고르거나 뺀 뒤 한꺼번에 읽음.
 // 삼성 '갤러리'처럼 한 번에 한 장만 넘겨주는 앱이 있어서(multiple을 무시함) 앱 쪽에서 여러 번 고른 것을 모음 (2026.12.26-4)
@@ -2337,6 +2344,7 @@ $('#btnShotSend').onclick = async () => {
   if ($('#shotDays').querySelector('input:checked')) packShots(); else closeShots();
 };
 $('#btnSaveSettings').onclick = () => {
+  if (MIXED) return toast('업데이트 중이에요. 앱을 닫았다 다시 열어 주세요.', 4000); // 없는 칸을 빈 값으로 저장하지 않게
   localStorage.setItem('apiKey', $('#setKey').value.trim());
   localStorage.setItem('model', $('#setModel').value);
   localStorage.setItem('engine', $('#setEngine').value);
@@ -2475,3 +2483,4 @@ if ('serviceWorker' in navigator) {
     .catch(() => {});
 }
 window.appStarted = APP_VERSION; // index.html이 시작에 실패했는지 봄
+if (!MIXED) fresh.set(0); // 끝까지 켜진 뒤에만 지움 (먼저 지우면 시작하다 오류가 날 때 끝없이 다시 열림)

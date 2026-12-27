@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" data-v="2026.12.27-7">
+<html lang="ko" data-v="2026.12.27-8">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,7 +8,7 @@
   <link rel="icon" href="icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css?v=2026.12.27-7">
+  <link rel="stylesheet" href="style.css?v=2026.12.27-8">
   <title>수리이력</title>
 </head>
 <body>
@@ -336,15 +336,22 @@
       t.textContent = '앱 파일을 불러오지 못했어요: ' + (e.target.src || e.target.href || '') + '\nGitHub에 파일이 다 올라갔는지 확인해 주세요.';
       t.hidden = false;
     }, true);
-    // 앱이 끝까지 켜지지 않았으면(배포 직후 파일 버전이 섞임 등) 새로 받아 다시 엶. 두 번까지만
+    // 앱이 끝까지 켜지지 않았으면(배포 직후 파일 버전이 섞임 등) 새로 받아 다시 엶. 두 번까지만 하고, 그래도 안 되면 알림
     addEventListener('load', () => setTimeout(() => {
-      const n = Number(sessionStorage.getItem('fresh') || 0);
-      if (window.appStarted || !navigator.onLine || n >= 2) return;
-      sessionStorage.setItem('fresh', n + 1);
-      location.replace(location.pathname + '?r=' + Date.now());
+      const v = document.documentElement.dataset.v, ver = document.getElementById('appVersion').textContent;
+      if (window.appStarted || (ver && !ver.includes(v)) || !navigator.onLine) return; // 2026.12.27-6까지의 앱은 appStarted를 안 남김
+      const reopen = n => {
+        sessionStorage.setItem('fresh', n);
+        location.replace(location.pathname + '?r=' + Date.now());
+      };
+      try { const n = Number(sessionStorage.getItem('fresh') || 0); if (n < 2) return reopen(n + 1); } catch {}
+      const b = document.createElement('div'); b.id = 'notStarted'; b.className = 'offline';
+      b.innerHTML = '<b>앱을 켜지 못했어요</b><p>업데이트 중일 수 있어요. 잠시 뒤 다시 눌러 주세요.<br>저장한 기록은 그대로 있어요.</p><button class="big primary" type="button">다시 시도</button>';
+      b.querySelector('button').onclick = () => { try { reopen(0); } catch { location.reload(); } };
+      document.body.append(b);
     }, 1000));
   </script>
-  <script type="importmap">{"imports":{"./ai.js":"./ai.js?v=2026.12.27-7","./backup.js":"./backup.js?v=2026.12.27-7","./band.js":"./band.js?v=2026.12.27-7","./capture.js":"./capture.js?v=2026.12.27-7","./db.js":"./db.js?v=2026.12.27-7","./image.js":"./image.js?v=2026.12.27-7","./juso.js":"./juso.js?v=2026.12.27-7","./learn.js":"./learn.js?v=2026.12.27-7","./ocr-parse.js":"./ocr-parse.js?v=2026.12.27-7","./ocr.js":"./ocr.js?v=2026.12.27-7","./pending.js":"./pending.js?v=2026.12.27-7","./pp.js":"./pp.js?v=2026.12.27-7","./rectify.js":"./rectify.js?v=2026.12.27-7","./report.js":"./report.js?v=2026.12.27-7","./shot.js":"./shot.js?v=2026.12.27-7","./shots.js":"./shots.js?v=2026.12.27-7","./stats.js":"./stats.js?v=2026.12.27-7","./voice.js":"./voice.js?v=2026.12.27-7"}}</script>
-  <script type="module" src="app.js?v=2026.12.27-7"></script>
+  <script type="importmap">{"imports":{"./ai.js":"./ai.js?v=2026.12.27-8","./backup.js":"./backup.js?v=2026.12.27-8","./band.js":"./band.js?v=2026.12.27-8","./capture.js":"./capture.js?v=2026.12.27-8","./db.js":"./db.js?v=2026.12.27-8","./image.js":"./image.js?v=2026.12.27-8","./juso.js":"./juso.js?v=2026.12.27-8","./learn.js":"./learn.js?v=2026.12.27-8","./ocr-parse.js":"./ocr-parse.js?v=2026.12.27-8","./ocr.js":"./ocr.js?v=2026.12.27-8","./pending.js":"./pending.js?v=2026.12.27-8","./pp.js":"./pp.js?v=2026.12.27-8","./rectify.js":"./rectify.js?v=2026.12.27-8","./report.js":"./report.js?v=2026.12.27-8","./shot.js":"./shot.js?v=2026.12.27-8","./shots.js":"./shots.js?v=2026.12.27-8","./stats.js":"./stats.js?v=2026.12.27-8","./voice.js":"./voice.js?v=2026.12.27-8"}}</script>
+  <script type="module" src="app.js?v=2026.12.27-8"></script>
 </body>
 </html>

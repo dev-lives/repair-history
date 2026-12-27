@@ -23,8 +23,8 @@ export async function exifTime(file) {
         let s = null;
         if (ifd0[0x8769]) { const ex = tags(u32(ifd0[0x8769] + 8)); if (ex[0x9003]) s = ascii(ex[0x9003]); }
         if (!s && ifd0[0x0132]) s = ascii(ifd0[0x0132]);
-        const m = s && s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2})/);
-        return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) : null;
+        const m = s && s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?/);
+        return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) : null;
       }
       if ((marker & 0xFF00) !== 0xFF00) break;
       p += 2 + len;
