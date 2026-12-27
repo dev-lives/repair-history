@@ -15,7 +15,7 @@ import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent 
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-13'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-14'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -1052,6 +1052,7 @@ function joinRecords(base, mine, typed) {
     out[k] = mine[k];
   }
   if ('call_type' in typed) out.call_type = mine.call_type || null; // '일반'으로 고친 것도 고친 값
+  if ('call_type' in typed || !empty(mine.call_type)) { if (mine.call_t) out.call_t = mine.call_t; else delete out.call_t; }
   if (keepMoney) out.material = base.material ?? mine.material ?? null;
   else if (!full(mine)) { for (const k of MONEY) out[k] = mine[k] ?? base[k] ?? null; } // 둘 다 정산 전: 빈 칸만 채움
   else { for (const k of MONEY) out[k] = mine[k] ?? null; if (mine.amount_src) out.amount_src = mine.amount_src; else delete out.amount_src; }
@@ -1187,6 +1188,7 @@ function buildRecord(v) {
   if (!v.address) delete rec.address_src;
   else if (!(pending.target?.address_src === 'settle' && v.address === pending.target.address)) rec.address_src = 'intake';
   if ((v.settle_seen ?? null) !== (pending.target?.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
+  if ('call_type' in pending.typed) rec.call_t = Date.now(); // 직접 고른 콜 구분은 그 뒤에 찍은 사진만 바꿈
   // 취소였던 오더의 화면을 새로 찍어 합치면 다시 살아난 오더 → 정상으로 (수정 화면에서 고친 경우는 그대로)
   const revived = pending.mode === 'capture' && pending.target && isCanceledRec(pending.target);
   if (pending.target && (v.pay_method || null) !== (pending.target.pay_method || null)) delete rec.pay_guess; // 결제를 직접 고침
@@ -1838,11 +1840,22 @@ const flagText = r => esc([r.line && `표 ${r.line}째 줄`, ...(r.flags || []).
 // 비어 있어서 꼭 적어야 하는 칸
 const needs = r => (!/^\d{6}$/.test(r.order_no || '') ? 'order_no' : r.sales == null ? 'sales' : r.vat == null ? 'vat' : r.material == null ? 'material' : null);
 const okText = r => (needs(r) ? `${LABELS[needs(r)]} 적기` : '맞아요, 저장에 넣기');
+// 이 줄을 저장하면 콜 구분이 무엇이 되는지. undefined면 저장된 값을 그대로 둠
+//  - 표식이 안 보이면 그대로 둠. ⓢ·ⓞ를 읽었으면(call_plain) 전에 P·PC콜로 잘못 저장된 것을 일반으로 되돌림 (사용자 2026.12.27: 앱에서 고치지 않고 다시 찍어 바로잡음)
+//  - S콜이 나중에 P콜로 바뀌기도 하므로, 콜 구분을 정한 사진(call_t: 찍은 시각)보다 먼저 찍은 사진은 바꾸지 않음. call_t가 없는 옛 기록은 저장한 날과 견줌
+function callNow(r, ex) {
+  const shot = batch.shot, day = t => { const d = new Date(t || 0), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+  if (r.call_type_manual) return r.call_type || null;
+  if (ex?.call_t > shot.t) return undefined;
+  if (r.call_type) return r.call_type;
+  if (!r.call_plain || shot.src === 'now' || ex?.call_type === 'N') return undefined;
+  return ex?.call_type && !ex.call_t && shot.date < day(ex.updated_at) ? undefined : null;
+}
 // 접힌 줄에 보이는 요약: 접번·주소·금액. 배지는 평소와 다른 것만 (새 기록, 추정 결제, 콜 구분, 바뀌는 금액, 취소였던 오더)
 async function sumHtml(r) {
   const ex = r.order_no && await findByOrderNo(r.order_no), tag = (c, t) => `<i class="bstate ${c}">${t}</i>`, m = n => (n == null ? '못 읽음' : num(n) || '0');
   // 합치면 바뀌는 값 (저장할 때 쓰는 규칙과 같게: 안 보인 결제와 띄어쓰기만 다른 조치는 바뀌지 않음)
-  const was = ['sales', 'material', 'pay_method', 'action', 'call_type'].filter(k => ex && !empty(ex[k]) && !empty(r[k]) && r[k] !== ex[k]
+  const was = ['sales', 'material', 'pay_method', 'action', 'call_type'].filter(k => ex && !empty(ex[k]) && (k === 'call_type' ? ![undefined, ex[k]].includes(callNow(r, ex)) : !empty(r[k]) && r[k] !== ex[k])
     && !(k === 'pay_method' && r.pay_kept) && !(k === 'action' && batch.engine !== 'claude' && sameRemark(ex.action, r.action)))
     .map(k => `${LABELS[k]} ${MONEY.has(k) ? num(ex[k]) || '0' : esc(ex[k])}`);
   const oddVat = r.sales != null && r.vat != null && Math.abs(r.vat - Math.round(r.sales / 10)) > 1;
@@ -2065,14 +2078,14 @@ async function commitBatch() {
       for (const x of all) incoming[x] = null;
     }
     if (r.pay_kept) incoming.pay_method = null; // 결제 칸이 안 보인 사진 → 저장된 결제 유지
-    const callSet = r.call_type_manual || !!r.call_type;
+    const call = callNow(r, ex);
     let rec;
     // 완료내역에서 먼저 저장된 조치와 같은 글이면 저장된 쪽을 지킴 (이 화면에서 직접 고친 값은 그대로 반영)
     if (ex && batch.engine !== 'claude' && r.action === (r.action_read ?? r.action) && sameRemark(ex.action, r.action)) incoming.action = null;
     if (ex) { rec = merge(ex, incoming); merged++; }
     else { rec = { ...incoming, created_at: now }; created++; }
     if (incoming.pay_method) { if (r.pay_guess) rec.pay_guess = true; else delete rec.pay_guess; }
-    if (callSet) rec.call_type = r.call_type || null;
+    if (call !== undefined) { rec.call_type = call; rec.call_t = r.call_type_manual ? Date.now() : batch.shot.t; }
     if (incoming.amount != null) rec.amount_src = 'settle'; // 정산 금액 표시 — 접수·결제 화면 금액으로 덮지 않음
     // 정산 확인일 (사용자 결정 2026.12.21): 지난정산 화면에 이 오더가 처음 보인 사진의 촬영일. 실적월은 이 날짜로 정함.
     // 나중에 다시 찍어도 더 이른 날짜를 유지 (지난정산은 15일 동안 계속 보이므로). 방문일보다 앞설 수는 없음
