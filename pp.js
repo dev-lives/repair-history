@@ -7,7 +7,7 @@ const WAIT = 20000;
 let ready = null, limit = null;
 
 // 여러 장을 몇 장씩 동시에 읽을지. 메모리를 1.5배쯤 쓰므로 램 8GB 이상인 안드로이드 폰만 2
-// (노트9도 8GB 모델이면 2. 6GB 모델은 크롬이 32비트일 수 있어 쓸 수 있는 메모리가 훨씬 적으므로 1)
+// (노트9도 8GB 모델이면 2. 6GB 노트9는 실제로 재 보니 두 장씩 12장 331초(장당 28초), 한 장씩 장당 31초 이하라 이득이 작아 1)
 // 시험용: 앱 주소 뒤에 ?lanes=2(두 장씩)나 ?lanes=1(한 장씩)을 붙여 한 번 열면 그 폰만 그렇게 읽고 걸린 시간을 보임. ?lanes=0이면 원래대로
 const asked = new URLSearchParams(location.search).get('lanes');
 try { if (/^[12]$/.test(asked)) { localStorage.testLanes = asked; delete localStorage.laneCut; } else if (asked !== null) delete localStorage.testLanes; } catch { /* 저장 공간 부족 */ }

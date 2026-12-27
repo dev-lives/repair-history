@@ -578,9 +578,22 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   // 오더내역 탭: 머리줄 아래 오른쪽 끝 칸에서 이 오더(코드 뒤 4자리) 줄의 금액만 줄에 맞춰 잘라 여러 번 읽음
   if (rl?.order && hi && result.order_no) {
     const W = rl.W, code = result.order_no.slice(-4);
-    for (const l of inkLines(canvas, { x0: rl.L + W * 0.76, x1: rl.L + W * 0.995, y0: rl.top + W * 0.012, y1: rl.top + W * 0.4 }, W)) {
-      const cy = (l.y0 + l.y1) / 2;
-      if (!lines.some(t => { const y = (t.bbox.y0 + t.bbox.y1) / 2; return y > cy - W * 0.075 && y < cy + W * 0.03 && t.text.replace(/\s/g, '').match(/\d{4,}/g)?.some(d => d.includes(code)); })) continue;
+    const near = (y, l) => { const cy = (l.y0 + l.y1) / 2; return y > cy - W * 0.075 && y < cy + W * 0.03; };
+    const rows = inkLines(canvas, { x0: rl.L + W * 0.76, x1: rl.L + W * 0.995, y0: rl.top + W * 0.012, y1: rl.top + W * 0.4 }, W);
+    let own = rows.find(l => lines.some(t => near((t.bbox.y0 + t.bbox.y1) / 2, l) && t.text.replace(/\s/g, '').match(/\d{4,}/g)?.some(d => d.includes(code))));
+    // 코드 뒤에 ⓟⓒ가 붙으면 전체 읽기에서 코드가 자주 깨져 금액을 빈칸으로 두었음 → 그 줄의 앞부분만 새 모델로 다시 읽어 코드가 맞을 때만 씀
+    if (!own && result.amount == null) {
+      const starts = inkLines(canvas, { x0: rl.L + W * 0.19, x1: rl.L + W * 0.66, y0: rl.top + W * 0.004, y1: rl.top + W * 0.4 }, W);
+      for (const l of rows) {
+        for (const t of starts.filter(t => near((t.y0 + t.y1) / 2, l))) {
+          const p = await ppRead(cut({ x0: t.x0 - 8, x1: t.x1 + 8, y0: t.y0 - 6, y1: t.y1 + 6 }, 60 / (W * 0.034)), { inset: PAD }).catch(() => null);
+          if (p && new RegExp('^(?:\\d[^\\d가-힣]{1,2})?' + code + '(?=\\D|\\d\\d[:：;.])').test(p.best.replace(/\s/g, ''))) { own = l; break; }
+        }
+        if (own) break;
+      }
+    }
+    if (own) {
+      const l = own;
       const got = [], q = { x0: l.x0 - 8, x1: Math.min(rl.L + W * 0.995, l.x1 + 6), y0: l.y0 - 8, y1: l.y1 + 8 };
       for (const target of [44, 56, 36]) {
         await worker.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '0', tessedit_char_whitelist: '0123456789,\\₩W' });
@@ -594,11 +607,10 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       const fit = v => { const t = fitDigits(v, digits); return t === v || raw.includes(t) || (v !== first && raw.filter(x => x === v).length < 3) ? t : v; };
       got.forEach((v, i) => { got[i] = fit(v); }); result.amount = fit(result.amount);
       const best = got.find((v, i) => v != null && got.indexOf(v) !== i) ?? null;
-      if (best == null && pm != null && result.amount == null) { result.amount = pm; result.unsure.push('amount'); }
+      if (best == null && pm != null && result.amount == null) { result.amount = fit(pm); /* ₩를 4로 읽은 488,000 → 88,000 */ result.unsure.push('amount'); }
       if (best != null) { if (result.amount != null && result.amount !== best && !result.unsure.includes('amount')) result.unsure.push('amount'); result.amount = best; if (got.every(v => v === best)) result.unsure = result.unsure.filter(k => k !== 'amount'); }
       // 앞 글자를 떼어서만 나온 값이거나 자릿수가 폭과 다르면 확인할 칸으로
       if (result.amount != null && (!raw.includes(result.amount) || (digits && String(result.amount).length !== digits)) && !result.unsure.includes('amount')) result.unsure.push('amount');
-      break;
     }
   }
 
@@ -1296,13 +1308,23 @@ function darkBand(canvas, y0, h) {
   return null;
 }
 
+// '비 고 내 역'처럼 한 글자씩 떨어져 읽힌 탭 이름을 한 낱말로 이음 (탭 줄을 못 찾아 금액을 안 읽던 문제)
+function joinedTabs(l) {
+  const at = [], text = l.words.map(w => { const t = w.text.replace(/\s/g, ''); for (let i = 0; i < t.length; i++) at.push(w); return t; }).join('');
+  return [...text.matchAll(/(?:오더|비고|완료|상담|SMS)내역/g)].map(m => {
+    const a = at[m.index].bbox, b = at[m.index + m[0].length - 1].bbox;
+    return { text: m[0], bbox: { x0: a.x0, x1: b.x1, y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) } };
+  });
+}
+
 // 접수 화면 아래 '비고내역' 표의 자리 찾기 (기사들이 직접 적은 글)
 //  - 탭 줄(오더내역 비고내역 완료내역 SMS내역 상담내역)에서 비고내역만 파랗게(어둡게) 켜져 있을 때만
 //  - 그 아래 남색 머리줄(접수번호 | 비고) 다음부터, 글자가 있는 줄을 하나씩 찾음. 크게 빈 곳(또는 다음 남색 줄)이 나오면 표 끝
 // 반환: { active, lines:[{y0,y1}], x0, split, x1, W } (split = 접수번호 칸과 비고 칸의 경계) / 탭 줄을 못 찾으면 null
 function remarkLayout(canvas, lines, full) {
-  const tab = lines.map(l => ({ l, ws: l.words.filter(w => /내\s*역$|^(오더|비고|완료|상담|SMS)/.test(w.text)) }))
-    .filter(t => /(비\s*고|완\s*료|상\s*담|오\s*더)\s*내\s*역/.test(t.l.text) && t.ws.length >= 2).pop();
+  const isTab = t => /(비\s*고|완\s*료|상\s*담|오\s*더)\s*내\s*역/.test(t.l.text) && t.ws.length >= 2;
+  const tab = lines.map(l => ({ l, ws: l.words.filter(w => /내\s*역$|^(오더|비고|완료|상담|SMS)/.test(w.text)) })).filter(isTab).pop()
+    || (full && lines.map(l => ({ l, ws: joinedTabs(l) })).filter(isTab).pop()); // 못 편 사진은 이 글자들로 폭을 재므로 쓰지 않음
   if (!tab) return null;
   const w = canvas.width, H = canvas.height, d = canvas.getContext('2d').getImageData(0, 0, w, H).data;
   const ws = tab.ws, med = a => [...a].sort((p, q) => p - q)[a.length >> 1];

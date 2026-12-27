@@ -16,7 +16,7 @@ import * as pp from './pp.js'; // 배포 직후 옛 pp.js가 와도 켜지게 �
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-18'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-19'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -1320,7 +1320,9 @@ function pendingSettle(all) {
 let pendingMode = false, checkMode = false; // 홈 목록을 정산에 안 나온 오더 / 확인할 기록만 보기
 $('#checkNudge').onclick = () => { checkMode = !checkMode; pendingMode = false; refreshHome(); };
 
+let homeTurn = 0;
 async function refreshHome(typing = false) {
+  const turn = ++homeTurn, stale = () => turn !== homeTurn; // 빨리 이어 치면 먼저 시작한 검색이 늦게 끝나 새 결과를 덮는 것을 막음
   refreshEarn();
   refreshBackupNudge();
   refreshPendingNudge();
@@ -1330,12 +1332,14 @@ async function refreshHome(typing = false) {
   if (qa.length >= 2 && !v) {
     list = (await allRecords()).filter(r => [r.address, r.tech_address].some(a => String(a || '').replace(/\s/g, '').includes(qa)))
       .sort((x, y) => _rt(y) - _rt(x));
+    if (stale()) return;
     $('#homeFilter').hidden = true;
     $('#resultTitle').textContent = list.length ? `주소 '${$('#qAddr').value.trim()}' · ${list.length}건 (최근 순)` : `주소 '${$('#qAddr').value.trim()}' 기록 없음`;
     $('#results').innerHTML = list.map(itemHTML).join('');
     return;
   }
   const checks = (await allRecords()).filter(r => r.check), nudge = $('#checkNudge');
+  if (stale()) return;
   nudge.hidden = !checks.length; if (!checks.length) checkMode = false;
   nudge.textContent = checkMode ? '모든 기록 보기' : `🟡 확인할 기록 ${checks.length}건 ›`;
   if (checkMode && v.length !== 4 && v.length !== 6) {
@@ -1346,6 +1350,7 @@ async function refreshHome(typing = false) {
   }
   if (pendingMode && v.length !== 4 && v.length !== 6) {
     list = pendingSettle(await allRecords());
+    if (stale()) return;
     title = list.length ? `정산에 아직 안 나온 오더 ${list.length}건` : '정산에 안 나온 오더가 없어요.';
     $('#homeFilter').hidden = true;
     $('#resultTitle').textContent = title;
@@ -1354,17 +1359,20 @@ async function refreshHome(typing = false) {
   }
   if (v.length === 4) {
     list = await searchByLast4(v);
+    if (stale()) return;
     title = list.length ? `전화 뒤 ${v} · ${list.length}건` : `${v} 기록 없음 (접수번호는 6자리로 검색)`;
     // 키보드 내려서 결과 보이게. 접수번호 6자리를 이어서 치는 중일 수 있어 1초 기다림
     if (list.length && typing) blurTimer = setTimeout(() => { if (q.value === v) q.blur(); }, 1000);
   } else if (v.length === 6) {
     list = await searchByOrderNo(v);
+    if (stale()) return;
     title = list.length ? `접수번호 ${v}` : `접수번호 ${v} 기록 없음`;
     if (list.length) q.blur();
   } else {
     // 최근 기록: 이번 달 1일부터 지금까지. 기본은 미완료(접수)만, 체크하면 완료·취소도
     const now = new Date(), from = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     const month = (await allRecords()).filter(r => recordTime(r) >= from);
+    if (stale()) return;
     const done = $('#showDone').checked, canceled = $('#showCanceled').checked;
     list = month.filter(r => r.status === 'canceled' ? canceled : r.status === 'complete' ? done : true);
     const hidden = month.length - list.length;
