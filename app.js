@@ -16,7 +16,7 @@ import * as pp from './pp.js'; // 배포 직후 옛 pp.js가 와도 켜지게 �
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-17'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-18'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -29,7 +29,7 @@ if (MIXED && navigator.onLine && fresh.get() < 2) {
     window.stop(); // 못 열었으면 그만두고 그대로 켬 (쓰는 도중에 뒤늦게 다시 열리면 고른 사진이 사라짐)
   }
 }
-if (/[?&]r=/.test(location.search)) history.replaceState(history.state, '', location.pathname + location.hash); // 다시 연 화면: 주소를 원래대로
+if (/[?&](r|lanes)=/.test(location.search)) history.replaceState(history.state, '', location.pathname + location.hash); // 다시 연 화면: 주소를 원래대로
 const $ = s => document.querySelector(s) || (MIXED && /^#\w+$/.test(s) ? document.createElement('input') : null);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
 onFull(() => freeShots()); // 폰 공간이 모자라면 모은 사진을 지우고 기록을 넣음
@@ -471,6 +471,8 @@ function holdScreen() { // 읽는 동안 화면이 꺼져 멈추지 않게
 }
 function freeScreen() { const w = wake; wake = null; w?.then(l => l?.release()).catch(() => {}); }
 document.addEventListener('visibilitychange', holdScreen);
+let readFrom = 0, readSec = 0; // 시험용 시간 재기 (pp.js testLanes)
+const testNote = () => (pp.testLanes ? ` · 시험 ${lanes > 1 ? '두' : '한'} 장씩${readSec && !reading.size ? ` ${readSec}초` : ''}` : '');
 const laneMax = () => (pickEngine() === 'ocr' ? lanes : 1);
 function readMulti() {
   for (let k = 0; k < laneMax(); k++) if (!reading.has(k)) readLane(k);
@@ -478,6 +480,7 @@ function readMulti() {
 async function readLane(k) {
   const next = () => navigator.onLine && k < laneMax() && multi.find(x => x.state === 'wait' && !(k && x.solo));
   if (!next()) return;
+  if (!reading.size) readFrom = Date.now();
   reading.add(k); holdScreen(); if (k) laneCut(laneCut() + 1);
   try {
     for (let it; (it = next());) {
@@ -492,7 +495,7 @@ async function readLane(k) {
     reading.delete(k); if (k) laneCut(0);
     if (k) ocrModule(k).then(m => { if (!reading.has(k)) m.closeOcr?.(); }).catch(() => {});
     readMulti(); // 이 줄이 끝나는 사이 더해졌거나 되돌려 놓은 사진
-    if (!reading.size) freeScreen();
+    if (!reading.size) { freeScreen(); readSec = Math.round((Date.now() - readFrom) / 1000); if (pp.testLanes) drawMulti(); }
   }
 }
 addEventListener('online', () => { if (!$('#viewMulti').hidden) loadPending(); else readMulti(); });
@@ -562,7 +565,7 @@ async function drawMulti() {
   await judgeAll();
   if ($('#viewMulti').hidden) return;
   const left = multi.filter(it => it.state !== 'done').length, ok = multi.filter(ready).length, b = $('#btnMultiSave');
-  $('#multiCount').textContent = `사진 ${multi.length}장${left ? ` · 읽는 중 ${multi.length - left + 1}/${multi.length}` : ''}`;
+  $('#multiCount').textContent = `사진 ${multi.length}장${left ? ` · 읽는 중 ${multi.length - left + 1}/${multi.length}` : ''}${testNote()}`;
   b.textContent = ok ? `${ok}장 저장` : '저장'; b.disabled = !ok;
   // 아직 저장 전인 접수 사진이 목록에 같이 있는 정산 줄
   const nos = new Set(multi.filter(it => it.view && !isSettle(it)).map(it => it.view.no));
@@ -2553,7 +2556,7 @@ function renderInstallGuide() {
 
 // 앱으로 설치되지 않은 상태면 홈 위쪽에 설치 안내 띠 (닫기 없이 항상, 설치하면 사라짐)
 if (!isStandalone() && !isInApp) $('#installBanner').hidden = false;
-$('#appVersion').textContent = `앱 버전 ${APP_VERSION}`;
+$('#appVersion').textContent = `앱 버전 ${APP_VERSION}${pp.testLanes ? ` · 시험 ${pp.testLanes > 1 ? '두' : '한'} 장씩 읽기` : ''}`;
 renderInstallGuide();
 
 // 카카오톡·네이버 등 앱 안의 브라우저는 저장 공간이 크롬과 따로라서 기록이 안 보이거나 사라질 수 있음
