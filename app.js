@@ -12,10 +12,11 @@ import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending, keepRead, pendingFile } from './pending.js';
 import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent as markShotsSent, bundle, freeShots } from './shots.js';
+import * as pp from './pp.js'; // 배포 직후 옛 pp.js가 와도 켜지게 이름을 짚어 불러오지 않음
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-15'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-16'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -237,7 +238,7 @@ $('#fileCamera').addEventListener('change', async e => {
   if (why && await askRetake(why, m, tip)) return $('#fileCamera').click();
   keepCopy(file);
   // 목록을 보는 중이면 목록에 더하고, 아니면 읽지 않고 모아 둠: 업무폰 화면을 넘기며 이어 찍은 뒤 한꺼번에 읽음 (사용자 요청 2026.12.27)
-  if (reader || !$('#viewMulti').hidden) return openMulti([file]);
+  if (reading.size || !$('#viewMulti').hidden) return openMulti([file]);
   putTray([file], true);
 });
 // 설정에서 켠 경우에만: 찍은 원본을 다운로드 폴더에 남김 (웹 앱은 갤러리 폴더에 바로 못 넣음). 다시 찍기로 버린 사진과 불러온 사진은 안 남김
@@ -331,7 +332,7 @@ $('#btnTrayRead').onclick = async () => {
   const files = tray.map(t => t.file).sort((x, y) => (x.lastModified || 0) - (y.lastModified || 0));
   await closeTray();
   if (!navigator.onLine) return keepForLater(files);
-  if (files.length === 1 && !reader) return readOne(files[0], trayCam);
+  if (files.length === 1 && !reading.size) return readOne(files[0], trayCam);
   if (needKey()) return holdShots(files);
   // 이미 저장한 사진은 한 번만 묻고 뺌
   busy(true, '사진 확인 중…');
@@ -370,7 +371,7 @@ $('#pendingNudge').onclick = async () => {
   if (b.disabled) return;
   b.disabled = true; // 두 번 눌러도 한 번만
   const files = await pendingFiles().finally(() => { b.disabled = false; });
-  if (files.length > 1 || files[0]?._read || multi.length || reader) return openMulti();
+  if (files.length > 1 || files[0]?._read || multi.length || reading.size) return openMulti();
   if (!files.length) return refreshPendingNudge();
   await readOne(files[0]);
 };
@@ -457,21 +458,40 @@ async function openMulti(files) {
   if ($('#viewMulti').hidden) await go('viewMulti');
 }
 
-let reader = null; // 읽는 중이면 끝날 때 풀리는 약속. 한 장씩 차례로 (메모리)
+// 무료 OCR은 폰에 따라 두 장씩(pp.js lanes), Claude는 한 장씩 읽음. reading: 지금 읽고 있는 줄 번호들
+const reading = new Set();
+let lanes = 1, laneFails = 0; pp.lanes?.then(n => { lanes = n; });
+let wake = null; // 화면 꺼짐 막기 (요청한 약속). 여러 줄이 같이 써도 하나만
+function holdScreen() { // 읽는 동안 화면이 꺼져 멈추지 않게
+  if (!reading.size || wake || !navigator.wakeLock || document.visibilityState !== 'visible') return;
+  const drop = () => { if (wake === mine) wake = null; }; // 다른 앱에 다녀오면 풀림 → 돌아왔을 때 다시 요청
+  const mine = wake = navigator.wakeLock.request('screen').then(l => { l.addEventListener('release', drop); return l; }).catch(drop);
+}
+function freeScreen() { const w = wake; wake = null; w?.then(l => l?.release()).catch(() => {}); }
+document.addEventListener('visibilitychange', holdScreen);
+const laneMax = () => (pickEngine() === 'ocr' ? lanes : 1);
 function readMulti() {
-  if (reader || !multi.some(it => it.state === 'wait')) return;
-  reader = (async () => {
-    const lock = await navigator.wakeLock?.request('screen').catch(() => null); // 읽는 동안 화면이 꺼져 멈추지 않게
-    try {
-      for (let it; navigator.onLine && (it = multi.find(x => x.state === 'wait'));) {
-        it.state = 'reading'; drawMulti();
-        const res = await readPhoto(await photoFile(it), () => {}, false).catch(error => ({ error }));
-        if (!navigator.onLine && (res.error || res.used === 'ocr-fallback')) { it.state = 'wait'; break; } // 끊겨서 못 읽은 것은 연결되면 다시
-        if (!it.again && (res.error ? failReason(res.error) : res.extracted.claude_fail) === '인터넷 연결') { it.again = true; it.state = 'wait'; await new Promise(r => setTimeout(r, 3000)); continue; } // 신호가 잠깐 나빴으면 한 번 더
-        await finishRead(it, res);
-      }
-    } finally { reader = null; lock?.release().catch(() => {}); }
-  })();
+  for (let k = 0; k < laneMax(); k++) if (!reading.has(k)) readLane(k);
+}
+async function readLane(k) {
+  const next = () => navigator.onLine && k < laneMax() && multi.find(x => x.state === 'wait' && !(k && x.solo));
+  if (!next()) return;
+  reading.add(k); holdScreen();
+  try {
+    for (let it; (it = next());) {
+      it.state = 'reading'; drawMulti();
+      const res = await readPhoto(await photoFile(it), () => {}, false, undefined, k).catch(error => ({ error }));
+      if (k && res.error && navigator.onLine) { it.solo = true; it.state = 'wait'; if (++laneFails > 1) lanes = 1; continue; } // 둘째 줄이 못 읽은 사진은 첫 줄이 다시 읽음. 두 번 그러면(메모리 부족 등) 앱을 다시 열 때까지 한 장씩
+      if (!navigator.onLine && (res.error || res.used === 'ocr-fallback')) { it.state = 'wait'; break; } // 끊겨서 못 읽은 것은 연결되면 다시
+      if (!it.again && (res.error ? failReason(res.error) : res.extracted.claude_fail) === '인터넷 연결') { it.again = true; it.state = 'wait'; await new Promise(r => setTimeout(r, 3000)); continue; } // 신호가 잠깐 나빴으면 한 번 더
+      await finishRead(it, res);
+    }
+  } finally {
+    reading.delete(k);
+    if (k) ocrModule(k).then(m => { if (!reading.has(k)) m.closeOcr?.(); }).catch(() => {});
+    readMulti(); // 이 줄이 끝나는 사이 더해졌거나 되돌려 놓은 사진
+    if (!reading.size) freeScreen();
+  }
 }
 addEventListener('online', () => { if (!$('#viewMulti').hidden) loadPending(); else readMulti(); });
 async function finishRead(it, res) {
@@ -644,8 +664,10 @@ const ocrText = m => (/loading|initializ/.test(m.status) ? 'OCR 준비 중…\n(
   : m.status === 'detail' ? '글자가 작아서 더 자세히 읽는 중…\n(몇 초 더 걸려요)'
   : m.status === 'recognizing text' && !/자세히/.test($('#busyText').textContent) ? `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%` : null);
 
-async function runOcr(file, say) {
-  const { extractOcr } = await import('./ocr.js'); // OCR을 쓸 때만 불러옴
+// 둘째 줄은 주소를 달리해 ocr.js를 한 벌 더 불러옴 (읽는 중인 값을 모듈 안에 두므로 한 벌로는 두 장을 같이 못 읽음. pp.js는 같이 씀)
+const ocrModule = lane => import(lane ? `./ocr.js?v=${APP_VERSION}&lane=${lane}` : './ocr.js'); // OCR을 쓸 때만 불러옴
+async function runOcr(file, say, lane = 0) {
+  const { extractOcr } = await ocrModule(lane);
   return extractOcr(file, m => { const t = ocrText(m); if (t) say(t); });
 }
 
@@ -694,7 +716,7 @@ function noteBand({ extracted, shot }) {
 
 // 사진 한 장 읽기 (화면은 건드리지 않음). say: 진행 문구, preview: 확인 화면에 보일 사진도 만듦
 // 반환: { extracted, error, used 쓴 엔진, blob, shot 찍은 날, key, info }
-async function readPhoto(file, say, preview = true, key = undefined) {
+async function readPhoto(file, say, preview = true, key = undefined, lane = 0) {
   const engine = pickEngine();
   key ??= await photoKey(file);
   const shot = await shotDate(file); // 정산 화면이면 이 날짜로 실적월을 정함
@@ -704,12 +726,12 @@ async function readPhoto(file, say, preview = true, key = undefined) {
   let error = null;
   let used = engine;
   try {
-    extracted = engine === 'claude' ? await extract(blob, settings, blob.cropped ? () => prepareImage(file, 0.9, true) : null) : await runOcr(file, say);
+    extracted = engine === 'claude' ? await extract(blob, settings, blob.cropped ? () => prepareImage(file, 0.9, true) : null) : await runOcr(file, say, lane);
   } catch (err) {
     error = err;
     // 자동 모드에서 Claude가 실패하면(인터넷·키 문제 등) 무료 OCR로 한 번 더
     if (engine === 'claude' && settings.engine === 'auto') {
-      try { extracted = await runOcr(file, say); used = 'ocr-fallback'; extracted.claude_fail = failReason(err); error = null; } catch {}
+      try { extracted = await runOcr(file, say, lane); used = 'ocr-fallback'; extracted.claude_fail = failReason(err); error = null; } catch {}
     }
   }
   // 내가 전에 고친 글자 기억 적용 (무료 OCR만): 같은 글자를 또 틀리면 자동으로 고침

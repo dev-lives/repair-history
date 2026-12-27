@@ -6,11 +6,19 @@ const H = 48; // 모델이 받는 줄 높이
 const WAIT = 20000;
 let ready = null, limit = null;
 
+// 여러 장을 몇 장씩 동시에 읽을지. 메모리를 1.5배쯤 쓰므로 램 8GB 이상이고 안드로이드 12 이상인 폰만 2 (노트9는 안드로이드 10이라 1)
+export const lanes = (async () => {
+  if (globalThis.__lanes) return globalThis.__lanes; // 시험용
+  const d = navigator.userAgentData;
+  if (d?.platform !== 'Android' || !(navigator.deviceMemory >= 8)) return 1;
+  return parseInt((await d.getHighEntropyValues(['platformVersion'])).platformVersion) >= 12 ? 2 : 1;
+})().catch(() => 1);
+
 export function getPP() {
   if (!ready) {
     const make = (async () => {
       const ort = await import(BASE + 'ort.wasm.min.mjs');
-      ort.env.wasm.numThreads = 1; ort.env.wasm.wasmPaths = BASE;
+      ort.env.wasm.numThreads = 1; ort.env.wasm.proxy = await lanes > 1; /* 동시에 읽을 때는 따로 돌려야 서로 기다리지 않음 */ ort.env.wasm.wasmPaths = BASE;
       const [gz, dict] = await Promise.all([fetch(BASE + 'korean_rec.onnx.gz'), fetch(BASE + 'chars.txt')]);
       if (!gz.ok || !dict.ok) throw new Error('인식 모델을 받지 못했어요');
       let buf = new Uint8Array(await gz.arrayBuffer());
@@ -42,6 +50,8 @@ function toInput(src, inset, { trim = 0, wide = 1, gamma = 1 } = {}) {
   for (let i = 0; i < n; i++) { const g = (d[i * 4] / 255) ** gamma * 2 - 1; f[i] = f[i + n] = f[i + n * 2] = g; }
   return { f, w, side: side * k * wide };
 }
+// 답이 없는지 20초 봄. 앱이 멈춰 있던 시간을 세지 않게 둘로 나눔
+const tooLong = async () => { for (let i = 0; i < 2; i++) await new Promise(r => setTimeout(r, 10000)); return null; };
 const VIEWS = [{ wide: 1.15 }, { trim: 0.09 }, { trim: -0.1, gamma: 1.6 }];
 
 // 한 줄을 조금씩 다르게 세 번 읽음. 반환: { texts, best, score(text) } (score = 이 글자열일 로그 확률의 평균)
@@ -50,7 +60,9 @@ export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near 
   const { ort, session, chars, index } = pp, allow = only && [0, ...[...only].map(c => index.get(c)).filter(Boolean)], runs = [];
   for (const o of views) {
     const { f, w, side } = toInput(src, inset, o);
-    const out = await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, w]) });
+    const run = session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, w]) });
+    const out = await (ort.env.wasm.proxy ? Promise.race([run, tooLong()]) : run);
+    if (!out) { ready = Promise.resolve(null); return null; } // 따로 도는 일꾼이 죽음 → 앱을 다시 열 때까지 Tesseract만으로
     const t = out[session.outputNames[0]], [, T, N] = t.dims, p = t.data;
     let text = '', last = 0; const conf = [], xs = [], alts = []; // xs: 글자의 가로 자리 (그림 폭을 1로)
     for (let i = 0; i < T; i++) {

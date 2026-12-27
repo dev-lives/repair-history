@@ -18,7 +18,7 @@
 기사 실적 정보(목표금액, 순위, 기사수입금, 합산결과)는 저장하지 않습니다. 화면 위쪽의 총액과 단가는 회사가 센 오더 수를 구하는 데만 쓰고, 달마다 오더 수만 남깁니다.
 
 ## 인식 방식
-- **무료 OCR**: 폰 안에서 Tesseract.js(한국어)와 PaddleOCR 한국어 모델 두 엔진으로 읽어 서로 맞춰 봅니다. 키나 비용이 필요 없습니다. 엔진은 `vendor/tesseract/`, `vendor/paddle/`에 들어 있고, 처음 한 번 받아 폰에 저장합니다(PaddleOCR 쪽 약 12MB). 새 엔진을 못 받으면 Tesseract만으로 읽습니다.
+- **무료 OCR**: 폰 안에서 Tesseract.js(한국어)와 PaddleOCR 한국어 모델 두 엔진으로 읽어 서로 맞춰 봅니다. 키나 비용이 필요 없습니다. 엔진은 `vendor/tesseract7/`, `vendor/tesseract/`(언어 데이터), `vendor/paddle/`에 들어 있고, 처음 한 번 받아 폰에 저장합니다(PaddleOCR 쪽 약 12MB). 새 엔진을 못 받으면 Tesseract만으로 읽습니다.
 - **Claude API**: 설정에 API 키를 넣으면 사용합니다. 더 정확하지만 유료입니다. 설정에 이번 달 장수와 어림 금액이 나옵니다(`usage.js`).
 
 ## 데이터
@@ -34,6 +34,6 @@
 - 고칠 때마다 `app.js`의 `APP_VERSION`을 올리면 설정 화면 맨 아래에서 폰의 버전을 확인할 수 있습니다.
 
 ## 라이선스
-- `vendor/tesseract/`: Tesseract.js, Apache-2.0 (`vendor/tesseract/LICENSE-tesseract.js.md`)
+- `vendor/tesseract7/`: Tesseract.js 7.0.0, Apache-2.0 (`vendor/tesseract7/LICENSE-tesseract.js.md`). `vendor/tesseract/`에는 언어 데이터만 있음
 - `vendor/paddle/korean_rec.onnx.gz`, `chars.txt`: PaddleOCR korean_PP-OCRv5_mobile_rec를 ONNX로 바꾼 것, Apache-2.0 (`vendor/paddle/LICENSE-paddleocr.txt`)
 - `vendor/paddle/ort*`: ONNX Runtime Web 1.31.1, MIT (`vendor/paddle/LICENSE-onnxruntime.txt`)

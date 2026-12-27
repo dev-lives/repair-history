@@ -13,9 +13,16 @@ import { rectifyScreen } from './rectify.js';
 import { companyCount } from './band.js';
 
 const BASE = new URL('./vendor/tesseract/', import.meta.url).href;
+// 엔진(Tesseract.js 7)은 언어 데이터와 다른 폴더에 둠 (서비스워커가 주소로 저장하므로, 판을 올릴 때 폴더 이름을 바꿔야 폰에서 바뀜)
+const CORE = new URL('./vendor/tesseract7/', import.meta.url).href;
+// 가장 빠른 relaxedsimd 엔진은 빠른 한글(정수 모델)에만 씀. 정밀 한글·영어(실수 모델)는 그 엔진에서 멈춤(tesseract.js 이슈 1080) → simd로 고정
+const FLOAT = CORE + 'core/tesseract-core-simd-lstm.wasm.js';
 // 기본은 한글 전용 (전체를 한글+영어로 읽으면 시험에서 더 틀리고 2~3배 느렸음).
 // 주소에 영어가 섞인 흔적이 있을 때만 그 칸을 한글+영어로 한 번 더 읽음
 const LANGS = (typeof window !== 'undefined' && window.__ocrLangs) || 'kor';
+// 두 장을 같이 읽을 때의 둘째 줄이면, 일꾼을 못 만든 채(메모리 부족 등) 덜 정확하게 읽느니 실패로 알려 첫 줄이 다시 읽게 함
+const LANE = new URL(import.meta.url).searchParams.get('lane');
+let short = false;
 let latinWorkerPromise = null;
 let workerPromise = null;
 let statusCb = null;
@@ -36,19 +43,19 @@ let bestWorkerPromise = null;
 function getBestWorker() {
   if (!bestWorkerPromise) {
     bestWorkerPromise = getWorker().then(() => window.Tesseract.createWorker('kor', 1, {
-      workerPath: BASE + 'worker.min.js', corePath: BASE + 'core', langPath: BASE + 'lang2', cachePath: 'best',
+      workerPath: CORE + 'worker.min.js', corePath: FLOAT, langPath: BASE + 'lang2', cachePath: 'best',
       workerBlobURL: false, gzip: true, logger: m => statusCb?.(m),
-    })).catch(err => { bestWorkerPromise = null; throw err; });
+    })).catch(err => { bestWorkerPromise = null; short = true; throw err; });
   }
   return bestWorkerPromise;
 }
 function getWorker() {
   if (!workerPromise) {
     workerPromise = (async () => {
-      if (!window.Tesseract) await loadScript(BASE + 'tesseract.min.js');
+      if (!window.Tesseract) await loadScript(CORE + 'tesseract.min.js');
       return window.Tesseract.createWorker(LANGS, 1 /* LSTM */, {
-        workerPath: BASE + 'worker.min.js',
-        corePath: BASE + 'core',
+        workerPath: CORE + 'worker.min.js',
+        corePath: CORE + 'core',
         langPath: BASE + 'lang',
         workerBlobURL: false, // 같은 주소에서 받아야 서비스워커 캐시로 오프라인 동작
         gzip: true,
@@ -64,11 +71,11 @@ function getWorker() {
 function getLatinWorker() {
   if (!latinWorkerPromise) {
     const make = getWorker().then(() => window.Tesseract.createWorker('kor+eng', 1, {
-      workerPath: BASE + 'worker.min.js', corePath: BASE + 'core', langPath: BASE + 'lang',
+      workerPath: CORE + 'worker.min.js', corePath: FLOAT, langPath: BASE + 'lang',
       workerBlobURL: false, gzip: true,
     }));
     const limit = new Promise((_, rej) => setTimeout(() => rej(new Error('영어 OCR 준비 시간 초과')), 30000));
-    latinWorkerPromise = Promise.race([make, limit]).catch(err => { latinWorkerPromise = null; throw err; });
+    latinWorkerPromise = Promise.race([make, limit]).catch(err => { latinWorkerPromise = null; short = true; throw err; });
   }
   return latinWorkerPromise;
 }
@@ -1127,7 +1134,14 @@ async function readRemarkLine(r, H, cut, worker, gaps, jamo = false, near = fals
 }
 let engWorkerPromise = null;
 function getEngWorker() {
-  return engWorkerPromise ||= getWorker().then(() => window.Tesseract.createWorker('eng', 1, { workerPath: BASE + 'worker.min.js', corePath: BASE + 'core', langPath: BASE + 'lang', workerBlobURL: false, gzip: true })).catch(err => { engWorkerPromise = null; throw err; });
+  return engWorkerPromise ||= getWorker().then(() => window.Tesseract.createWorker('eng', 1, { workerPath: CORE + 'worker.min.js', corePath: FLOAT, langPath: BASE + 'lang', workerBlobURL: false, gzip: true })).catch(err => { engWorkerPromise = null; short = true; throw err; });
+}
+
+// 글자 읽는 일꾼을 모두 끝내 메모리를 돌려줌 (다음에 읽을 때 다시 만듦). 읽는 중에 부르지 말 것
+export function closeOcr() {
+  const all = [workerPromise, bestWorkerPromise, latinWorkerPromise, engWorkerPromise];
+  workerPromise = bestWorkerPromise = latinWorkerPromise = engWorkerPromise = null;
+  for (const p of all) p?.then(w => w.terminate()).catch(() => {});
 }
 
 // 읽은 결과가 얼마나 채워졌는지 (다시 읽을지, 어느 쪽을 쓸지 판단용)
@@ -1534,6 +1548,7 @@ export async function extractOcr(file, onStatus) {
         else best = readable(best) ? fillFrom(best, r) : (score(r) > score(best) ? r : best);
       }
       if (readable(best)) try { best.band = await readBand(bandHi); } catch (e) { console.warn('band', e); }
+      if (LANE && short) { short = false; throw new Error('OCR 일꾼을 만들지 못했어요'); }
       return dropJunkAddress(best);
     } finally {
       bmp.close?.(); extra.forEach(b => b.close?.());
