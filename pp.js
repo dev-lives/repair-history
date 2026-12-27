@@ -6,13 +6,9 @@ const H = 48; // 모델이 받는 줄 높이
 const WAIT = 20000;
 let ready = null, limit = null;
 
-// 여러 장을 몇 장씩 동시에 읽을지. 메모리를 1.5배쯤 쓰므로 램 8GB 이상이고 안드로이드 12 이상인 폰만 2 (노트9는 안드로이드 10이라 1)
-export const lanes = (async () => {
-  if (globalThis.__lanes) return globalThis.__lanes; // 시험용
-  const d = navigator.userAgentData;
-  if (d?.platform !== 'Android' || !(navigator.deviceMemory >= 8)) return 1;
-  return parseInt((await d.getHighEntropyValues(['platformVersion'])).platformVersion) >= 12 ? 2 : 1;
-})().catch(() => 1);
+// 여러 장을 몇 장씩 동시에 읽을지. 메모리를 1.5배쯤 쓰므로 램 8GB 이상인 안드로이드 폰만 2
+// (노트9도 8GB 모델이면 2. 6GB 모델은 크롬이 32비트일 수 있어 쓸 수 있는 메모리가 훨씬 적으므로 1)
+export const lanes = Promise.resolve(globalThis.__lanes /* 시험용 */ || (navigator.userAgentData?.platform === 'Android' && navigator.deviceMemory >= 8 ? 2 : 1));
 
 export function getPP() {
   if (!ready) {

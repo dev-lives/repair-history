@@ -16,7 +16,7 @@ import * as pp from './pp.js'; // 배포 직후 옛 pp.js가 와도 켜지게 �
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-16'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-17'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -460,7 +460,9 @@ async function openMulti(files) {
 
 // 무료 OCR은 폰에 따라 두 장씩(pp.js lanes), Claude는 한 장씩 읽음. reading: 지금 읽고 있는 줄 번호들
 const reading = new Set();
-let lanes = 1, laneFails = 0; pp.lanes?.then(n => { lanes = n; });
+let lanes = 1, laneFails = 0; pp.lanes?.then(n => { lanes = laneCut() > 1 ? 1 : n; });
+// 두 장씩 읽다가 앱이 통째로 꺼진 횟수(메모리 부족일 수 있음). 이어서 두 번이면 다음 버전까지 한 장씩. 끝까지 읽으면 0으로
+const laneCut = n => { if (n !== undefined) try { localStorage.laneCut = `${APP_VERSION} ${n}`; } catch { /* 저장 공간 부족 */ } const [v, c] = (localStorage.laneCut || '').split(' '); return v === APP_VERSION ? +c : 0; };
 let wake = null; // 화면 꺼짐 막기 (요청한 약속). 여러 줄이 같이 써도 하나만
 function holdScreen() { // 읽는 동안 화면이 꺼져 멈추지 않게
   if (!reading.size || wake || !navigator.wakeLock || document.visibilityState !== 'visible') return;
@@ -476,7 +478,7 @@ function readMulti() {
 async function readLane(k) {
   const next = () => navigator.onLine && k < laneMax() && multi.find(x => x.state === 'wait' && !(k && x.solo));
   if (!next()) return;
-  reading.add(k); holdScreen();
+  reading.add(k); holdScreen(); if (k) laneCut(laneCut() + 1);
   try {
     for (let it; (it = next());) {
       it.state = 'reading'; drawMulti();
@@ -487,7 +489,7 @@ async function readLane(k) {
       await finishRead(it, res);
     }
   } finally {
-    reading.delete(k);
+    reading.delete(k); if (k) laneCut(0);
     if (k) ocrModule(k).then(m => { if (!reading.has(k)) m.closeOcr?.(); }).catch(() => {});
     readMulti(); // 이 줄이 끝나는 사이 더해졌거나 되돌려 놓은 사진
     if (!reading.size) freeScreen();
