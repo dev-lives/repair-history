@@ -5,7 +5,7 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
          looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
-         validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes } from './ocr-parse.js';
+         validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, usualAmount, amountDigits, fitDigits, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes } from './ocr-parse.js';
 import { getPP, ppRead, ppMerge, ppAgrees, nearReads } from './pp.js';
 
 import { splitAddress } from './juso.js';
@@ -521,6 +521,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   // 오더내역 금액: 그 칸만 크게 다시 읽음. 전체 읽기에서 이미 읽었으면 두 값을 비교해 다르면 노란 칸
   // (검수 2026.12.15: 484,000→4,000, 297,000→977,000이 표시 없이 저장됨)
   const first = result.amount;
+  let digits = null; // 금액 줄의 폭으로 본 자릿수
   result.amount = null;
   {
     const ar = orderAmountRect(lines, result.order_no, canvas.width, canvas.height);
@@ -576,14 +577,23 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       }
       if (window.__ocrDebug !== undefined) (window.__amt2 ||= []).push(got);
       const pm = moneyFromText(((await ppRead(cut(q, 60 / (W * 0.034)), { inset: PAD, only: '0123456789,' }).catch(() => null))?.best || '')); if (pm != null) got.push(pm);
+      digits = amountDigits((l.x1 - l.x0) / W);
+      const raw = [first, ...got];
+      // ₩까지 같이 읽은 값(first)이나 세 번 이상 같게 읽은 값은 떼지 않고 확인할 칸으로만 둠 (폭을 좁게 재도 맞는 금액이 안 바뀌게)
+      const fit = v => { const t = fitDigits(v, digits); return t === v || raw.includes(t) || (v !== first && raw.filter(x => x === v).length < 3) ? t : v; };
+      got.forEach((v, i) => { got[i] = fit(v); }); result.amount = fit(result.amount);
       const best = got.find((v, i) => v != null && got.indexOf(v) !== i) ?? null;
       if (best == null && pm != null && result.amount == null) { result.amount = pm; result.unsure.push('amount'); }
       if (best != null) { if (result.amount != null && result.amount !== best && !result.unsure.includes('amount')) result.unsure.push('amount'); result.amount = best; if (got.every(v => v === best)) result.unsure = result.unsure.filter(k => k !== 'amount'); }
+      // 앞 글자를 떼어서만 나온 값이거나 자릿수가 폭과 다르면 확인할 칸으로
+      if (result.amount != null && (!raw.includes(result.amount) || (digits && String(result.amount).length !== digits)) && !result.unsure.includes('amount')) result.unsure.push('amount');
       break;
     }
   }
 
   // ₩를 1로 읽은 금액 (₩33,000 → 133,000): 규칙에 안 맞고 앞의 1을 떼면 맞으면 떼고, 확인하게 노란 칸으로 둠
+  // 폭을 못 잰 화면에서 ₩ 없이 읽힌 150,000 같은 값은 ₩50,000일 수도 있어 확인할 칸으로만 둠
+  if (first == null && !digits && /^1[1-9]/.test(result.amount ?? '') && usualAmount(Number(String(result.amount).slice(1))) && !(result.unsure ||= []).includes('amount')) result.unsure.push('amount');
   const won = dropWon(result.amount);
   if (won !== result.amount) { result.amount = won; if (!(result.unsure ||= []).includes('amount')) result.unsure.push('amount'); }
 

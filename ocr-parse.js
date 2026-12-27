@@ -944,6 +944,10 @@ export function moneyFromText(text) {
 // 처리금액(매출+부가세 10%)은 보통 11,000 또는 10,000의 배수
 export const usualAmount = v => v >= 10000 && (v % 11000 === 0 || v % 10000 === 0);
 export const dropWon = v => { const s = String(v ?? ''), rest = Number(s.slice(1)); return /^1[1-9]/.test(s) && !usualAmount(v) && usualAmount(rest) ? rest : v; };
+// 오더내역 금액 줄의 폭(화면 폭 대비, ₩ 포함)으로 본 자릿수. 실제 사진 39장: 다섯 자리 0.117~0.121, 여섯 자리 0.135~0.142, 일곱 자리 0.165~0.169
+export const amountDigits = w => w < 0.105 || w > 0.185 ? null : w < 0.128 ? 5 : w < 0.153 ? 6 : 7;
+// ₩를 숫자로 읽어 한 자리가 늘어난 금액(₩50,000 → 150,000, ₩55,000 → 455,000)은 맨 앞 글자를 뗌
+export const fitDigits = (v, n) => { const s = String(v ?? ''), rest = Number(s.slice(1)); return n && s.length === n + 1 && s[1] !== '0' && plausibleAmount(rest) ? rest : v; };
 export const plausibleAmount = v => Number.isFinite(v) && v >= 1000 && v <= 20000000 && v % 1000 === 0;
 
 export function parseOrderScreen(lines) {
