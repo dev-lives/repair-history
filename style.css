@@ -416,3 +416,4 @@ body.saving main { flex: 1; min-width: 0; display: flex; flex-direction: column;
 .mcard .was, .mwhy { font-size: 14px; font-weight: 600; color: var(--warn); white-space: pre-line; overflow-wrap: anywhere; margin-top: 4px; }
 .mrow { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; } .mrow > span { display: block; } .mrow .b1 { display: flex; padding: 0; } .mrow .b1 b { font-size: 16px; } .mrow em, .mrow .off-tag { display: none; }
 @media (prefers-color-scheme: dark) { .mcard { --warn: #eab14f; } }
+.use { font-size: 18px; font-weight: 700; margin: 12px 0; }

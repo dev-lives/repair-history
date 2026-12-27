@@ -1,6 +1,7 @@
 import { dedupRoad, splitAddress } from './juso.js';
 import { blobToBase64 } from './image.js';
 import { companyCount } from './band.js';
+import { addUse, LOST } from './usage.js';
 
 const PROMPT = `이 이미지는 컴닥터 출장수리 업무폰 앱의 화면이다.
 휴대폰 화면 캡처이거나, 다른 폰 카메라로 찍은 화면을 반듯하게 편 사진이다(빛 반사, 모아레 무늬, 얼룩이 있을 수 있음).
@@ -90,8 +91,8 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 
 // 한 번 부름. 걸린 시간이 길면 끊음 (현장에서 인터넷이 끊기면 끝없이 기다리던 문제)
 const TIMEOUT_MS = 90000;
-async function callOnce(payload, apiKey, ms = TIMEOUT_MS) {
-  const ac = new AbortController(), timer = setTimeout(() => ac.abort(), globalThis.__aiTimeout || ms);
+async function callOnce(payload, apiKey, shot, ms = TIMEOUT_MS) {
+  const t0 = Date.now(), ac = new AbortController(), timer = setTimeout(() => ac.abort(), globalThis.__aiTimeout || ms);
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -108,9 +109,14 @@ async function callOnce(payload, apiKey, ms = TIMEOUT_MS) {
       const t = await res.text().catch(() => '');
       throw Object.assign(new Error(`API ${res.status} ${t.slice(0, 160)}`), { status: res.status, detail: t });
     }
-    return await res.json();
+    const json = await res.json();
+    if (json.usage) addUse(json.model || payload.model, json.usage, shot);
+    return json;
   } catch (e) {
-    if (e?.name === 'AbortError') throw new Error('시간 초과');
+    // 답을 못 받아도 요금은 나갈 수 있음. 바로 난 오류는 인터넷이 없어 못 보낸 것이라 안 셈
+    const cut = e?.name === 'AbortError';
+    if (cut || (!e?.status && Date.now() - t0 > 5000)) addUse(payload.model, LOST, shot);
+    if (cut) throw new Error('시간 초과');
     throw e;
   } finally { clearTimeout(timer); }
 }
@@ -122,10 +128,11 @@ const lacks = r => (r.screen_type === 'order' && KEYS.some(k => !r[k])) || r.scr
 // whole: 펴서 자른 사진을 보냈을 때, 자르지 않은 사진을 만드는 함수 (없으면 null).
 // 화면을 잘못 찾아 위아래가 잘렸을 때를 위해, 세 칸 가운데 못 읽은 것이 있을 때만 한 번 더 부름
 export async function extract(blob, settings, whole = null) {
-  const r = await ask(blob, settings);
+  const shot = {}; // 사용 금액을 셀 때 두 번 불러도 한 장으로
+  const r = await ask(blob, settings, { shot });
   if (!whole || !lacks(r)) return r;
   try {
-    const again = await ask(await whole(), settings, { ms: 30000, once: true });
+    const again = await ask(await whole(), settings, { ms: 30000, once: true, shot });
     return r.screen_type !== 'unknown' ? fillKeys(r, again) : again.screen_type !== 'unknown' ? again : r;
   } catch { return r; } // 두 번째가 안 되면 처음 읽은 것
 }
@@ -143,7 +150,7 @@ export function fillKeys(r, b) {
   return out;
 }
 
-async function ask(blob, { apiKey, model }, { ms, once = false } = {}) {
+async function ask(blob, { apiKey, model }, { ms, once = false, shot = {} } = {}) {
   const data = await blobToBase64(blob);
   const payload = {
     model,
@@ -162,7 +169,7 @@ async function ask(blob, { apiKey, model }, { ms, once = false } = {}) {
   let last;
   for (let tries = 0; tries < 3; tries++) {
     try {
-      const json = await callOnce(payload, apiKey, ms);
+      const json = await callOnce(payload, apiKey, shot, ms);
       if (json.stop_reason === 'max_tokens') { payload.output_config = { effort: 'low' }; throw new Error('응답이 중간에 잘림'); }
       const text = (json.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
       const m = text.match(/\{[\s\S]*\}/);

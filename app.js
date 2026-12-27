@@ -4,6 +4,7 @@ import { prepareImage } from './image.js';
 import { verifyAddress, splitAddress, editDist, otherBuilding } from './juso.js';
 import { checkPhoto, MIN_PX, MIN_SHARP, MIN_STEEP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
+import { useNow } from './usage.js';
 import { attachVoice, stopVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
@@ -14,7 +15,7 @@ import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent 
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-9'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-10'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -720,6 +721,7 @@ async function readPhoto(file, say, preview = true, key = undefined) {
     }));
   }
   noteBand({ extracted, shot });
+  if (!$('#viewSettings').hidden) updateUse(); // 읽는 동안 설정을 보고 있으면 바로 반영
   const info = { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' };
   return { extracted, error, used, blob, shot, key: error ? null : key, info };
 }
@@ -886,7 +888,7 @@ function updateNotice(error) {
   n.classList.toggle('error', !!error);
   const msgs = [];
   if (error) {
-    msgs.push('인식 실패 — 직접 입력해 주세요. (' + error.message + ')');
+    msgs.push(`인식 실패 — 직접 입력해 주세요. (${failReason(error)})`);
   } else if (pending.mode === 'capture') {
     const st = pending.extracted.screen_type;
     const ex = pending.extracted, was = pending.target;
@@ -2010,6 +2012,7 @@ function openSettings() {
   $('#setKey').value = settings.apiKey;
   $('#setModel').value = settings.model;
   $('#setEngine').value = settings.engine;
+  updateUse();
   $('#setKeep').checked = localStorage.getItem('keepShots') === '1';
   $('#setShots').value = shotsMode(); updateShots();
   $('#setEmail').value = localStorage.getItem('backupEmail') || '';
@@ -2019,6 +2022,11 @@ function openSettings() {
   updateBackupInfo();
   updateLearnInfo();
   goTab('viewSettings');
+}
+function updateUse() {
+  const u = useNow();
+  $('#useInfo').hidden = !settings.apiKey && !u.n;
+  $('#useInfo').textContent = `이번 달 Claude ${u.n}장, 약 ${u.won.toLocaleString('ko-KR')}원`;
 }
 // 📧 보내기 화면 (달을 정해서 열 수 있음)
 async function openSend(month) {
@@ -2356,6 +2364,7 @@ $('#btnSaveSettings').onclick = () => {
   localStorage.setItem('backupEmail', $('#setEmail').value.trim());
   localStorage.setItem('mailScriptUrl', $('#setScriptUrl').value.trim());
   localStorage.setItem('mailScriptToken', $('#setScriptToken').value.trim());
+  updateUse();
   toast('✅ 설정을 저장했어요');
 };
 
