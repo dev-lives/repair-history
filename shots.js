@@ -1,8 +1,8 @@
 // 틀리게 읽은 사진 모으기 (사용자 요청 2026.12.27): 저장할 때 읽은 값과 저장한 값을 견줘 사진과 함께 폰 안에 둠. 설정에서 켠 폰에서만.
 // 밖으로 나가는 것은 설정의 '모은 사진 보내기'를 눌렀을 때뿐
-//  A 노란 표시 없이 틀림 / B 노란 표시이고 틀림 / C 노란 표시였지만 맞음 / D 고친 것 없음
+//  A 노란 표시 없이 틀림 / B 노란 표시이고 틀림 / Bx 노란 표시인데 확인하지 않고 한꺼번에 저장함 / C 노란 표시였지만 맞음 / D 고친 것 없음
 // 기록 DB와 따로 둠 (기록 DB 구조를 건드리지 않으려고)
-export const KINDS = { A: '표시 없이 틀림', B: '노란 표시, 틀림', C: '노란 표시, 맞음', D: '고친 것 없음' };
+export const KINDS = { A: '표시 없이 틀림', B: '노란 표시, 틀림', Bx: '노란 표시, 아직 확인 안 함', C: '노란 표시, 맞음', D: '고친 것 없음' };
 // 정보(shots)와 사진(blobs: { id, blob 원본, small 줄인 것 })을 나눠 둠: 사진이 1000MB 쌓여도 목록을 읽고 고칠 때 사진을 건드리지 않게
 const DB = 'rh-shots', DAY = 86400000;
 // 한도(사용자 결정 2026.12.27: 1000MB). 넘으면 덜 중요한 것(보낸 것 → D → C → B → A), 같은 것끼리는 오래된 것부터 지움.
@@ -59,11 +59,13 @@ const tight = v => norm(v).replace(/ /g, '');
 const added = (r, s) => s.startsWith(r) && /^[\s,(]/.test(s.slice(r.length));
 // 한 칸의 분류. typed: 사람이 이 칸을 고침. 화면에 없던 값을 새로 적거나 긴 글에 덧붙인 것은 틀리게 읽은 것이 아님
 // 주소는 확인 화면에서 덧붙였으면 화면에 있던 호수를 빠뜨린 것으로 보고, 저장한 뒤(later)에 덧붙였으면 새로 안 것으로 봄
-function fieldKind({ k, read, saved, yellow, typed, later }) {
+// unseen: 사람이 보지 않고 저장함. kept: 이미 있던 정산 금액을 지켜서 읽은 값과 다르게 저장됨 → 틀리게 읽은 것
+function fieldKind({ k, read, saved, yellow, typed, later, unseen, kept }) {
   const r = norm(read), s = norm(saved), same = tight(read) === tight(saved);
   if (yellow && !r && !s) return 'B'; // 못 읽은 채로 저장
   if (typed && !same && (r ? !((LONG.has(k) && s.includes(r)) || (later && k === 'address' && added(r, s))) : yellow)) return yellow ? 'B' : 'A';
-  return yellow && r && same ? 'C' : '';
+  if (kept && r && !same) return yellow ? 'B' : 'A';
+  return yellow && r && same ? (unseen ? 'Bx' : 'C') : '';
 }
 // fields: [{ k, read, saved, yellow, typed, no(정산 줄의 접번) }] → 칸마다 kind를 붙이고 사진의 분류(가장 중요한 것)를 돌려줌
 export function classify(fields) {
@@ -116,18 +118,23 @@ async function keepSmall(id) {
 // 저장한 뒤 기록을 고침: 읽은 그대로 저장했던 값이면 틀리게 읽은 것으로 다시 분류
 // keys: 이번에 고친 칸. 접수 사진의 금액은 나중에 손님과 바뀔 수 있어 정산 사진에서만 봄
 export async function fixShot(before, after, keys) {
-  if (!shotsMode() || !before.order_no) return;
+  if (!shotsMode()) return;
+  const mine = f => (f.rid != null ? f.rid === before.id : !!before.order_no && f.no === before.order_no);
   for (const s of await all()) {
     const settle = s.screen === 'settlement'; let hit = false;
     for (const f of s.fields) {
-      if (f.no !== before.order_no || !keys.includes(f.k) || !(settle ? ['order_no', 'sales', 'material', 'pay_method'] : ['order_no', 'phone_last4', 'address']).includes(f.k)) continue;
+      if (!mine(f) || !keys.includes(f.k) || !(settle ? ['order_no', 'sales', 'material', 'pay_method'] : ['order_no', 'phone_last4', 'address']).includes(f.k)) continue;
       if (norm(f.saved) !== norm(before[f.k]) || norm(after[f.k]) === norm(f.saved)) continue; // 그 사이 다른 사진이나 사람이 바꾼 값
       if (f.typed || tight(f.read) === tight(f.saved)) { f.later = f.typed = true; f.kind = fieldKind({ ...f, saved: after[f.k] }); }
       f.saved = after[f.k] ?? null; hit = true;
     }
-    const moved = after.order_no && after.order_no !== before.order_no && s.fields.some(f => f.no === before.order_no);
-    if (!hit && !moved) continue;
-    if (moved) for (const f of s.fields) if (f.no === before.order_no) f.no = after.order_no;
+    let seen = false; // 한꺼번에 저장했던 노란 칸을 사람이 봄
+    for (const f of s.fields) if (f.unseen && mine(f)) {
+      if (f.k in after && norm(f.saved) === norm(before[f.k]) && norm(after[f.k]) !== norm(f.saved)) { f.saved = after[f.k]; f.typed = f.later = hit = true; }
+      f.unseen = false; f.kind = fieldKind(f); seen = true; }
+    const moved = (after.id !== before.id || after.order_no !== before.order_no) && s.fields.some(mine);
+    if (!hit && !moved && !seen) continue;
+    if (moved) for (const f of s.fields) if (mine(f)) { f.no = after.order_no; if (f.rid != null) f.rid = after.id; }
     s.kind = classify(s.fields); if (hit) s.sent = 0;
     await tx('readwrite', async st => { const m = await req(st.get(s.id)); if (m) st.put({ ...m, fields: s.fields, kind: s.kind, sent: s.sent }); });
   }
@@ -218,7 +225,7 @@ export async function bundle(ids, labels, onStep) {
   if (!pick.length) return null;
   const phone = (await phoneInfo).split(' · ')[0].replace(/[^\w-]/g, '') || 'phone';
   const html = ['<!DOCTYPE html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>수리이력 모은 사진</title>',
-    '<style>body{font:16px sans-serif;margin:16px}img{max-width:100%;max-height:90vh}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #bbb;padding:6px}.A{background:#ffd9d9}.B{background:#fff0b3}</style>\n',
-    ...parts, '<script type="application/json" id="info">', JSON.stringify(info).replace(/</g, '\\u003c'), '</script></html>'];
+    '<style>body{font:16px sans-serif;margin:16px}img{max-width:100%;max-height:90vh}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #bbb;padding:6px}.A{background:#ffd9d9}.B,.Bx{background:#fff0b3}</style>\n',
+    ...parts, `<script type="application/json" id="diag">${localStorage.getItem('diag') || '[]'}</script>`, '<script type="application/json" id="info">', JSON.stringify(info).replace(/</g, '\\u003c'), '</script></html>'];
   return { file: new File(html, `수리이력_사진_${phone}_${stamp(Date.now())}.html`, { type: 'text/html' }), ids: pick.map(s => s.id), count: pick.length };
 }

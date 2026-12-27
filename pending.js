@@ -33,6 +33,7 @@ export async function pendingFiles() {
     f._pid = p.id; f._read = p.read; return f;
   });
 }
+export async function pendingFile(id) { return (await pendingFiles()).find(f => f._pid === id) || null; }
 // 읽은 결과를 사진 옆에 적어 둠 (그 사이 지운 사진이면 되살리지 않음)
 export const keepRead = (id, read) => tx('readwrite', async s => { const p = await req(s.get(id)); if (p) s.put({ ...p, read: JSON.parse(JSON.stringify(read)) }); });
 export const dropPending = id => tx('readwrite', s => req(s.delete(id))).catch(() => {});

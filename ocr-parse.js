@@ -941,6 +941,9 @@ export function moneyFromText(text) {
 }
 
 // 수리 금액은 천 원 단위(220,000, 88,000 …). 잘못 읽은 숫자(255,290 등)로 '완료' 처리되는 것을 막음
+// 처리금액(매출+부가세 10%)은 보통 11,000 또는 10,000의 배수
+export const usualAmount = v => v >= 10000 && (v % 11000 === 0 || v % 10000 === 0);
+export const dropWon = v => { const s = String(v ?? ''), rest = Number(s.slice(1)); return /^1[1-9]/.test(s) && !usualAmount(v) && usualAmount(rest) ? rest : v; };
 export const plausibleAmount = v => Number.isFinite(v) && v >= 1000 && v <= 20000000 && v % 1000 === 0;
 
 export function parseOrderScreen(lines) {

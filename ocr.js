@@ -5,7 +5,7 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
          looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
-         validSymptom, symptomRect, voteText, latinFix, orderTableAmount, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes } from './ocr-parse.js';
+         validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes } from './ocr-parse.js';
 import { getPP, ppRead, ppMerge, ppAgrees, nearReads } from './pp.js';
 
 import { splitAddress } from './juso.js';
@@ -582,6 +582,10 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       break;
     }
   }
+
+  // ₩를 1로 읽은 금액 (₩33,000 → 133,000): 규칙에 안 맞고 앞의 1을 떼면 맞으면 떼고, 확인하게 노란 칸으로 둠
+  const won = dropWon(result.amount);
+  if (won !== result.amount) { result.amount = won; if (!(result.unsure ||= []).includes('amount')) result.unsure.push('amount'); }
 
   // 완료내역 탭이 켜져 있으면: 조치내용(→ 조치내역)과 방문일을 읽음
   if (rl?.done && rl.top) {
