@@ -6,7 +6,7 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes } from './ocr-parse.js';
-import { getPP, ppRead, ppMerge, ppAgrees } from './pp.js';
+import { getPP, ppRead, ppMerge, ppAgrees, nearReads } from './pp.js';
 
 import { splitAddress } from './juso.js';
 import { rectifyScreen } from './rectify.js';
@@ -647,6 +647,9 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
          const nums = s => (s || '').replace(/\D/g, '');
          if (!sure.has('address') && result.address_alt && nums(result.address) !== nums(result.address_alt)) result.unsure.push('address');
          if (c.some(x => x.unsure && !/오\s*늘/.test(x.text))) result.unsure.push('address');
+         // 도로명·건물번호를 조금 다르게 읽은 후보들. 읽은 주소가 실제로 없을 때 앱이 주소 자료와 대조함
+         const at = splitAddress(result.address);
+         result.address_near = { of: result.address, list: nearReads(result.address, c.map(x => x.read), at ? [at.start, at.end] : [0, 30], alignTo).filter(x => splitAddress(x.address)) };
       }
     } catch (e) { console.warn('pp', e); }
   }
@@ -1042,7 +1045,7 @@ async function readCell(canvas, r, W, cut, worker, tag = '') {
   const H = W * 0.034, pad = Math.round(W * 0.007), out = [];
   for (const l of inkLines(canvas, r, W)) {
     const q = { x0: Math.max(0, l.x0 - pad), x1: Math.min(canvas.width, l.x1 + pad), y0: Math.max(0, l.y0 - pad), y1: Math.min(canvas.height, l.y1 + pad) };
-    const v = await readRemarkLine(q, H, cut, worker, l.gaps.map(a => (a.x - q.x0) / H));
+    const v = await readRemarkLine(q, H, cut, worker, l.gaps.map(a => (a.x - q.x0) / H), false, tag === 'address');
     if (v.text && /[가-힣A-Za-z0-9]/.test(v.text)) out.push({ ...v, y: (l.y0 + l.y1) / 2, x0: l.x0, x1: l.x1, h: l.y1 - l.y0, all: l.all });
   }
   return out;
@@ -1050,7 +1053,7 @@ async function readCell(canvas, r, W, cut, worker, tag = '') {
 
 // 비고 한 줄: 한글 엔진(한글·숫자)과 영어 엔진(cpu, d4/8g, m.2)이 읽은 것을 글자 위치로 맞춰 합침
 // 세 번 읽은 것이 똑같고 한글·가격뿐이면(윈오 19.8) 더 읽지 않음. 숫자 덩어리(88)는 영어(8g)일 수 있어 영어 엔진으로 확인
-async function readRemarkLine(r, H, cut, worker, gaps, jamo = false) {
+async function readRemarkLine(r, H, cut, worker, gaps, jamo = false, near = false) {
   const read = async (w, targets) => {
     const out = [];
     await w.setParameters({ tessedit_pageseg_mode: '7', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
@@ -1064,12 +1067,12 @@ async function readRemarkLine(r, H, cut, worker, gaps, jamo = false) {
   };
   const w = (r.x1 - r.x0) / H, pad = 0.007 / 0.034, str = k => k.map(s => s.t).join('').replace(/\s/g, '').replace(/^[|ㅣ'"`‘’:;,.!]+|[|ㅣ'"`‘’;,.]+$/g, '');
   // 새 모델(PaddleOCR)이 처음 두 번 읽은 것과 똑같으면 거기서 끝 (서로 다른 엔진이 같은 글자를 틀리는 일은 거의 없음)
-  const pp = await ppRead(cut(r, 60 / H), { inset: PAD }).catch(() => null);
+  const pp = await ppRead(cut(r, 60 / H), { inset: PAD, near }).catch(() => null);
   const semi = !!pp?.texts?.length && pp.texts.every(t => /[가-힣0-9];$/.test(t)); // 줄 끝의 ;는 합칠 때 지워지므로 따로 알림 (비고에만 씀)
   const kor = await read(worker, [34, 42]);
   if (pp && str(kor[0]) && str(kor[0]) === str(kor[1]) && ppAgrees(str(kor[0]), pp)) {
     const v = mergeLine(kor, [], w, gaps, pad, jamo);
-    if (ppAgrees(v.text, pp)) return { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: true, semi };
+    if (ppAgrees(v.text, pp)) return { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: true, semi, ...(near && { read: pp }) };
   }
   kor.push(...await read(worker, [52]));
   const one = str(kor[0]), same = one && kor.every(k => str(k) === one);
@@ -1082,7 +1085,7 @@ async function readRemarkLine(r, H, cut, worker, gaps, jamo = false) {
       if (u.text !== v.text || u.unsure) { eng.push(...await read(ew, [38, 47])); v = mergeLine(kor, eng, w, gaps, pad, jamo); } else v = u;
     }
   }
-  v = { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: !!pp?.best, semi };
+  v = { ...ppMerge(v, pp, alignTo, gaps.map(g => g / w)), pp: !!pp?.best, semi, ...(near && { read: pp }) };
   if (window.__cells) window.__cells.push({ kor, eng, w, gaps, pad });
   if (window.__remarkReads) window.__remarkReads.push([...kor.map(k => ['kor', str(k)]), ...eng.map(k => ['eng', str(k)]), ['=>', v.text, v.unsure]]);
   return v;
@@ -1187,6 +1190,7 @@ function fillFrom(main, other) {
   if (other.remark_tab) out.remark_tab = true;
   if (other.done_tab) out.done_tab = true;
   if (!out.address_alt && other.address && other.address !== out.address) out.address_alt = other.address;
+  out.address_near = [main, other].map(r => r.address_near).find(n => n?.of === out.address) || null;
   return out;
 }
 

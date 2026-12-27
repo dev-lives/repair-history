@@ -453,10 +453,9 @@ async function handleImage(file) {
   // 주소 확인: 정부 도로명주소 데이터로 "도로명 + 건물번호"가 실제로 있는지 확인, 도로명 오독은 고침
   if (!error && extracted?.address) {
     $('#busyText').textContent = '주소 확인 중…';
-    let v = await verifyAddress(extracted.address);
-    // 무료 OCR이 두 방법으로 읽은 주소가 다르고 첫째가 실제 주소로 확인되지 않으면 둘째로도 확인
-    if (v.status === 'unverified' && extracted.address_alt) { const w = await verifyAddress(extracted.address_alt); if (ADDR_OK.has(w.status)) { v = w; extracted.address = extracted.address_alt; } }
-    extracted.address_read = extracted.address;
+    const v = await verifyAddress(extracted.address, { alt: extracted.address_alt, near: extracted.address_near });
+    if (v.guess) (extracted.unsure ||= []).push('address');
+    extracted.address_read = v.read;
     extracted.address = v.address;
     extracted.address_status = v.status;
     extracted.address_building = v.building || null;
