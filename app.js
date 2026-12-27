@@ -1,4 +1,4 @@
-import { saveRecord, replaceRecords, getRecord, findByOrderNo, searchByLast4,
+import { onFull, saveRecord, replaceRecords, getRecord, findByOrderNo, searchByLast4,
          deleteRecord, allRecords, searchByOrderNo, migrateAll } from './db.js';
 import { prepareImage } from './image.js';
 import { verifyAddress, splitAddress, editDist, otherBuilding } from './juso.js';
@@ -10,11 +10,11 @@ import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, set
 import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending, keepRead } from './pending.js';
-import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent as markShotsSent, bundle } from './shots.js';
+import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent as markShotsSent, bundle, freeShots } from './shots.js';
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const APP_VERSION = '2026.12.27-8'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-9'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -30,6 +30,7 @@ if (MIXED && navigator.onLine && fresh.get() < 2) {
 if (/[?&]r=/.test(location.search)) history.replaceState(history.state, '', location.pathname + location.hash); // 다시 연 화면: 주소를 원래대로
 const $ = s => document.querySelector(s) || (MIXED && /^#\w+$/.test(s) ? document.createElement('input') : null);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
+onFull(() => freeShots()); // 폰 공간이 모자라면 모은 사진을 지우고 기록을 넣음
 const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'remark', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
 const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
@@ -409,7 +410,10 @@ function leavePhoto(fromList) {
 
 let adding = Promise.resolve(); // 폰 안에 넣는 일은 한 번에 하나씩 (같은 사진이 목록에 두 번 들어가지 않게)
 async function keepItem(it) {
-  if (!it.pid) it.pid = await keepPhoto(it.file).catch(() => null);
+  while (!it.pid) {
+    try { it.pid = await keepPhoto(it.file); }
+    catch (e) { if (e?.name !== 'QuotaExceededError' || !await freeShots().catch(() => false)) break; }
+  }
   if (!it.pid) toast('폰 저장 공간이 모자라요. 저장하기 전에 앱을 닫으면 사진이 사라져요.', 6000);
 }
 function addMulti(files) {
@@ -2295,9 +2299,9 @@ $('#setShots').onchange = async e => {
   const v = e.target.value, { any } = await shotCount();
   if (!v && any) {
     if (!confirm(`모아 둔 사진 ${any}장을 지울까요?`)) { e.target.value = shotsMode(); return; }
-    await clearShots().catch(() => {});
   }
-  localStorage.setItem('collectShots', v);
+  localStorage.setItem('collectShots', v); // 지우기 전에 바꿔야 그 사이 넣던 사진이 되살아나지 않음
+  if (!v) await clearShots().catch(() => {});
   updateShots();
 };
 // 보내기 창: 찍은 날짜별로 고름. 안 보낸 날짜가 골라져 있어 바로 보낼 수 있음
@@ -2317,10 +2321,11 @@ async function packShots() {
   const b = $('#btnShotSend'); b.disabled = true; b.textContent = ids.length ? '사진 묶는 중…' : '날짜를 골라 주세요';
   if (!ids.length) return;
   try {
-    const pack = await bundle(ids, { ...LABELS, rows: '빠진 줄' });
+    const pack = await bundle(ids, { ...LABELS, rows: '빠진 줄' }, n => { if (shotSel !== me) return false; if (n) b.textContent = `사진 묶는 중… ${n}장`; });
     if (shotSel !== me) return;
-    me.pack = pack; b.disabled = !pack;
-    b.textContent = pack && pack.count < ids.length ? `${ids.length}장 중 ${pack.count}장 보내기` : `${ids.length}장 보내기`;
+    if (!pack) { closeShots(); return updateShots(); } // 고른 사진이 그 사이 지워짐
+    me.pack = pack; b.disabled = false;
+    b.textContent = pack.count < ids.length ? `${ids.length}장 중 ${pack.count}장 보내기` : `${ids.length}장 보내기`;
   } catch (e) { if (shotSel === me) b.textContent = '사진을 묶지 못했어요'; }
 }
 $('#shotDays').onchange = packShots;

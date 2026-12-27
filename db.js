@@ -29,8 +29,23 @@ async function store(name, mode = 'readonly') {
 
 export async function saveRecord(rec) {
   if (rec.id == null) delete rec.id; // autoIncrement 위해 키 속성 제거
-  return req((await store('records', 'readwrite')).put(rec));
+  return withRoom(() => putRecord(rec));
 }
+// 공간이 모자라면 모은 사진을 조금씩 지우며 들어갈 때까지 다시 함
+async function withRoom(write) {
+  for (;;) try { return await write(); } catch (e) { if (e?.name !== 'QuotaExceededError' || !await makeRoom?.().catch(() => false)) throw e; }
+}
+// 다 적힐 때까지 기다림 (공간이 모자라면 적는 도중이 아니라 끝에서 실패함)
+async function putRecord(rec) {
+  const s = await store('records', 'readwrite');
+  return new Promise((res, rej) => {
+    const t = s.transaction; let id;
+    t.oncomplete = () => res(id); t.onabort = () => rej(t.error || new Error('폰에 저장하지 못했어요'));
+    s.put(rec).onsuccess = e => { id = e.target.result; };
+  });
+}
+let makeRoom = null; // 공간이 모자랄 때 덜 중요한 것을 지우는 함수 (기록이 가장 먼저)
+export const onFull = fn => { makeRoom = fn; };
 
 export async function getRecord(id) {
   return req((await store('records')).get(id));
@@ -70,12 +85,14 @@ export async function allRecords() {
 }
 
 // 두 기록을 하나로: 합친 기록을 저장하고 남는 기록을 지움. 한 번에 처리해서 중간에 끊겨도 한쪽만 바뀌지 않음
-export async function replaceRecords(rec, removeId) {
-  const s = await store('records', 'readwrite'), done = new Promise((res, rej) => {
-    s.transaction.oncomplete = () => res(rec.id); s.transaction.onerror = s.transaction.onabort = () => rej(s.transaction.error);
+export function replaceRecords(rec, removeId) {
+  return withRoom(async () => {
+    const s = await store('records', 'readwrite');
+    return new Promise((res, rej) => {
+      s.transaction.oncomplete = () => res(rec.id); s.transaction.onabort = () => rej(s.transaction.error || new Error('폰에 저장하지 못했어요'));
+      s.put(rec); s.delete(removeId);
+    });
   });
-  s.put(rec); s.delete(removeId);
-  return done;
 }
 
 export async function deleteRecord(rec) {
