@@ -14,7 +14,18 @@ import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent 
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
-const $ = s => document.querySelector(s);
+const APP_VERSION = '2026.12.27-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+/* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
+   → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
+const MIXED = document.documentElement.dataset.v !== APP_VERSION;
+const tries = Number(sessionStorage.getItem('fresh') || 0);
+if (MIXED && navigator.onLine && tries < 2) {
+  sessionStorage.setItem('fresh', tries + 1);
+  location.replace(`${location.pathname}?r=${Date.now()}`);
+  await new Promise(r => setTimeout(r, 8000)); // 다시 여는 동안 멈춰 있음. 못 열면 그대로 켬
+}
+if (!MIXED) { sessionStorage.removeItem('fresh'); if (/[?&]r=/.test(location.search)) history.replaceState(history.state, '', location.pathname + location.hash); }
+const $ = s => document.querySelector(s) || (MIXED && /^#\w+$/.test(s) ? document.createElement('div') : null);
 // memo는 AI가 채우지 않는 기사 직접 입력 항목
 const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'remark', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
@@ -2338,7 +2349,6 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.27-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
@@ -2464,3 +2474,4 @@ if ('serviceWorker' in navigator) {
     .then(reg => reg.update())
     .catch(() => {});
 }
+window.appStarted = APP_VERSION; // index.html이 시작에 실패했는지 봄
