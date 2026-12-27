@@ -145,9 +145,16 @@ function fixed(addr, parts, hit) {
 const inSido = (list, sido) => (list || []).filter(j => !sido || sidoOf(j.roadAddr) === sido);
 const serverError = res => (res?.common?.errorCode && res.common.errorCode !== '0' ? new Error(res.common.errorMessage) : null);
 
+// 지번 주소("행복동 12-3"): 동 이름과 번지가 똑같이 있는지
+const isLot = parts => /[가-힣](동|리)$/.test(parts.road);
+function pickLot(parts, list) {
+  const same = isLot(parts) ? (list || []).filter(j => (j.liNm || j.emdNm) === parts.road && (j.lnbrSlno && j.lnbrSlno !== '0' ? `${j.lnbrMnnm}-${j.lnbrSlno}` : `${j.lnbrMnnm}`) === parts.bno) : [];
+  return same.length ? { dist: 0, rn: parts.road, bno: parts.bno, roadAddr: same[0].roadAddr, bdNm: same.length === 1 ? same[0].bdNm || '' : '' } : null;
+}
+
 // 1) 읽은 그대로 검색. exact: 도로명이 글자까지 똑같은 것만
 async function findAsRead(parts, sido, call, exact = false) {
-  const pick = list => { const h = pickMatch(parts, exact ? (list || []).filter(j => (j.rn || '').replace(/\s+/g, '') === parts.road) : list); return h; };
+  const pick = list => pickLot(parts, list) || pickMatch(parts, exact ? (list || []).filter(j => (j.rn || '').replace(/\s+/g, '') === parts.road) : list);
   let res = await call(`${parts.city} ${parts.road} ${parts.bno}`.trim()); const e = serverError(res); if (e) throw e;
   let hit = pick(exact ? inSido(res?.juso, sido) : res?.juso);
   // 1-1) 구 이름이 바뀐 곳(2026.7 인천 서구 → 서해구·검단구 등)은 구 이름을 빼고 도로명+번호로 다시 (같은 시·도만)
@@ -156,6 +163,7 @@ async function findAsRead(parts, sido, call, exact = false) {
 }
 // 비슷한 도로명까지 넓혀서 찾기
 async function findAlike(addr, parts, sido, call) {
+  if (isLot(parts)) return null; // 지번 주소를 이름이 비슷한 도로명으로 바꾸지 않음 (행복동 1 → 행복로 1)
   // 2) 도로명 앞 2글자 + 건물번호로 넓혀서 비슷한 도로명 찾기 (OCR이 도로명 일부를 틀린 경우)
   if (parts.road.length >= 3) {
     let res = await call(`${parts.city} ${parts.road.slice(0, 2)} ${parts.bno}`.trim()), hit = pickMatch(parts, res?.juso);
@@ -201,8 +209,9 @@ export async function verifyAddress(addr, { alt = null, near = null, callFn = ca
       const p = a && splitAddress(a); hit = p && await findAsRead(p, sidoOf(a), ask, true);
       if (hit) return done(a, p, hit, { status: 'corrected', read: raw });
     }
-    if (ap) { hit = await findAsRead(ap, sidoOf(alt), ask); if (hit) return done(alt, ap, hit); }
-    hit = parts && await findNear(addr, parts, near, sido, ask); if (hit) return done(addr, parts, hit, { status: 'corrected', guess: true });
+    if (ap) { hit = await findAsRead(ap, sidoOf(alt), ask); if (hit) return parts?.city && parts.city === ap.city ? done(addr, parts, hit, { status: 'corrected' }) : done(alt, ap, hit); }
+    hit = parts && await findNear(addr, parts, near, sido, ask);
+    if (hit) { const h = await findAlike(addr, parts, sido, ask); return done(addr, parts, hit, { status: 'corrected', guess: h?.rn !== hit.rn || h?.bno !== hit.bno }); } // 글자 모양으로 찾은 것과도 같으면 노란 칸이 아님
     hit = parts && await findAlike(addr, parts, sidoOf(addr), ask); if (hit) return done(addr, parts, hit);
     hit = ap && await findAlike(alt, ap, sidoOf(alt), ask); if (hit) return done(alt, ap, hit);
     return { status: 'unverified', address: addr, read: addr };
