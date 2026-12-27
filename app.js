@@ -10,6 +10,7 @@ import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, set
 import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending, keepRead } from './pending.js';
+import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent as markShotsSent, bundle } from './shots.js';
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
@@ -118,6 +119,7 @@ window.addEventListener('popstate', async e => {
     }
     tray = [];
   }
+  if (!st.shots) { $('#shotSheet').hidden = true; shotSel = null; } else if ($('#shotSheet').hidden) { history.back(); return; } // 사진 보내기 창
   // 설명서를 열면 기록을 하나 쌓음 → 뒤로가기·닫기는 설명서만 닫고 보던 화면(스크롤 포함)은 그대로
   if (st.manual) { $('#manualView').hidden = false; return; }
   if (!$('#manualView').hidden) { $('#manualView').hidden = true; if (!$('#' + st.view).hidden) { scrollTo(0, manualY); return; } }
@@ -366,10 +368,13 @@ let multi = []; // { file, pid, state: 'wait'|'reading'|'done', res: readPhoto �
 //  - 보관함에서는 저장이나 취소를 해야 지움 (읽자마자 지우면 확인 화면에서 앱이 닫혔을 때 사진도 기록도 남지 않았음)
 //  - '이미 읽은 사진'으로는 저장했을 때만 기억함 (취소한 사진을 다시 넣어도 묻지 않게)
 let openPhoto = null;
+let shotLog = null; // 방금 저장한 사진에서 읽은 값과 저장한 값 (설정에서 모으기를 켰을 때만)
 async function finishPhoto(saved) {
   const k = openPhoto; openPhoto = null;
   if (!k) return;
   if (saved) rememberPhoto(k.key, k.info);
+  const log = saved && shotLog; shotLog = null;
+  if (log && k.file) await addShot(k.file, { ...log, key: k.key }).catch(() => {}); // 모으지 못해도 기록 저장은 그대로
   if (k.item) { await adding; multi = multi.filter(it => it !== k.item); }
   const pid = k.item ? k.item.pid : k.pid;
   if (pid) await dropPending(pid);
@@ -516,7 +521,7 @@ $('#multiList').onclick = async e => {
   saving = true;
   try {
     if (weak(it)) { it.state = 'wait'; it.view = null; it.again = true; drawMulti(); readMulti(); return; }
-    openPhoto = { key: it.res.key, info: it.res.info, item: it };
+    openPhoto = { key: it.res.key, info: it.res.info, item: it, file: it.file };
     if (isSettle(it)) await openBatch(it.res);
     else {
       await openConfirm({ mode: 'capture', blob: it.file, extracted: it.res.extracted, error: it.res.error && new Error(it.res.error), engine: it.res.used });
@@ -545,7 +550,7 @@ $('#btnMultiSave').onclick = async () => {
         if (now.doubt || now.near || now.no !== nos[i]) continue; // 앞 사진을 저장하고 나니 확인할 것이 생김 (같은 접번인데 다른 고객, 정산 줄이 다른 접번에 맞춰짐)
         if (isSettle(it)) await commitBatch();
         else { const { rec } = buildRecord(readForm()); await storeRecord(rec); }
-        openPhoto = { key: it.res.key, info: it.res.info, item: it };
+        openPhoto = { key: it.res.key, info: it.res.info, item: it, file: it.file };
         await finishPhoto(true); n++;
       }
     });
@@ -632,7 +637,7 @@ async function handleImage(file, camera = false) {
   const res = await readPhoto(file, t => busy(true, t), true, key).catch(error => ({ extracted: {}, info: {}, error }));
   busy(false);
   if (res.unopened) { toast('이미지를 열 수 없어요'); return; }
-  openPhoto = { pid: file._pid, key: res.error ? null : key, info: res.info };
+  openPhoto = { pid: file._pid, key: res.error ? null : key, info: res.info, file };
   if (!res.error && res.extracted.screen_type === 'settlement') { await openBatch(res); fromCamera = camera; }
   else await openConfirm({ mode: 'capture', blob: res.blob, extracted: res.extracted, error: res.error, engine: res.used });
   return 'open';
@@ -716,7 +721,7 @@ function setPreview(blob) {
 }
 // 확인 화면의 칸을 채우고 봐야 할 칸을 표시 (화면은 띄우지 않음)
 async function prepConfirm({ mode, blob = null, extracted = {}, target = null, error = null, engine = null }) {
-  pending = { mode, blob, extracted, target, engine, typed: {} }; // typed: 사람이 고친 칸과 그 값
+  pending = { mode, blob, extracted, target, engine, error, typed: {}, yellow: new Set() }; // typed: 사람이 고친 칸과 그 값, yellow: 한 번이라도 노랗게 보인 칸
   if (mode === 'capture') pending.target = await findByOrderNo(extracted.order_no);
 
   setPreview(blob);
@@ -755,6 +760,7 @@ function markUnsure() {
   // 꼭 있어야 하는 칸을 못 읽었으면 빈 채로 지나치지 않게 표시 (전화가 비면 나중에 뒤 4자리로 찾을 수 없음)
   if (mode === 'capture') for (const k of ['order_no', 'phone_last4', ...(['complete', 'payment'].includes(extracted.screen_type) ? [] : ['address'])]) if (!f[k].value.trim()) unsure.add(k);
   for (const k in pending.typed) unsure.delete(k);
+  for (const k of unsure) pending.yellow.add(k);
   pending.unsure = unsure;
   for (const k of FIELDS) f[k].classList.toggle('unsure', unsure.has(k));
   layoutForm();
@@ -1076,7 +1082,7 @@ async function saveForm() {
   if (other) {
     const a = await askOther(other);
     if (a === 'left' || !pending) return;
-    if (a === 'fix') { const n = $('#form').order_no; n.classList.add('unsure'); n.focus(); n.select(); return; }
+    if (a === 'fix') { pending.yellow.add('order_no'); const n = $('#form').order_no; n.classList.add('unsure'); n.focus(); n.select(); return; }
     v.phone_last4 = other.phone_last4; v.address = pending.filledAddress = other.address; pending.addrOk = other.ok;
   }
   const { rec, revived } = buildRecord(v);
@@ -1087,6 +1093,7 @@ async function saveForm() {
     if (!confirm(`접수번호 ${v.order_no} 기록이 이미 있어요.\n(${[same.phone_last4, same.address || same.symptom].filter(Boolean).join(' · ') || '내용 없음'})\n두 기록을 하나로 합칠까요?` + (lost.length ? `\n\n없어지는 값: ${lost.join(', ')}` : ''))) return;
     one.updated_at = Date.now();
     await replaceRecords(one, rec.id);
+    await fixShot(pending.target, one, fixedKeys()).catch(() => {});
     toast('두 기록을 합쳤어요');
     backToHome();
     return;
@@ -1119,10 +1126,45 @@ function buildRecord(v) {
   else if (pending.target && isCanceledRec(pending.target)) rec.canceled = true; // 예전 기록(status만 취소)을 수정해도 취소 유지
   return { rec, revived };
 }
+// 확인 화면에서 읽은 값과 저장한 값. 인터넷·API 키 문제 등으로 아예 읽지 못한 사진은 인식 문제가 아니라서 뺌
+function confirmLog(rec) {
+  const { extracted: ex, typed, yellow, engine, error } = pending;
+  if (!shotsMode() || error) return null;
+  const absent = k => ['phone_last4', 'address'].includes(k) && ['complete', 'payment'].includes(ex.screen_type) && empty(ex[k]); // 원래 이 화면에 없는 칸
+  const fields = FIELDS.filter(k => k !== 'memo' && k !== 'settle_seen' && (!empty(ex[k]) || k in typed || yellow.has(k)))
+    .map(k => ({ k, no: rec.order_no, read: ex[k] ?? null, saved: rec[k] ?? null, yellow: yellow.has(k) && !absent(k), typed: k in typed }));
+  return { screen: ex.screen_type || 'unknown', engine: engineName(engine), app: APP_VERSION, address_read: ex.address_read, fields };
+}
+const engineName = e => (e === 'claude' ? `Claude (${settings.model})` : e === 'ocr-fallback' ? '무료 OCR (Claude 실패)' : '무료 OCR');
+// 정산 화면: 저장에 넣은 줄마다. 부가세는 매출을 고치면 따라 바뀌므로 매출이 그대로일 때만 봄
+function batchLog(used) {
+  if (!shotsMode()) return null;
+  const fields = [];
+  for (const [i, r] of batch.rows.entries()) {
+    const was = batch.read[i], flags = was.flags || [], flag = re => flags.some(f => re.test(f)), off = !!was.line; // off: 확인하라고 꺼 둔 줄
+    if (!used.has(r)) { if (off) fields.push({ k: 'rows', no: was.order_no, read: ['저장 안 한 줄', ...flags].join(', '), saved: null, yellow: true, kind: 'B' }); continue; }
+    const add = (k, yellow, read = was[k], saved = r[k], typed = true) => fields.push({ k, no: r.order_no, read: read ?? null, saved: saved ?? null, yellow, typed });
+    const noDoubt = !/^\d{6}$/.test(was.order_no || '') || flag(/접번|^주소 다름/) || (off && flag(/보정/));
+    add('order_no', noDoubt, was.order_ocr, r.order_no, noDoubt || r.order_no !== was.order_no); // 앱이 기존 기록과 맞춰 스스로 바로잡은 접번은 틀린 것으로 치지 않음
+    add('sales', was.sales == null || flag(/금액|매출/));
+    if (was.sales === r.sales) add('vat', was.vat == null || flag(/부가/));
+    add('material', was.material == null || flag(/자재/));
+    if (!was.pay_guess && !was.pay_kept) add('pay_method', flag(/결제/));
+    add('call_type', flag(/콜 구분/), was.call_type || '일반', r.call_type || '일반');
+    add('action', !!was.action_odd);
+    if (was.visit_date || r.visit_date) add('visit_date', flag(/방문일/));
+  }
+  if (batch.missing) fields.push({ k: 'rows', read: `${batch.missing}줄 못 읽음`, saved: null, yellow: true, kind: 'B' });
+  return { screen: 'settlement', engine: engineName(batch.engine), app: APP_VERSION, fields };
+}
+// 상세에서 고친 칸. 부가세·처리금액을 고치면 매출도 따라 바뀜
+const fixedKeys = () => { const t = Object.keys(pending.typed); return t.some(k => k === 'vat' || k === 'amount') ? [...t, 'sales'] : t; };
 async function storeRecord(rec) {
   rec.status = computeStatus(rec);
   rec.updated_at = Date.now();
   rec.id = await saveRecord(rec);
+  if (pending.mode === 'edit') await fixShot(pending.target, rec, fixedKeys()).catch(() => {});
+  else shotLog = confirmLog(rec);
   // 무료 OCR이 읽은 글자를 사람이 고쳤으면 기억 (다음에 같은 글자를 또 틀리면 자동으로 고침)
   if (pending.mode === 'capture' && pending.engine !== 'claude')
     for (const k of ['address', 'symptom', 'remark', 'action']) if (pending.extracted?.[k] && rec[k]) learn(pending.extracted[k], rec[k]);
@@ -1582,7 +1624,7 @@ const openBatch = res => alone(async () => {
 // 정산 화면의 줄을 채움 (화면은 띄우지 않음)
 async function prepBatch({ extracted, used: engine, shot }) {
   const { rows = [], missing = 0, claude_fail: fail = '' } = extracted;
-  batch = { rows: rows.map(r => ({ ...r, action_read: r.action })), engine, missing, fail, shot: { ...shot } };
+  batch = { rows: rows.map(r => ({ ...r, action_read: r.action, order_ocr: r.order_no })), engine, missing, fail, shot: { ...shot } };
   // 결제 칸이 화면 밖이라 한 줄도 안 보이면 (사용자 결정 2026.12.24): 이미 저장된 결제가 있으면 그대로, 없으면 '통장'으로 채우고
   // '추정' 표시(pay_guess). 나중에 결제가 보이는 사진을 찍으면 그 값으로 바뀜
   batch.pay_hidden = rows.length > 0 && rows.every(r => !r.pay_method);
@@ -1596,6 +1638,7 @@ async function prepBatch({ extracted, used: engine, shot }) {
     r.flags = (r.flags || []).filter(f => f !== '결제 확인');
   }
   await renderBatch();
+  batch.read = batch.rows.map(r => ({ ...r, flags: [...(r.flags || [])] })); // 사람이 고치기 전 값
 }
 
 // 정산 표의 접번을 이미 저장된 기록과 맞춤. 접번을 잘못 읽어 기록과 안 맞는 줄은
@@ -1896,11 +1939,12 @@ function badRow() {
   return null;
 }
 async function commitBatch() {
-  let merged = 0, created = 0, skipped = 0;
+  let merged = 0, created = 0, skipped = 0; const used = new Set();
   const now = Date.now();
   for (const box of $('#batchList').querySelectorAll('.brow')) {
     const r = batch.rows[Number(box.dataset.i)];
     if (!box.querySelector('input[data-k=use]').checked || !/^\d{6}$/.test(r.order_no || '')) { skipped++; continue; }
+    used.add(r);
     // 매출·부가세는 처리금액이 있을 때만 저장(부가세 10% 검사를 통과했거나 사람이 고친 값) — 의심스러운 낱개 값은 넣지 않음
     const ok = r.amount != null;
     const incoming = { order_no: r.order_no, visit_date: r.visit_date || null, amount: r.amount ?? null,
@@ -1935,6 +1979,7 @@ async function commitBatch() {
     if (batch.engine !== 'claude' && r.action_read && r.action) learn(r.action_read, r.action);
   }
   try { if (!localStorage.lastSettleShot || batch.shot.date > localStorage.lastSettleShot) localStorage.lastSettleShot = batch.shot.date; } catch {}
+  shotLog = batchLog(used);
   return { merged, created, skipped };
 }
 
@@ -1944,6 +1989,7 @@ function openSettings() {
   $('#setModel').value = settings.model;
   $('#setEngine').value = settings.engine;
   $('#setKeep').checked = localStorage.getItem('keepShots') === '1';
+  $('#setShots').value = shotsMode(); updateShots();
   $('#setEmail').value = localStorage.getItem('backupEmail') || '';
   $('#setScriptUrl').value = localStorage.getItem('mailScriptUrl') || '';
   $('#setScriptToken').value = localStorage.getItem('mailScriptToken') || '';
@@ -2221,6 +2267,64 @@ $('#fileRestore').addEventListener('change', async e => {
   }
 });
 $('#setKeep').onchange = e => localStorage.setItem('keepShots', e.target.checked ? '1' : ''); // 바로 적용
+// 틀리게 읽은 사진 모으기
+async function updateShots() {
+  const { fresh, sent } = await shotCount(), b = $('#btnShots');
+  b.hidden = !fresh && !sent;
+  b.textContent = fresh ? `📤 모은 사진 ${fresh}장 보내기` : `📤 보낸 사진 ${sent}장 다시 보내기`;
+}
+$('#setShots').onchange = async e => {
+  const v = e.target.value, { any } = await shotCount();
+  if (!v && any) {
+    if (!confirm(`모아 둔 사진 ${any}장을 지울까요?`)) { e.target.value = shotsMode(); return; }
+    await clearShots().catch(() => {});
+  }
+  localStorage.setItem('collectShots', v);
+  updateShots();
+};
+// 보내기 창: 찍은 날짜별로 고름. 안 보낸 날짜가 골라져 있어 바로 보낼 수 있음
+let shotSel = null; // { ids: 이번에 보낼 것, pack: 미리 묶어 둔 파일, turn }
+const dayText = d => new Date(+d.slice(0, 4), d.slice(4, 6) - 1, +d.slice(6)).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short' });
+$('#btnShots').onclick = async () => {
+  const days = await shotDays().catch(() => []); if (!days.length || !$('#shotSheet').hidden) return;
+  const first = !days[0].sent;
+  $('#shotDays').innerHTML = days.map(d => `<label class="check"><input type="checkbox" data-ids="${d.ids.join()}" ${first && !d.sent ? 'checked' : ''}><b>${dayText(d.day)}</b><span>${d.ids.length}장${d.sent ? ' · 보냄' : ''}</span></label>`).join('');
+  $('#shotSheet').hidden = false;
+  pushView({ view: 'viewSettings', shots: true }); // 뒤로가기 = 이 창만 닫기
+  packShots();
+};
+// 누른 뒤에 묶으면 큰 사진에서 공유창을 열 수 있는 시간이 지나므로 고를 때 미리 묶어 둠
+async function packShots() {
+  const ids = [...$('#shotDays').querySelectorAll('input:checked')].flatMap(el => el.dataset.ids.split(',').map(Number)), me = shotSel = { ids, pack: null };
+  const b = $('#btnShotSend'); b.disabled = true; b.textContent = ids.length ? '사진 묶는 중…' : '날짜를 골라 주세요';
+  if (!ids.length) return;
+  try {
+    const pack = await bundle(ids, { ...LABELS, rows: '빠진 줄' });
+    if (shotSel !== me) return;
+    me.pack = pack; b.disabled = !pack;
+    b.textContent = pack && pack.count < ids.length ? `${ids.length}장 중 ${pack.count}장 보내기` : `${ids.length}장 보내기`;
+  } catch (e) { if (shotSel === me) b.textContent = '사진을 묶지 못했어요'; }
+}
+$('#shotDays').onchange = packShots;
+const closeShots = () => { if (!$('#shotSheet').hidden) history.back(); };
+$('#btnShotClose').onclick = closeShots;
+$('#btnShotSend').onclick = async () => {
+  const me = shotSel, pack = me?.pack; if (!pack) return;
+  $('#btnShotSend').disabled = true;
+  const how = await shareFile({ file: pack.file, subject: '수리이력 모은 사진', body: `사진 ${pack.count}장` });
+  if (how === 'cancel') { if (shotSel === me) $('#btnShotSend').disabled = false; return; } // 취소하면 안 보낸 것으로 둠
+  await markShotsSent(pack.ids).catch(() => {});
+  await updateShots();
+  toast(how === 'share' ? `${pack.count}장을 보냈어요` : `${pack.count}장을 다운로드 폴더에 저장했어요`, 5000);
+  if (shotSel !== me) return;
+  // 한 번에 다 못 보냈으면 창을 그대로 두고 나머지를 묶음
+  const done = new Set(pack.ids);
+  for (const el of $('#shotDays').querySelectorAll('input:checked')) {
+    const left = el.dataset.ids.split(',').filter(id => !done.has(Number(id)));
+    if (left.length) { el.dataset.ids = left.join(); el.parentNode.querySelector('span').textContent = `${left.length}장`; } else el.parentNode.remove();
+  }
+  if ($('#shotDays').querySelector('input:checked')) packShots(); else closeShots();
+};
 $('#btnSaveSettings').onclick = () => {
   localStorage.setItem('apiKey', $('#setKey').value.trim());
   localStorage.setItem('model', $('#setModel').value);
@@ -2234,7 +2338,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.27-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.27-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);

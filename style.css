@@ -297,6 +297,10 @@ h2.section.first { margin-top: 14px; }
 @media (prefers-color-scheme: dark) { .revisit { background: #3a2c08; color: #ffe7a8; border-color: #b07a10; } .revisit li i { background: #5a4410; color: #ffe7a8; } .revisit li span, .revisit .rv-more { color: #f3d48a; } }
 /* 캡처 불러오기: 고른 사진 모아 두기 */
 #btnTrayRead:disabled { opacity: .4; }
+#shotDays { max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; }
+#shotDays label { min-height: 52px; border-top: 1px solid var(--line); font-size: 18px; }
+#shotDays span { margin-left: auto; color: var(--muted); }
+#btnShotSend:disabled { opacity: .5; }
 .trayTop { display: flex; justify-content: space-between; align-items: center; }
 .trayTop b { font-size: 19px; }
 .trayTop button { border: 0; background: none; color: var(--muted); font-size: 17px; min-height: 44px; padding: 0 8px; }

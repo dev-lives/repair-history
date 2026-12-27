@@ -196,8 +196,16 @@
           <option value="claude-haiku-5-5">Haiku 5.5 (저렴·빠름)</option>
         </select>
       </label>
-      <p class="muted">API 키는 이 폰 안에만 저장됩니다. 사진은 인식에만 쓰고, 오더를 저장하면 앱에서 지웁니다.</p>
+      <p class="muted">API 키는 이 폰 안에만 저장됩니다. 사진은 인식에만 쓰고, 아래에서 켜지 않으면 오더를 저장할 때 앱에서 지웁니다.</p>
       <label class="check"><input type="checkbox" id="setKeep"> 촬영 사진을 폰에 남기기 (다운로드 폴더)</label>
+      <label>틀리게 읽은 사진 모으기
+        <select id="setShots">
+          <option value="">안 모음</option>
+          <option value="need">확인이 필요했던 사진만</option>
+          <option value="all">모두</option>
+        </select>
+      </label>
+      <button id="btnShots" class="big" type="button" hidden></button>
       <p id="learnInfo" class="muted"></p>
       <h2 class="section">내 메일</h2>
       <label>받을 이메일 <span class="muted">(백업·월 내역 엑셀 기본 주소)</span><input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
@@ -259,6 +267,14 @@
       <p class="oaRow"><b>지금 화면</b><span class="oaNew"></span></p>
       <button class="oaFix big primary">접번 고치기</button>
       <button class="oaSame big">같은 고객, 합치기</button>
+    </div>
+  </div>
+  <!-- 모은 사진 보내기: 날짜별로 고름 -->
+  <div id="shotSheet" class="sheet" hidden>
+    <div class="sheetBox">
+      <div class="trayTop"><b>모은 사진 보내기</b><button id="btnShotClose" type="button">닫기</button></div>
+      <div id="shotDays"></div>
+      <button id="btnShotSend" class="big primary" type="button" disabled></button>
     </div>
   </div>
   <!-- 찍거나 고른 사진 모아 두기 → 더 찍기·고르기 → 한꺼번에 읽기 -->
