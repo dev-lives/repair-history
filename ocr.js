@@ -463,10 +463,13 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     if (wide) for (const r of rows) {
       if (r.call_type || !r.flags.includes('콜 구분 확인')) continue;
       const t = circleMark(canvas, { x0: lay.code.x0, x1: lay.msg.x1, y0: r.band.y0, y1: r.band.y1 }, hi, hk);
-      if (r.not_call) { if (t === 'PC') r.call_type = 'P'; else r.call_plain = r.not_call === 'S'; continue; } // call_plain: ⓢ를 읽어서 일반인 줄 (표식을 못 읽은 줄과 구분)
-      if (t) { r.call_type = t; r.flags = r.flags.filter(f => f !== '콜 구분 확인'); } else if (r.maybe_p) r.call_type = 'P';
+      if (r.not_call) { if (t === 'PC') r.call_type = 'P'; else {
+        r.call_plain = r.not_call === 'S'; // ⓢ를 읽어서 일반인 줄 (표식을 못 읽은 줄과 구분)
+        if (r.call_plain && t === 'P' && r.s_like) r.flags = r.flags.filter(f => f !== '콜 구분 확인'); // 동그라미가 하나뿐이고 앞 엔진도 "5)"로 읽음 → 세 근거가 모두 ⓢ
+      } continue; }
+      if (t && t !== '?') { r.call_type = t; r.flags = r.flags.filter(f => f !== '콜 구분 확인'); } else if (r.maybe_p) r.call_type = 'P'; else if (r.no_mark && !t) r.flags = r.flags.filter(f => f !== '콜 구분 확인');
     }
-    rows.forEach(r => { delete r.band; delete r.code_sure; delete r.not_call; delete r.maybe_p; });
+    rows.forEach(r => { delete r.band; delete r.code_sure; delete r.not_call; delete r.maybe_p; delete r.no_mark; delete r.s_like; delete r.mark_like; delete r.heart0; });
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
     const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
     // 자재가 1~4,999원이면 잘못 읽었을 가능성 (시험: 0원을 1,000원으로 읽음) → 확인 표시
@@ -931,12 +934,12 @@ function inkLines(canvas, r, W, { split = 0.045, near = null, lean: maxLean = 8 
 }
 // 문자 칸 첫 줄의 동그라미 표식(ⓟ, ⓟⓒ)을 모양으로 찾음. 글자로는 "(0)"·"6)"처럼 읽혀 자주 놓침 (2026.12.25)
 // 코드 4자리 뒤에 오는 동그라미만 봄: 줄 맨 앞(ⓟ숨고, ⓝ내방)과 숨고 코드 뒤의 ⓢ는 위치가 달라 걸리지 않음
-// 동그라미는 폭·높이가 화면 폭의 3%쯤(숫자는 1.4 × 2.3%)이고 테두리가 끊기지 않음. 하나면 P, 나란히 둘이면 PC, 확실하지 않으면 null
+// 동그라미는 폭·높이가 화면 폭의 3%쯤(숫자는 1.4 × 2.3%)이고 테두리가 끊기지 않음. 하나면 P, 나란히 둘이면 PC, 없으면 null, 확실하지 않으면 '?'
 function circleMark(canvas, r, src, k) {
-  const W = canvas.width, S = W * k, ln = inkLines(canvas, r, W)[0]; if (!ln) return null;
+  const W = canvas.width, S = W * k, ln = inkLines(canvas, r, W)[0]; if (!ln) return '?';
   const x0 = Math.max(0, Math.round((ln.x0 - W * 0.01) * k)), x1 = Math.min(src.width, Math.round((ln.x0 + W * 0.22) * k));
   const y0 = Math.max(0, Math.round((ln.y0 - W * 0.006) * k)), y1 = Math.min(src.height, Math.round((ln.y1 + W * 0.006) * k)), w = x1 - x0, h = y1 - y0;
-  if (w < S * 0.1 || h < S * 0.02) return null;
+  if (w < S * 0.1 || h < S * 0.02) return '?';
   const d = src.getContext('2d').getImageData(x0, y0, w, h).data, g = new Uint8Array(w * h); for (let i = 0; i < g.length; i++) g[i] = d[i * 4];
   const v = [...g].sort((a, b) => a - b), lo = v[Math.floor(v.length * 0.03)], bg = v[Math.floor(v.length * 0.7)], rings = [];
   for (const f of [0.5, 0.6, 0.7, 0.78, 0.85]) { // 테두리 선이 가늘고 연해서 기준을 바꿔 가며 봄
@@ -955,8 +958,8 @@ function circleMark(canvas, r, src, k) {
     }
   }
   rings.sort((p, q) => p.at - q.at);
-  const [one, two] = rings; if (!one || one.at < 0.05 || one.at > 0.13) return null;
-  if (two) return rings.length === 2 && two.at - one.at < 0.045 ? 'PC' : null;
+  const [one, two] = rings; if (!one) return null; if (one.at < 0.05 || one.at > 0.13) return '?';
+  if (two) return rings.length === 2 && two.at - one.at < 0.045 ? 'PC' : '?';
   // 바로 옆 글자도 동그라미만큼 높으면(숫자는 더 낮음) 테두리가 끊겨 못 찾은 두 번째 동그라미
   const th = lo + (bg - lo) * 0.78, H = one.e - one.c, mid = one.b + S * 0.018, band = [0, 0];
   for (let x = Math.round(mid - S * 0.005); x <= Math.min(w - 1, mid + S * 0.005); x++) for (let q = -0.03; q <= 0.07; q += 0.02) {
@@ -1034,12 +1037,23 @@ async function ppRows(canvas, rows, lay, cut, sums) {
       else if (r.call_type === 'P' && got.some(Boolean) && got.every(m => !m || !m[2])) ask();
       else if (!r.call_type && has(/콜 구분/) && (n('S') >= 2 || isS)) r.not_call = isS ? 'S' : true;
       else if (!r.call_type && has(/콜 구분/) && n('P') >= 2 && !n('S') && !n('PC')) r.maybe_p = true;
+      // 표식이 없는 줄: 셋 다 코드 뒤에 바로 시각(또는 똑같은 숫자 하나: "0766 6 00:00")으로 읽었고, 앞 엔진도 괄호 자국을 못 봄.
+      // 아래 circleMark도 동그라미를 못 찾으면 '콜 구분 확인'을 지움 (ⓟ·ⓟⓒ·ⓢ 줄은 흐리게 한 사진까지 셋 다 이렇게 읽힌 적이 없음, 2026.12.27)
+      if (!r.call_type && !r.not_call && !r.maybe_p && !r.mark_like && !has(/접번/) && r.order_no && texts.length >= 3) {
+        const m = texts.map(t => t.replace(/\s/g, '').match(/^(?:\d[_.,\-]?)?(\d{4})([267]?)[0-2]\d[:.][0-5]\d/));
+        r.no_mark = m.every(x => x && r.order_no.endsWith(x[1]) && x[2] === m[0][2]);
+      }
       // 접번 칸이 금 간 액정에 가려진 줄: 셋 다 같게 읽은 코드 + 표의 다른 접번들
       if (has(/접번/) && got.length && got.every(m => m && m[1] === got[0][1]) && !r.order_no?.endsWith(got[0][1])) {
         const near = rows.filter(q => q.order_no && !q.flags.some(f => /접번/.test(f))).map(q => Number(q.order_no)).sort((a, b) => a - b), m = near[near.length >> 1];
         const no = near.length >= 3 && [-10000, 0, 10000].map(d => Math.floor(m / 10000) * 10000 + d + Number(got[0][1])).sort((a, b) => Math.abs(a - m) - Math.abs(b - m))[0];
         if (no && Math.abs(no - m) <= 3000 && !rows.some(q => Number(q.order_no) === no)) r.order_no = String(no);
       }
+    }
+    // 주소 끝 "42♡고"가 "420<2고"로 읽힌 줄: 마지막 글줄을 다시 읽어 셋 다 그 자리가 0이 아니면 0을 뺌 (새 모델은 ♡를 "2"로 읽거나 빠뜨림)
+    if (r.heart0 && /\d0$/.test(r.address || '')) {
+      const l = inkLines(canvas, { x0: lay.code.x0, x1: lay.msg.x1, ...y }, W).at(-1), n = r.address.match(/(\d+)0$/)[1], got = ((l && await read(l))?.texts || []).map(t => t.replace(/\s/g, '').replace(/[oO]/g, '0'));
+      if (got.length >= 3 && got.every(t => t.startsWith(n) && t[n.length] !== '0')) r.address = r.addr_raw = r.address.slice(0, -1);
     }
     // 금액: 쉼표 자리까지 맞는 세 줄이고 부가세가 매출의 10%일 때만
     if (has(/금액|자재|보정/) || !sums?.count(i)) {
@@ -1152,9 +1166,12 @@ function combineSettlement(main, other) {
     }
     if (!r.address && o.address) r.address = o.address; // 주소는 더 길게 읽힌 쪽이 아니라 못 읽은 쪽만 채움
     if (!r.action && o.action) { r.action = o.action; r.action_odd = actionLooksOdd(o.action); }
-    if (o.call_type && r.call_plain) { r.call_plain = false; r.flags.push('콜 구분 확인'); } // 한쪽은 ⓢ, 한쪽은 콜 → 어느 쪽도 믿지 않음
-    else if (!r.call_type && o.call_type) r.call_type = o.call_type;
-    else if (o.call_plain && !r.call_type) r.call_plain = true;
+    const odd = '콜 구분 확인', ask = () => { if (!r.flags.includes(odd)) r.flags.push(odd); };
+    if (o.call_type && r.call_plain) { r.call_plain = false; ask(); } // 한쪽은 ⓢ, 한쪽은 콜 → 어느 쪽도 믿지 않음
+    else if (!r.call_type && (o.call_type || o.call_plain)) { // 저쪽 값을 가져오면 저쪽의 확인 표시도 같이
+      if (o.call_type) r.call_type = o.call_type; else r.call_plain = true;
+      if ((o.flags || []).includes(odd)) ask();
+    }
     // 두 번 읽은 금액이 서로 다르면 어느 쪽도 믿지 않음 → 표시해서 체크를 끔(검수 2026.12.15: 42,000 / 1,742,000)
     // 매출·부가세는 부가세 = 매출의 10%가 맞는 쌍끼리만 비교 (한쪽이 규칙에 안 맞으면 그쪽이 잘못 읽은 것)
     const fits = x => x.sales != null && x.vat != null && Math.abs(x.vat - Math.round(x.sales / 10)) <= 1;

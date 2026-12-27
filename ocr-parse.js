@@ -479,6 +479,15 @@ export function callFromHead(head) {
 }
 export const callTypeFromHead = head => callFromHead(head).type;
 const RE_JIBUN = /[가-힣]{1,6}동\s?\d{1,4}(?:-\d{1,4})?(?![\d가-힣])|[가-힣]{1,6}동\s?\d{1,4}-\d{1,4}/;
+// 정산 문자 칸 주소 끝의 ♡와 잘린 메모("♡고", "♡고객방")를 지움. ♡는 "<2"·"?2"·"%"·"｜"로, 호·층 뒤에서는 "0"·"으"·"인"으로도 읽힘 (2026.12.27)
+// '고객센터'처럼 이름에 든 고객은 남기려고 글 끝에 있을 때만 봄
+const RE_HEART_END = /[<>%?|｜ㅣ;。“”"'`^\s]+[27]?\s*$/;
+export function dropMemo(s) {
+  let t = s.replace(/고\s*객(?:\s*방(?:\s*문(?:\s*요)?)?)?\s*$/, ''), cut = t !== s;
+  if (!cut) { t = s.replace(/([<>%?。“”"][27?%|]?|(?<=\d\s?)[호층]\s?[0-9ㅇ으인]?)\s*고\s*$/, '$1'); cut = t !== s; }
+  for (let i = 0; i < 4; i++) { const m = t.match(RE_HEART_END); if (!m || !/[^\s\d]/.test(m[0])) break; t = t.slice(0, m.index); }
+  return cut ? t.replace(/(?<=\d\s?[호층])\s?[0-9ㅇ으인]\s*$/, '') : t.replace(/(?<=\d호)\d$/, '');
+}
 export function parseMsgAddress(lines) {
   let ls = (Array.isArray(lines) ? lines : [lines]).map(l => String(l || '').trim()).filter(Boolean);
   // Tesseract가 시각 줄 몇 px 위에 짧은 조각 줄("나 움", "호", 앞 줄 ♡ 찌꺼기)을 만들 때가 있음 → 시각 줄보다 위의 짧은(5자 이하) 조각은 무시.
@@ -491,8 +500,9 @@ export function parseMsgAddress(lines) {
   const parts = [ls[0].slice(t.index + t[0].length)];
   for (const l of ls.slice(1)) { if (RE_TIME.test(l)) break; parts.push(l); } // 줄바꿈이 글자 단위라 붙여 씀
   // 글줄 끝·시작의 구두점 잡티("행복로71번길, 11")는 지우고 이음
-  let body = parts.map(p => p.replace(/^[,.;:'"`·]+|[,.;:'"`·]+$/g, '')).join('').split(/[♡♥❤]|<\?|\(\?|©|고\s*객\s*방\s*문|방\s*문\s*요\s*청/)[0];
-  body = body.replace(/_/g, ' ').replace(/^[ⓟⓝⓢⓒ©®\s]+/, '').replace(/[*,?\s]+$/, '').replace(/\s+/g, ' ').trim()
+  let body = parts.map(p => p.replace(/^[,.;:'"`·]+|[,.;:'"`·_、]+$/g, '')).join('').split(/[♡♥❤]|<\?|\(\?|©|고\s*객\s*방\s*문|방\s*문\s*요\s*청/)[0];
+  const heart0 = /\d0(?=[<?%|｜]\S{0,2}\s*(?:고\s*(?:객[\s\S]{0,8})?)?$)/.test(body); // 숫자 바로 뒤의 ♡가 "0<2"로 읽혔을 수 있음(42♡고 → 420<2고) → 새 모델로 확인
+  body = dropMemo(body).replace(/_/g, ' ').replace(/^[ⓟⓝⓢⓒ©®\s]+/, '').replace(/[*,?\s]+$/, '').replace(/\s+/g, ' ').trim()
     .replace(/^([가-힣\s]+?)(?=\d)/, a => a.replace(/\s/g, '')) // 도로명 안에 낀 띄어쓰기("국제 대 로237")
     .replace(/번\s?[길걸]\s?(?=\d)/g, '번길'); // "28번 길13", "573번걸37"
   // 도로명+건물번호 또는 지번(○○동 123-4) 꼴이 맨 앞에 있을 때만 주소로 씀 (메모만 있는 줄이 주소가 되지 않게)
@@ -500,7 +510,7 @@ export function parseMsgAddress(lines) {
   const sp = splitAddress(head);
   // raw: 주소 꼴이 아니어도 시각 뒤 글자를 남김 — 기존 접수 기록 주소와 대조해 접번을 확인하는 데 씀(저장은 안 함)
   if (!(sp && sp.start <= 2) && !(RE_JIBUN.test(head) && head.search(RE_JIBUN) <= 2)) return { address: null, raw: body || null, call_type, call_odd };
-  return { address: body, raw: body, call_type, call_odd };
+  return { address: body, raw: body, call_type, call_odd, heart0 };
 }
 
 // 정산 표 조치 칸(예: "윈설대행 17.6", "R060ti 8g/5700x/32g 264"). 입력값 그대로 저장(숫자 포함).
@@ -733,7 +743,7 @@ export function buildSettlementRows(col, lineH = 30) {
     if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
       band: { y0: top, y1: bottom }, code4, code_sure: seen4.filter(c => c === code4).length >= 2,
-      order_no: a.order_no, visit_date: date, amount, address: msg.address, addr_raw: msg.raw || null, call_type: msg.call_type || null, action, action_odd: actionLooksOdd(action),
+      order_no: a.order_no, visit_date: date, amount, address: msg.address, addr_raw: msg.raw || null, heart0: !!msg.heart0, s_like: !!a.order_no && inBand(col.msg).some(l => new RegExp(a.order_no.slice(-4) + '\\s?[(<{]?\\s?[5sS]\\s?[)>]\\s?[0-2O][\\dO]\\s*[:;.：]').test(l.text)), mark_like: inBand(col.msg).some(l => /(?:[()<®©ⓟ]|\d{4}\s*\d?\s*[^\d\s]).{0,3}[0-2O][\dO]\s*[:;.：]/.test(l.text)), call_type: msg.call_type || null, action, action_odd: actionLooksOdd(action),
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],
     };
