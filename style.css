@@ -295,11 +295,6 @@ h2.section.first { margin-top: 14px; }
 .revisit li span { color: #6b5200; font-size: 14px; }
 .revisit .rv-more { font-size: 13px; margin-top: 4px; color: #8a6200; }
 @media (prefers-color-scheme: dark) { .revisit { background: #3a2c08; color: #ffe7a8; border-color: #b07a10; } .revisit li i { background: #5a4410; color: #ffe7a8; } .revisit li span, .revisit .rv-more { color: #f3d48a; } }
-/* 여러 장 남은 수 */
-.queue-pill { position: fixed; top: calc(64px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 8px;
-  background: #1b2230; color: #fff; border-radius: 22px; padding: 6px 6px 6px 14px; font-size: 14px; box-shadow: 0 2px 10px #0004; white-space: nowrap; }
-.queue-pill[hidden] { display: none; }
-.queue-pill button { border: 0; border-radius: 16px; background: #ffffff2a; color: #fff; padding: 6px 12px; font-size: 14px; }
 /* 캡처 불러오기: 고른 사진 모아 두기 */
 #btnTrayRead:disabled { opacity: .4; }
 .trayTop { display: flex; justify-content: space-between; align-items: center; }
@@ -339,7 +334,7 @@ h2.section.first { margin-top: 14px; }
 .detail-btns .big { word-break: keep-all; }
 
 /* 확인·정산 화면: 저장·취소를 화면 아래에 늘 보이게 */
-#viewConfirm > .row, #viewBatch > .row { position: sticky; bottom: 0; z-index: 4; margin: 14px -14px 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+#viewConfirm > .row, #viewBatch > .row, #viewMulti > .row { position: sticky; bottom: 0; z-index: 4; margin: 14px -14px 0; padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
   background: var(--card); border-top: 1px solid var(--line); }
 html { scroll-padding: 70px 0 96px; }
 /* API 키: 비밀번호 칸(type=password)이면 크롬이 '비밀번호를 저장할까요?'를 띄워서, 글자만 가림 */
@@ -351,7 +346,7 @@ html { scroll-padding: 70px 0 96px; }
 .saving .install-banner { display: none; }
 
 /* 확인 화면: 읽은 값이 크게 한눈에, 누르면 바로 고침 */
-#viewConfirm > .row, #viewBatch > .row { grid-template-columns: 2fr 3fr; }
+#viewConfirm > .row, #viewBatch > .row, #viewMulti > .row { grid-template-columns: 2fr 3fr; }
 #form .was, .brow .was { display: block; margin-top: 4px; font-size: 14px; font-weight: 600; color: var(--warn); white-space: pre-line; overflow-wrap: anywhere; }
 #form .was[hidden] { display: none; }
 #form.compact { display: grid; grid-template-columns: 3fr 2fr; gap: 10px; }
@@ -389,8 +384,8 @@ html { scroll-padding: 70px 0 96px; }
 /* 읽은 칸이 적어도 저장 버튼은 늘 화면 맨 아래 같은 자리에 */
 body.saving { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 body.saving main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding-bottom: 0; }
-#viewConfirm:not([hidden]), #viewBatch:not([hidden]) { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-#viewConfirm > .row, #viewBatch > .row { margin-top: auto; } #preview, #batchList { margin-bottom: 14px; }
+#viewConfirm:not([hidden]), #viewBatch:not([hidden]), #viewMulti:not([hidden]) { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#viewConfirm > .row, #viewBatch > .row, #viewMulti > .row { margin-top: auto; } #preview, #batchList, #multiList { margin-bottom: 14px; }
 #form.compact label:has([name=phone_last4])::after { content: none; } #form.compact .unsure::placeholder { font-size: 20px; }
 @media (prefers-color-scheme: dark) { #form, .brow { --warn: #eab14f; } #btnMoreFields { color: color-mix(in srgb, var(--primary) 72%, var(--text)); } .bflags { color: var(--warn); } .bstate.new { color: color-mix(in srgb, var(--primary) 72%, var(--text)); } }
 
@@ -400,3 +395,20 @@ body.saving main { flex: 1; min-width: 0; display: flex; flex-direction: column;
 .item-cancel { position: absolute; right: 10px; top: 50%; margin-top: -26px; width: 84px; height: 52px; padding: 0; border-radius: 12px;
   border: 1px solid var(--line); background: var(--bg); color: #cf222e; font-size: 15px; font-weight: 700; white-space: nowrap; }
 .item.is-canceled .item-cancel { color: var(--text); }
+
+/* 여러 장: 한 목록에서 보고 한 번에 저장 */
+#btnMore { width: 220px; margin-top: 28px; }
+#btnMultiSave:disabled { opacity: .4; }
+#multiList { display: flex; flex-direction: column; gap: 8px; }
+.mcard { position: relative; width: 100%; flex: none; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
+.mcard.wait { color: var(--muted); font-size: 15px; }
+.mcard.doubt { border-color: #e3b341; background: color-mix(in srgb, var(--card) 88%, #e3b341); }
+.mcard .b1 { padding-right: 48px; column-gap: 12px; }
+.mcard > em { position: absolute; top: 12px; right: 12px; } .mcard.doubt > em { color: var(--warn); }
+.mcard .maddr { font-size: 16px; font-weight: 600; margin: 2px 0; overflow-wrap: anywhere; }
+.mcard .b3 { overflow-wrap: anywhere; }
+.mcard mark { background: #e3b341; color: #1b1f24; border-radius: 5px; padding: 0 4px; }
+.mcard:not(.doubt) mark { display: none; }
+.mcard .was, .mwhy { font-size: 14px; font-weight: 600; color: var(--warn); white-space: pre-line; overflow-wrap: anywhere; margin-top: 4px; }
+.mrow { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; } .mrow > span { display: block; } .mrow .b1 { display: flex; padding: 0; } .mrow .b1 b { font-size: 16px; } .mrow em, .mrow .off-tag { display: none; }
+@media (prefers-color-scheme: dark) { .mcard { --warn: #eab14f; } }

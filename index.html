@@ -96,6 +96,16 @@
       </div>
     </section>
 
+    <!-- 여러 장: 읽은 것을 한 목록에서 보고 한 번에 저장 -->
+    <section id="viewMulti" hidden>
+      <div class="trayTop"><b id="multiCount"></b><button id="btnMultiDrop" type="button">모두 지우기</button></div>
+      <div id="multiList"></div>
+      <div class="row">
+        <button id="btnMultiMore" class="big">📷 이어 찍기</button>
+        <button id="btnMultiSave" class="big primary" disabled>저장</button>
+      </div>
+    </section>
+
     <!-- 월별 내역: 정산일 기준 한 달 목록 -->
     <section id="viewMonth" hidden>
       <div class="mtop">
@@ -186,7 +196,8 @@
           <option value="claude-haiku-5-5">Haiku 5.5 (저렴·빠름)</option>
         </select>
       </label>
-      <p class="muted">API 키는 이 폰 안에만 저장됩니다. 촬영·캡처 사진은 인식에만 쓰고 저장하지 않습니다.</p>
+      <p class="muted">API 키는 이 폰 안에만 저장됩니다. 사진은 인식에만 쓰고, 오더를 저장하면 앱에서 지웁니다.</p>
+      <label class="check"><input type="checkbox" id="setKeep"> 촬영 사진을 폰에 남기기 (다운로드 폴더)</label>
       <p id="learnInfo" class="muted"></p>
       <h2 class="section">내 메일</h2>
       <label>받을 이메일 <span class="muted">(백업·월 내역 엑셀 기본 주소)</span><input id="setEmail" type="email" inputmode="email" placeholder="me@gmail.com"></label>
@@ -216,9 +227,6 @@
 
   <!-- 정산 화면 연속 촬영: 저장 뒤 잠깐 뜨는 '다음 페이지 찍기' -->
   <button id="nextShot" class="big primary next-shot" hidden>📷 정산 다음 페이지 찍기</button>
-
-  <!-- 여러 장 불러오기: 남은 사진 수 -->
-  <div id="queuePill" class="queue-pill" hidden><span></span><button id="btnQueueStop" type="button">그만</button></div>
 
   <!-- 아래 메뉴: 한 손 엄지로 4칸 -->
   <nav id="tabBar">
@@ -299,7 +307,7 @@
     <p id="keepInfo" class="keep-info"></p>
   </div>
 
-  <div id="busy" hidden><div class="spinner"></div><p id="busyText">인식 중…</p></div>
+  <div id="busy" hidden><div class="spinner"></div><p id="busyText">인식 중…</p><button id="btnMore" class="big" type="button" hidden>📷 이어 찍기</button></div>
   <div id="toast" hidden></div>
 
   <script>

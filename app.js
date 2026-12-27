@@ -9,7 +9,7 @@ import { correctSymptom, symptomVocab, addrSim } from './ocr-parse.js';
 import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
-import { keepPhoto, pendingCount, pendingFiles, dropPending } from './pending.js';
+import { keepPhoto, pendingCount, pendingFiles, dropPending, keepRead } from './pending.js';
 import { makeBackupFile, restoreFromFile } from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 
@@ -41,23 +41,23 @@ const settings = {
 let pending = null;
 
 /* ---------- 화면 전환 (안드로이드 뒤로가기 지원) ---------- */
-const VIEWS = ['viewHome', 'viewConfirm', 'viewDetail', 'viewSettings', 'viewBatch', 'viewMonth', 'viewSend'];
+const VIEWS = ['viewHome', 'viewConfirm', 'viewDetail', 'viewSettings', 'viewBatch', 'viewMulti', 'viewMonth', 'viewSend'];
 // 아래 메뉴 4칸으로 오가는 화면
 const TABS = ['viewHome', 'viewMonth', 'viewSend', 'viewSettings'];
 function show(view, byBack) {
   stopVoice(); // 말로 입력을 켠 채 화면을 옮기면 멈춤 (앞 오더의 메모가 다음 오더에 들어갔음)
   closeOther?.();
-  if (!byBack && (!$('#viewConfirm').hidden || !$('#viewBatch').hidden)) guardTap();
+  if (!byBack && ['viewConfirm', 'viewBatch', 'viewMulti'].some(v => !$('#' + v).hidden)) guardTap();
   if (view !== 'viewConfirm' && view !== 'viewBatch') openPhoto = null; // 뒤로가기로 나온 사진은 보관함에 남김
   for (const v of VIEWS) $('#' + v).hidden = v !== view;
   $('#actionBar').hidden = view !== 'viewHome';
-  document.body.classList.toggle('saving', view === 'viewConfirm' || view === 'viewBatch'); // 저장 화면에서는 설치 띠를 숨김
+  document.body.classList.toggle('saving', ['viewConfirm', 'viewBatch', 'viewMulti'].includes(view)); // 저장 화면에서는 설치 띠를 숨김
   const tab = TABS.includes(view);
   $('#tabBar').hidden = !tab;
   document.body.classList.toggle('tabs', tab);
   document.body.classList.toggle('act', view === 'viewHome');
   document.querySelectorAll('#tabBar [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === view));
-  if (view === 'viewHome' && photoQueue.length && !queueRunning) setTimeout(runQueue, 400); // 여러 장: 다음 사진
+  if (view === 'viewMulti') drawMulti();
   window.scrollTo(0, 0);
 }
 // 뒤로가기 기록: 첫 화면에서 몇 칸 들어왔는지(d)를 같이 적어 둠 → 저장·취소하면 그만큼 되돌려, 뒤로가기로 방금 나온 화면이 다시 열리지 않게
@@ -90,7 +90,7 @@ let lastTap = null, tapGuard = null;
 const guardTap = () => { if (lastTap && performance.now() - lastTap.t < 1500) tapGuard = { ...lastTap, until: performance.now() + 600 }; };
 document.addEventListener('click', e => {
   if (!e.isTrusted || !e.detail) return;
-  if (tapGuard && performance.now() < tapGuard.until && Math.hypot(e.clientX - tapGuard.x, e.clientY - tapGuard.y) < 40) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  if (tapGuard && performance.now() < tapGuard.until && Math.hypot(e.clientX - tapGuard.x, e.clientY - tapGuard.y) < (tapGuard.r || 40)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
   tapGuard = null; // 다른 곳을 눌렀으면 두 번 톡이 아님
   lastTap = { x: e.clientX, y: e.clientY, t: performance.now() };
 }, true);
@@ -120,6 +120,7 @@ window.addEventListener('popstate', async e => {
   }
   detailDraft = null;
   if (st.view === 'viewDetail' && st.id != null) renderDetail(st.id);
+  if (st.view === 'viewMulti' && !multi.length) { backToHome(); return; } // 다 저장한 뒤 앞으로가기
   if (st.view === 'viewHome') refreshHome();
   show(st.view, true);
   // 상세에서 돌아오면 목록을 다시 그리고(고친 내용 반영) 보던 자리로
@@ -160,6 +161,7 @@ function toast(msg, ms = 2500) {
 }
 function busy(on, text) {
   $('#busy').hidden = !on;
+  if (!on) $('#btnMore').hidden = true;
   if (text) $('#busyText').textContent = text;
 }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
@@ -176,15 +178,13 @@ const fmtDate = ms => {
 /* ---------- 입력: 촬영 / 캡처 불러오기 ---------- */
 // 촬영: 폰 기본 카메라 앱. (앱 안 카메라는 브라우저가 렌즈 전환·가까운 거리 초점을 못 해서 기본 카메라보다
 // 사진이 나빴음 → 2026.12.13 되돌림. 대신 찍힌 사진을 검사해서 글자가 작거나 흐리면 다시 찍게 안내)
-// 여러 장 읽는 중 다음 사진이 열리기 직전(0.4초)에 누른 것은 무시 (남은 사진이 새로 고른 사진에 밀려 사라졌음)
-$('#btnCamera').onclick = () => { if (!photoQueue.length) $('#fileCamera').click(); };
-$('#btnGallery').onclick = () => { if (!photoQueue.length) $('#fileGallery').click(); };
+$('#btnCamera').onclick = () => $('#fileCamera').click();
+$('#btnGallery').onclick = () => $('#fileGallery').click();
 $('#fileCamera').addEventListener('change', async e => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
-  if (!navigator.onLine) return keepForLater([file]); // 지하 등: 보관했다가 연결되면 읽음
-  lastSource = 'camera'; queueTotal = 0;
+  if (!navigator.onLine) { keepCopy(file); return keepForLater([file]); } // 지하 등: 보관했다가 연결되면 읽음
   busy(true, '사진 확인 중…');
   const m = await checkPhoto(file).catch(() => null);
   busy(false);
@@ -201,8 +201,18 @@ $('#fileCamera').addEventListener('change', async e => {
   const tip = !m ? '' : m.glare >= 0.03 && m.found && m.px >= MIN_PX ? '폰을 조금 기울이거나 몸으로 빛을 가리고 찍어 주세요. (차 안이면 햇빛 반대쪽으로)'
     : dark ? '업무폰 밝기를 올리고, 밤 차 안이면 실내등을 켠 뒤 폰을 고정해서 찍어 주세요.' : shaken ? '팔꿈치를 몸에 붙이고, 찍고 나서 1초쯤 그대로 있어 주세요.' : '';
   if (why && await askRetake(why, m, tip)) return $('#fileCamera').click();
-  await handleImage(file);
+  keepCopy(file);
+  // 이어 찍는 중이면 목록에 더하고, 아니면 한 장만 읽어 바로 확인 화면
+  if (reader || !$('#viewMulti').hidden) return openMulti([file]);
+  await handleImage(file, true);
 });
+// 설정에서 켠 경우에만: 찍은 원본을 다운로드 폴더에 남김 (웹 앱은 갤러리 폴더에 바로 못 넣음). 다시 찍기로 버린 사진과 불러온 사진은 안 남김
+// 크롬은 화면을 누른 뒤 첫 다운로드는 묻지 않으므로 찍을 때마다 한 장씩 받음
+async function keepCopy(file) {
+  if (localStorage.getItem('keepShots') !== '1') return;
+  const d = new Date((await shotDate(file)).t), p = n => String(n).padStart(2, '0');
+  downloadFile(new File([file], `수리이력_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`, { type: file.type || 'image/jpeg' }));
+}
 // 캡처 불러오기: 고른 사진을 아래 창(#tray)에 모아 두고, 더 고르거나 뺀 뒤 한꺼번에 읽음.
 // 삼성 '갤러리'처럼 한 번에 한 장만 넘겨주는 앱이 있어서(multiple을 무시함) 앱 쪽에서 여러 번 고른 것을 모음 (2026.12.26-4)
 let tray = []; // { file, key }
@@ -270,11 +280,19 @@ $('#btnTrayRead').onclick = async () => {
   const files = tray.map(t => t.file).sort((x, y) => (x.lastModified || 0) - (y.lastModified || 0));
   await closeTray();
   if (!navigator.onLine) return keepForLater(files);
-  startQueue(files, 'gallery');
+  if (files.length === 1 && !reader) return void handleImage(files[0]);
+  if (needKey()) return;
+  // 이미 저장한 사진은 한 번만 묻고 뺌
+  busy(true, '사진 확인 중…');
+  const seen = seenPhotos(), old = new Set();
+  if (Object.keys(seen).length) for (const f of files) if (seen[await photoKey(f)]) old.add(f);
+  busy(false);
+  const list = old.size && confirm(`${old.size}장은 이미 저장한 사진이에요. 빼고 읽을까요?`) ? files.filter(f => !old.has(f)) : files;
+  if (!list.length) return toast('같은 사진이라 건너뛰었어요');
+  await openMulti(list);
 };
 
 /* 인터넷이 없을 때 찍은 사진 보관 → 연결되면 홈에서 '지금 읽기' */
-let lastSource = 'gallery';
 async function keepForLater(files) {
   let ok = 0;
   for (const f of files) { try { await keepPhoto(f); ok++; } catch {} }
@@ -285,17 +303,19 @@ async function keepForLater(files) {
 $('#btnKeepShot').onclick = () => $('#fileCamera').click();
 $('#btnKeepGallery').onclick = () => $('#fileGallery').click();
 async function refreshPendingNudge() {
-  const n = await pendingCount(), b = $('#pendingNudge');
+  const n = await pendingCount() + multi.filter(it => !it.pid).length, b = $('#pendingNudge');
   b.hidden = !n || !navigator.onLine;
-  if (n) b.textContent = `📥 연결 없을 때 찍어 둔 사진 ${n}장 · 지금 읽기`;
+  if (n) b.textContent = `📥 아직 저장 안 한 사진 ${n}장 ›`;
 }
 $('#pendingNudge').onclick = async () => {
   const b = $('#pendingNudge');
-  if (b.disabled || photoQueue.length) return;
+  if (b.disabled) return;
   b.disabled = true; // 두 번 눌러도 한 번만
   const files = await pendingFiles().finally(() => { b.disabled = false; });
-  if (!files.length || photoQueue.length) return refreshPendingNudge();
-  startQueue(files, 'pending');
+  if (files.length > 1 || files[0]?._read || multi.length || reader) return openMulti();
+  if (!files.length) return refreshPendingNudge();
+  const res = await handleImage(files[0]);
+  if (!['open', 'multi', 'nokey'].includes(res)) { await dropPending(files[0]._pid); refreshPendingNudge(); } // 못 읽었으면(키 없음) 그대로 둠
 };
 
 let nextShotTimer;
@@ -306,9 +326,12 @@ function showNextShot() {
 $('#nextShot').onclick = () => { $('#nextShot').hidden = true; $('#fileCamera').click(); };
 ['#btnCamera', '#btnGallery', '#q'].forEach(s => $(s).addEventListener('click', () => { $('#nextShot').hidden = true; }));
 
-/* 여러 장 차례로 처리 */
-let photoQueue = [], queueTotal = 0, queueRunning = false;
-// 지금 확인·정산 화면에 열린 사진 { pid(보관해 둔 사진이면), key, info }
+/* ---------- 여러 장: 이어 찍거나 한꺼번에 고른 사진을 뒤에서 읽고, 한 목록에서 보고 한 번에 저장 (2026.12.27-4) ----------
+   - 목록의 사진은 읽기 전에 폰 안(pending.js)에 넣고, 저장하거나 뺄 때 지움. 읽은 값도 같이 두어 앱이 닫혀도 다시 읽지 않음
+   - 저장은 한 장일 때와 같은 함수(prepConfirm·buildRecord, prepBatch·commitBatch)를 화면만 안 띄우고 씀 → 합치기 규칙이 같음
+   - 확인할 것이 하나라도 있는 사진은 한 번에 저장하지 않고 목록에 남김. 눌러서 확인 화면을 열어야 저장됨 */
+let multi = []; // { file, pid, state: 'wait'|'reading'|'done', res: readPhoto 결과, view: 목록에 보이는 내용 }
+// 지금 확인·정산 화면에 열린 사진 { pid(보관해 둔 사진이면), key, info, item(목록에서 연 사진이면) }
 //  - 보관함에서는 저장이나 취소를 해야 지움 (읽자마자 지우면 확인 화면에서 앱이 닫혔을 때 사진도 기록도 남지 않았음)
 //  - '이미 읽은 사진'으로는 저장했을 때만 기억함 (취소한 사진을 다시 넣어도 묻지 않게)
 let openPhoto = null;
@@ -316,33 +339,202 @@ async function finishPhoto(saved) {
   const k = openPhoto; openPhoto = null;
   if (!k) return;
   if (saved) rememberPhoto(k.key, k.info);
-  if (k.pid) await dropPending(k.pid);
+  if (k.item) { await adding; multi = multi.filter(it => it !== k.item); }
+  const pid = k.item ? k.item.pid : k.pid;
+  if (pid) await dropPending(pid);
 }
-function startQueue(files, source) {
-  lastSource = source;
-  photoQueue = files; queueTotal = files.length;
-  return runQueue();
+// 저장·취소 뒤: 목록에서 연 사진이면 목록으로, 아니면 첫 화면으로
+function leavePhoto(fromList) {
+  if (!fromList || !multi.length) return backToHome();
+  guardTap(); // 두 번 톡 친 저장이 목록의 저장까지 누르지 않게
+  pending = null; batch = null;
+  for (const it of multi) it.view = null; // 방금 저장한 기록과 다시 맞춰 봄
+  $('#multiList').textContent = '';
+  history.back();
 }
-function updateQueuePill() {
-  const p = $('#queuePill');
-  p.hidden = !photoQueue.length;
-  p.querySelector('span').textContent = `📚 사진 ${queueTotal - photoQueue.length}/${queueTotal}장째 · 남은 ${photoQueue.length}장`;
+
+let adding = Promise.resolve(); // 폰 안에 넣는 일은 한 번에 하나씩 (같은 사진이 목록에 두 번 들어가지 않게)
+async function keepItem(it) {
+  if (!it.pid) it.pid = await keepPhoto(it.file).catch(() => null);
+  if (!it.pid) toast('폰 저장 공간이 모자라요. 저장하기 전에 앱을 닫으면 사진이 사라져요.', 6000);
 }
-async function runQueue() {
-  if (queueRunning || !photoQueue.length) return;
-  queueRunning = true;
-  try {
-    await unwinding;
-    while (photoQueue.length) {
-      const f = photoQueue.shift(); updateQueuePill();
-      const res = await handleImage(f);
-      if (f._pid && res === 'nokey') { photoQueue = []; break; } // 못 읽었으니 남은 사진까지 보관함에 그대로 둠
-      if (f._pid && res !== 'open') { await dropPending(f._pid); refreshPendingNudge(); }
-      if ($('#viewHome').hidden) break; // 확인 화면이 열림 → 저장·취소 뒤 홈으로 오면 이어서
+function addMulti(files) {
+  const items = files.map(file => ({ file, pid: file._pid, state: 'wait' }));
+  multi.push(...items); drawMulti();
+  adding = adding.then(async () => { for (const it of items) await keepItem(it); });
+  adding.then(readMulti);
+  return items;
+}
+// 폰 안에 남아 있는 사진을 목록에 더함
+function loadPending() {
+  adding = adding.then(async () => {
+    const have = new Set(multi.map(it => it.pid));
+    for (const file of await pendingFiles()) if (!have.has(file._pid)) {
+      if (file._read) noteBand(file._read);
+      multi.push({ file, pid: file._pid, state: file._read ? 'done' : 'wait', res: file._read });
     }
-  } finally { queueRunning = false; updateQueuePill(); }
+  });
+  return adding.then(() => { drawMulti(); readMulti(); });
 }
-$('#btnQueueStop').onclick = () => { const n = photoQueue.length; photoQueue = []; updateQueuePill(); toast(`남은 사진 ${n}장은 넣지 않았어요`); };
+async function openMulti(files) {
+  if (needKey()) return;
+  if (files) addMulti(files); else await loadPending();
+  if ($('#viewMulti').hidden) await go('viewMulti');
+}
+
+let reader = null; // 읽는 중이면 끝날 때 풀리는 약속. 한 장씩 차례로 (메모리)
+function readMulti() {
+  if (reader || readingOne || !multi.some(it => it.state === 'wait')) return;
+  reader = (async () => {
+    const lock = await navigator.wakeLock?.request('screen').catch(() => null); // 읽는 동안 화면이 꺼져 멈추지 않게
+    try {
+      for (let it; navigator.onLine && (it = multi.find(x => x.state === 'wait'));) {
+        it.state = 'reading'; drawMulti();
+        const res = await readPhoto(it.file, () => {}, false).catch(error => ({ error }));
+        if (!navigator.onLine && (res.error || res.used === 'ocr-fallback')) { it.state = 'wait'; break; } // 끊겨서 못 읽은 것은 연결되면 다시
+        if (!it.again && (res.error ? failReason(res.error) : res.extracted.claude_fail) === '인터넷 연결') { it.again = true; it.state = 'wait'; await new Promise(r => setTimeout(r, 3000)); continue; } // 신호가 잠깐 나빴으면 한 번 더
+        await finishRead(it, res);
+      }
+    } finally { reader = null; lock?.release().catch(() => {}); }
+  })();
+}
+addEventListener('online', () => { if (!$('#viewMulti').hidden) loadPending(); else readMulti(); });
+async function finishRead(it, res) {
+  if (!multi.includes(it)) return; // 읽는 동안 뺀 사진
+  it.res = { extracted: {}, shot: { date: today(), t: Date.now(), src: 'now' }, info: {}, ...res, blob: null, error: res.error ? String(res.error.message || res.error) : null };
+  it.state = 'done';
+  if (it.pid && !it.res.error) await keepRead(it.pid, it.res).catch(() => {});
+  drawMulti();
+}
+
+const isSettle = it => !it.res.error && it.res.extracted.screen_type === 'settlement';
+// 신호가 나빠 못 읽은 사진: 누르면 다시 읽음
+const weak = it => it.state === 'done' && !!it.res.error && failReason(it.res.error) === '인터넷 연결';
+// 확인·정산 화면을 띄우지 않고 채워 본 뒤 목록에 보일 것을 뽑음. doubt: 사람이 봐야 하는 것
+async function judge(it) {
+  const { extracted: ex, used, error } = it.res;
+  if (weak(it)) return { doubt: true, why: '', no: '', html: '<span class="b1"><b>인터넷이 약해서 못 읽었어요</b></span>' };
+  if (isSettle(it)) {
+    await prepBatch(it.res);
+    const boxes = [...$('#batchList').querySelectorAll('.brow')], off = boxes.filter(b => !b.querySelector('input[data-k=use]').checked).length;
+    const doubt = !boxes.length || off > 0 || !!badRow() || batch.missing > 0 || batch.shot.src === 'now';
+    const rows = boxes.map((b, i) => `<div class="mrow" data-no="${esc(batch.rows[i].order_no || '')}">${b.querySelector('.btext').innerHTML}${b.querySelector('input[data-k=use]').checked ? '' : `<span class="mwhy">${b.querySelector('.bflags').innerHTML || '확인해 주세요'}</span>`}</div>`).join('');
+    const why = [off && `확인할 줄 ${off}개`, !boxes.length || batch.missing || used === 'ocr-fallback' ? $('#batchNotice').firstChild?.textContent : '', batch.shot.src === 'now' && '정산일을 확인해 주세요'].filter(Boolean).join('\n');
+    return { doubt, why, no: batch.rows.map(r => r.order_no).join(), html: `<span class="b1"><b>정산 ${boxes.length}건</b><i class="bstate muted">정산일 ${batch.shot.date.slice(5).replace('-', '/')}</i></span>${rows}` };
+  }
+  await prepConfirm({ mode: 'capture', extracted: ex, error: error && new Error(error), engine: used });
+  const f = $('#form'), { unsure, target } = pending, v = k => f[k].value.trim(), other = otherCustomer();
+  // 이미 저장된 기록과 전화·주소가 같고 접번이 한 자리만 다르면 같은 화면을 다시 찍은 것일 수 있음 (한 자리보다 더 다르면 재방문으로 봄)
+  const near = target || !ex.phone_last4 || !ex.address ? null : (await searchByLast4(ex.phone_last4)).find(r => r.address && r.order_no?.length === v('order_no').length && editDist(r.order_no, v('order_no')) === 1 && sameAddr(ex.address, r.address))?.order_no;
+  const missed = (ex.done_tab && !ex.action) || (ex.remark_tab && !ex.remark);
+  const val = (k, t = v(k)) => (unsure.has(k) ? `<mark>${esc(t || LABELS[k] + ' 못 읽음')}</mark>` : esc(t));
+  const more = FIELDS.filter(k => !['order_no', 'phone_last4', 'address', 'symptom'].includes(k) && (unsure.has(k) || !empty(ex[k])) && v(k)).map(k => `${LABELS[k]} ${val(k, MONEY.has(k) ? won(v(k)) : v(k))}`);
+  const was = FIELDS.map(k => [k, fieldNote(k)]).filter(x => x[1]).map(([k, t]) => `${LABELS[k]} ${t.replace(/\n/g, ' · ')}`);
+  const why = [other && `접수번호 ${target.order_no}, 다른 고객인가요? (저장된 기록: ${target.phone_last4} · ${target.address})`,
+    ...$('#mergeNotice').textContent.split('\n').filter(l => l && !/기존 기록에 합쳐요|새 기록으로 저장해요|취소로 표시돼|완료된 오더로/.test(l))].filter(Boolean).join('\n');
+  const bad = !!error || !!other || missed || ex.screen_type === 'unknown' || !/^\d{6}$/.test(v('order_no'));
+  // lacks: 전화나 주소가 화면에 없을 뿐 다른 의심은 없음 (조치내용 화면 등)
+  return { doubt: bad || unsure.size > 0, lacks: !bad && [...unsure].every(k => ['phone_last4', 'address'].includes(k) && !v(k)), why, no: v('order_no'), p4: ex.phone_last4 || '', addr: ex.address || '', near,
+    html: `<span class="b1"><b>${val('order_no')}</b><b>${val('phone_last4')}</b><i class="bstate ${target ? 'ok' : 'new'}">${target ? '기존 기록에 합침' : '새 기록'}</i>${target && isCanceledRec(target) ? '<i class="bstate warn">취소 → 정상</i>' : ''}</span>
+      <span class="maddr">${val('address')}</span>${v('symptom') ? `<span class="b3">${val('symptom')}</span>` : ''}${more.length ? `<span class="b3">${more.join(' · ')}</span>` : ''}${was.length ? `<span class="was">${esc(was.join('\n'))}</span>` : ''}` };
+}
+const judgeAll = () => alone(async () => {
+  for (const it of [...multi]) if (it.state === 'done' && !it.view && !$('#viewMulti').hidden) { it.view = await judge(it); pending = null; batch = null; }
+}).catch(e => toast(`오류: ${e.message}`, 6000));
+// 같은 화면을 두 번 찍었는데 다르게 읽혔을 수 있는 사진: 접번은 다른데 전화·주소가 같거나, 접번은 같은데 전화가 다름.
+// 재접수일 수도 있어 저절로 합치지 않고 확인하게 함 (둘 다 노랗게: 어느 쪽이 틀렸는지 모름)
+function clash(it) {
+  const a = it.view; if (!a?.p4) return '';
+  if (a.near) return `저장된 #${a.near}와 전화·주소가 같아요. 두 번 찍은 건가요?`;
+  for (const { view: b } of multi) {
+    if (!b?.p4 || b === a) continue;
+    if (a.no === b.no) { if (a.p4 !== b.p4) return `같은 접수번호인데 전화 뒤 4자리가 ${b.p4}인 사진이 있어요`; }
+    else if (a.p4 === b.p4 && a.addr && b.addr && sameAddr(a.addr, b.addr)) return `#${b.no || '접번 못 읽음'} 사진과 전화·주소가 같아요. 두 번 찍은 건가요?`;
+  }
+  return '';
+}
+// 한 번에 저장해도 되는 사진. 전화·주소가 없는 화면은 같은 접번의 접수 화면이 목록에 같이 있으면 됨 (접수부터 저장하므로)
+const ready = it => !!it.view && !clash(it) && (!it.view.doubt || (it.view.lacks && multi.some(o => o !== it && o.view && !o.view.doubt && !clash(o) && !isSettle(o) && o.view.no === it.view.no)));
+const same = (it, i) => !!it.view.no && multi.slice(0, i).some(o => o.view && !isSettle(o) && o.view.no === it.view.no);
+async function drawMulti() {
+  if ($('#viewMulti').hidden) return;
+  await judgeAll();
+  if ($('#viewMulti').hidden) return;
+  const left = multi.filter(it => it.state !== 'done').length, ok = multi.filter(ready).length, b = $('#btnMultiSave');
+  $('#multiCount').textContent = `사진 ${multi.length}장${left ? ` · 읽는 중 ${multi.length - left + 1}/${multi.length}` : ''}`;
+  b.textContent = ok ? `${ok}장 저장` : '저장'; b.disabled = !ok;
+  // 아직 저장 전인 접수 사진이 목록에 같이 있는 정산 줄
+  const nos = new Set(multi.filter(it => it.view && !isSettle(it)).map(it => it.view.no));
+  const settle = h => h.replace(/data-no="(\d+)">(?:(?!class="mrow").)*/gs, (m, no) => (nos.has(no) ? m.replace('<i class="bstate new">접수 기록 없음</i>', '<i class="bstate ok">접수 사진과 한 건</i>') : m));
+  const card = (it, i) => {
+    if (!it.view) return `<div class="mcard wait">${it.state === 'wait' ? '기다리는 중' : '읽는 중…'}</div>`;
+    const why = [clash(it), it.view.why].filter(Boolean).join('\n'), html = isSettle(it) ? settle(it.view.html) : same(it, i) ? it.view.html.replace('>새 기록<', '>위 사진과 한 건<') : it.view.html;
+    return `<button type="button" class="mcard btext${ready(it) ? '' : ' doubt'}" data-i="${i}">${html}${why ? `<span class="mwhy">${esc(why)}</span>` : ''}<em>${ready(it) ? '고치기' : weak(it) ? '다시 읽기' : '확인'}</em></button>`;
+  };
+  // 바뀐 카드만 다시 그림 (누르는 순간 다른 사진이 읽혀도 누름이 사라지지 않게)
+  const box = $('#multiList'), cards = multi.map(card);
+  while (box.children.length > cards.length) box.lastChild.remove();
+  cards.forEach((h, i) => {
+    const old = box.children[i]; if (old?._h === h) return;
+    const t = document.createElement('template'); t.innerHTML = h; const el = t.content.firstElementChild; el._h = h;
+    if (old) old.replaceWith(el); else box.append(el);
+  });
+}
+$('#multiList').onclick = async e => {
+  const el = e.target.closest('button[data-i]'), it = el && multi[Number(el.dataset.i)]; if (!it?.view || saving) return;
+  saving = true;
+  try {
+    if (weak(it)) { it.state = 'wait'; it.view = null; it.again = true; drawMulti(); readMulti(); return; }
+    openPhoto = { key: it.res.key, info: it.res.info, item: it };
+    if (isSettle(it)) await openBatch(it.res);
+    else {
+      await openConfirm({ mode: 'capture', blob: it.file, extracted: it.res.extracted, error: it.res.error && new Error(it.res.error), engine: it.res.used });
+      prepareImage(it.file).then(b => { if (openPhoto?.item === it && b.cropped) setPreview(b); }).catch(() => {}); // 업무폰 화면만 편 사진으로 바꿔 보여 줌
+    }
+  } finally { saving = false; }
+};
+$('#btnMultiMore').onclick = () => $('#fileCamera').click();
+$('#btnMultiDrop').onclick = async () => {
+  if (saving || !confirm(`사진 ${multi.length}장을 저장하지 않고 지울까요?`)) return;
+  const all = multi; multi = []; await adding;
+  for (const it of all) if (it.pid) await dropPending(it.pid);
+  backToHome();
+};
+$('#btnMultiSave').onclick = async () => {
+  if (saving) return;
+  // 누른 순간 화면에 보이던 것만. 접수 화면부터, 그다음 정산. 같은 화면끼리는 찍은 순서 (나중에 찍은 값이 남음)
+  const list = multi.filter(ready).sort((x, y) => isSettle(x) - isSettle(y) || x.view.doubt - y.view.doubt || x.res.shot.t - y.res.shot.t), nos = list.map(it => it.view.no);
+  if (!list.length) return;
+  saving = true; busy(true, '저장 중…');
+  let n = 0, fail = '';
+  try {
+    await alone(async () => {
+      for (const [i, it] of list.entries()) {
+        const now = await judge(it);
+        if (now.doubt || now.near || now.no !== nos[i]) continue; // 앞 사진을 저장하고 나니 확인할 것이 생김 (같은 접번인데 다른 고객, 정산 줄이 다른 접번에 맞춰짐)
+        if (isSettle(it)) await commitBatch();
+        else { const { rec } = buildRecord(readForm()); await storeRecord(rec); }
+        openPhoto = { key: it.res.key, info: it.res.info, item: it };
+        await finishPhoto(true); n++;
+      }
+    });
+  } catch (e) { fail = `저장하다가 멈췄어요: ${e.message}`; }
+  saving = false; busy(false); pending = null; batch = null;
+  for (const it of multi) it.view = null;
+  toast(fail || `${n}장 저장했어요`, fail ? 6000 : 2500);
+  if ($('#viewMulti').hidden) return refreshHome();
+  if (multi.length) { scrollTo(0, 0); drawMulti(); } else backToHome();
+};
+// 한 장 읽는 중에 '이어 찍기': 읽던 사진을 목록에 넣고 카메라를 다시 엶
+let readingOne = null; // 지금 읽는 한 장 { file, item }
+$('#btnMore').onclick = () => {
+  const job = readingOne; if (!job) return;
+  $('#fileCamera').click();
+  const it = job.item = { file: job.file, pid: job.file._pid, state: 'reading' };
+  multi.push(it); busy(false);
+  adding = adding.then(() => keepItem(it));
+  if ($('#viewMulti').hidden) go('viewMulti');
+};
 
 /* 같은 사진 두 번 읽기 막기: 읽은 사진의 지문(SHA-256)을 최근 500장까지 기억 */
 async function photoKey(file) {
@@ -378,16 +570,13 @@ function pickEngine() {
 }
 
 // OCR 진행 상태를 로딩 화면 문구로
-function ocrStatus(m) {
-  if (/loading|initializ/.test(m.status)) busy(true, 'OCR 준비 중…\n(처음 한 번만 받아요 · 글자 읽는 부품 약 25MB)');
-  else if (m.status === 'detail') busy(true, '글자가 작아서 더 자세히 읽는 중…\n(몇 초 더 걸려요)');
-  else if (m.status === 'recognizing text' && !/자세히/.test($('#busyText').textContent))
-    busy(true, `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%`);
-}
+const ocrText = m => (/loading|initializ/.test(m.status) ? 'OCR 준비 중…\n(처음 한 번만 받아요 · 글자 읽는 부품 약 25MB)'
+  : m.status === 'detail' ? '글자가 작아서 더 자세히 읽는 중…\n(몇 초 더 걸려요)'
+  : m.status === 'recognizing text' && !/자세히/.test($('#busyText').textContent) ? `무료 OCR로 읽는 중… ${Math.round((m.progress || 0) * 100)}%` : null);
 
-async function runOcr(file) {
+async function runOcr(file, say) {
   const { extractOcr } = await import('./ocr.js'); // OCR을 쓸 때만 불러옴
-  return extractOcr(file, ocrStatus);
+  return extractOcr(file, m => { const t = ocrText(m); if (t) say(t); });
 }
 
 // Claude 인식이 안 된 이유를 짧은 말로 (무료 OCR로 조용히 넘어가면 판독률이 떨어진 이유를 알 수 없음)
@@ -401,41 +590,61 @@ function failReason(err) {
   return m.slice(0, 60);
 }
 
-// 반환: 'open' 확인·정산 화면을 엶, 'nokey' API 키가 없어 읽지 않음, 그 밖(건너뜀·못 여는 사진)은 없음
-async function handleImage(file) {
+// Claude 인식인데 API 키가 없으면 알리고 설정을 엶
+function needKey() {
+  if (pickEngine() !== 'claude' || settings.apiKey) return false;
+  toast('Claude 인식은 API 키가 필요해요. 설정에서 키를 넣거나 무료 OCR을 고르세요.', 4000);
+  openSettings();
+  return true;
+}
+// 한 장 읽고 바로 확인·정산 화면을 엶. camera: 방금 찍은 사진 (읽는 동안 '이어 찍기'를 보여 줌)
+// 반환: 'open' 확인·정산 화면을 엶, 'multi' 이어 찍기로 목록에 들어감, 'nokey' API 키가 없어 읽지 않음, 그 밖(건너뜀·못 여는 사진)은 없음
+async function handleImage(file, camera = false) {
   openPhoto = null;
-  $('#busyText').textContent = '';
-  const engine = pickEngine();
-  if (engine === 'claude' && !settings.apiKey) {
-    toast('Claude 인식은 API 키가 필요해요. 설정에서 키를 넣거나 무료 OCR을 고르세요.', 4000);
-    openSettings();
-    return 'nokey';
-  }
+  if (needKey()) return 'nokey';
   const key = await photoKey(file), seen = key && seenPhotos()[key];
   if (seen && !confirm(`이 사진은 ${fmtDate(seen.t)}에 이미 읽었어요${seen.what ? ` (${seen.what})` : ''}.\n다시 읽을까요?`)) {
     toast('같은 사진이라 건너뛰었어요');
     return;
   }
-  busy(true, photoQueue.length || queueTotal > 1 ? `인식 중… (${queueTotal - photoQueue.length}/${queueTotal})` : '인식 중…');
-  lastShot = await shotDate(file); // 정산 화면이면 이 날짜로 실적월을 정함
-  let blob;
-  try {
-    blob = await prepareImage(file);
-  } catch {
-    busy(false);
-    toast('이미지를 열 수 없어요');
-    return;
-  }
+  $('#busyText').textContent = '';
+  busy(true, '인식 중…');
+  const job = readingOne = { file, item: null };
+  $('#btnMore').hidden = !camera;
+  const res = await readPhoto(file, t => { if (!job.item) busy(true, t); }, true, key).catch(error => ({ error }));
+  if (readingOne === job) readingOne = null;
+  if (job.item) { await finishRead(job.item, res); readMulti(); return 'multi'; }
+  if (!$('#btnMore').hidden) { const r = $('#btnMore').getBoundingClientRect(); tapGuard = { x: r.x + r.width / 2, y: r.y + r.height / 2, r: r.width / 2, until: performance.now() + 600 }; } // 누르려던 순간 확인 화면으로 바뀌면 그 누름은 무시
+  busy(false);
+  if (res.unopened) { toast('이미지를 열 수 없어요'); return; }
+  openPhoto = { pid: file._pid, key: res.error ? null : key, info: res.info };
+  if (!res.error && res.extracted.screen_type === 'settlement') { await openBatch(res); fromCamera = camera; }
+  else await openConfirm({ mode: 'capture', blob: res.blob, extracted: res.extracted, error: res.error, engine: res.used });
+  return 'open';
+}
+// 위쪽 띠의 총액·단가로 구한 회사 오더 수 → 단가에 씀. 총액은 저장하지 않으므로 앱을 켜 둔 동안만 들고 있음
+function noteBand({ extracted, shot }) {
+  if (extracted.band && !(bandNow?.t > shot.t)) bandNow = { ...extracted.band, date: shot.date, t: shot.t, at: Date.now() };
+}
+
+// 사진 한 장 읽기 (화면은 건드리지 않음). say: 진행 문구, preview: 확인 화면에 보일 사진도 만듦
+// 반환: { extracted, error, used 쓴 엔진, blob, shot 찍은 날, key, info }
+async function readPhoto(file, say, preview = true, key = undefined) {
+  const engine = pickEngine();
+  key ??= await photoKey(file);
+  const shot = await shotDate(file); // 정산 화면이면 이 날짜로 실적월을 정함
+  let blob = null;
+  if (preview || engine === 'claude') try { blob = await prepareImage(file); } catch { return { extracted: {}, error: new Error('이미지를 열 수 없어요'), unopened: true, used: engine, shot, key: null, info: {} }; }
   let extracted = {};
   let error = null;
   let used = engine;
   try {
-    extracted = engine === 'claude' ? await extract(blob, settings, blob.cropped ? () => prepareImage(file, 0.9, true) : null) : await runOcr(file);
+    extracted = engine === 'claude' ? await extract(blob, settings, blob.cropped ? () => prepareImage(file, 0.9, true) : null) : await runOcr(file, say);
   } catch (err) {
     error = err;
     // 자동 모드에서 Claude가 실패하면(인터넷·키 문제 등) 무료 OCR로 한 번 더
     if (engine === 'claude' && settings.engine === 'auto') {
-      try { extracted = await runOcr(file); used = 'ocr-fallback'; extracted.claude_fail = failReason(err); error = null; } catch {}
+      try { extracted = await runOcr(file, say); used = 'ocr-fallback'; extracted.claude_fail = failReason(err); error = null; } catch {}
     }
   }
   // 내가 전에 고친 글자 기억 적용 (무료 OCR만): 같은 글자를 또 틀리면 자동으로 고침
@@ -452,7 +661,7 @@ async function handleImage(file) {
   }
   // 주소 확인: 정부 도로명주소 데이터로 "도로명 + 건물번호"가 실제로 있는지 확인, 도로명 오독은 고침
   if (!error && extracted?.address) {
-    $('#busyText').textContent = '주소 확인 중…';
+    say('주소 확인 중…');
     const v = await verifyAddress(extracted.address, { alt: extracted.address_alt, near: extracted.address_near });
     extracted.address_guess = !!v.guess; if (v.guess) (extracted.unsure ||= []).push('address');
     extracted.address_read = v.read;
@@ -462,37 +671,42 @@ async function handleImage(file) {
   }
   // 정산 표: 줄마다 문자 칸에서 뽑은 주소를 확인 (동시에)
   if (!error && extracted.screen_type === 'settlement' && (extracted.rows || []).some(r => r.address)) {
-    $('#busyText').textContent = '주소 확인 중…';
+    say('주소 확인 중…');
     await Promise.all(extracted.rows.filter(r => r.address).map(async r => {
       const v = await verifyAddress(r.address);
       r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status) && !v.guess; r.address_ocr = v.address;
     }));
   }
-  // 위쪽 띠의 총액·단가로 구한 회사 오더 수 → 단가에 씀. 총액은 저장하지 않으므로 앱을 켜 둔 동안만 들고 있음
-  if (extracted.band && !(bandNow?.t > lastShot.t)) bandNow = { ...extracted.band, date: lastShot.date, t: lastShot.t, at: Date.now() };
-  busy(false);
+  noteBand({ extracted, shot });
   const info = { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' };
-  openPhoto = { pid: file._pid, key: error ? null : key, info };
-  if (!error && extracted.screen_type === 'settlement') {
-    payHiddenBatch = (extracted.rows || []).length > 0 && (extracted.rows || []).every(r => !r.pay_method);
-    await openBatch(extracted.rows || [], used, extracted.missing || 0, extracted.claude_fail);
-    return 'open';
-  }
-  await openConfirm({ mode: 'capture', blob, extracted, error, engine: used });
-  return 'open';
+  return { extracted, error, used, blob, shot, key: error ? null : key, info };
 }
 
 /* ---------- 확인/수정 화면 ---------- */
-async function openConfirm({ mode, blob = null, extracted = {}, target = null, error = null, engine = null }) {
+const openConfirm = o => alone(async () => {
+  await prepConfirm(o);
+  renderRevisit();
+  await go('viewConfirm');
+  sizeText();
+});
+// 확인·정산 화면의 칸(#form·#batchList·pending·batch)은 하나뿐이라, 여는 일과 목록의 판정·저장이 겹치지 않게 차례대로 함
+// (겹치면 저장하던 정산에 막 읽힌 다른 사진의 줄이 섞였음). 안에서 alone을 또 부르면 멈추므로 주의
+let turn = Promise.resolve();
+function alone(fn) { const p = turn.then(fn); turn = p.catch(() => {}); return p; }
+function setPreview(blob) {
+  const p = $('#preview');
+  if (p.src) URL.revokeObjectURL(p.src);
+  p.hidden = !blob;
+  if (blob) p.src = URL.createObjectURL(blob);
+}
+// 확인 화면의 칸을 채우고 봐야 할 칸을 표시 (화면은 띄우지 않음)
+async function prepConfirm({ mode, blob = null, extracted = {}, target = null, error = null, engine = null }) {
   pending = { mode, blob, extracted, target, engine, typed: {} }; // typed: 사람이 고친 칸과 그 값
   if (mode === 'capture') pending.target = await findByOrderNo(extracted.order_no);
 
-  const preview = $('#preview');
-  if (preview.src) URL.revokeObjectURL(preview.src);
-  preview.hidden = !blob;
-  preview.classList.remove('zoom');
+  setPreview(blob);
+  $('#preview').classList.remove('zoom');
   $('#form').classList.remove('all');
-  if (blob) preview.src = URL.createObjectURL(blob);
 
   // 같은 접수번호를 다시 찍으면 새로 읽은 값으로 덮어씀 (못 읽은 칸·메모 등 화면에 없는 값만 기존 유지)
   fillForm(pending.target ? (mode === 'capture' ? overwrite(pending.target, extracted) : merge(pending.target, extracted)) : extracted);
@@ -512,9 +726,6 @@ async function openConfirm({ mode, blob = null, extracted = {}, target = null, e
   }
   markUnsure();
   updateNotice(error);
-  renderRevisit();
-  await go('viewConfirm');
-  sizeText();
 }
 
 const formValues = () => Object.fromEntries(FIELDS.map(k => [k, $('#form')[k].value]));
@@ -744,7 +955,9 @@ function merge(existing, incoming) {
   return out;
 }
 
-$('#btnCancel').onclick = async () => { if (saving) return; await finishPhoto(false); backToHome(); };
+// 목록에서 연 사진은 '저장 안 함'을 돌아가기로 알기 쉬워서 물음
+const dropAsk = l => !l || confirm('이 사진을 저장하지 않고 지울까요?');
+$('#btnCancel').onclick = async () => { if (saving) return; const l = openPhoto?.item; if (!dropAsk(l)) return; await finishPhoto(false); leavePhoto(l); };
 
 // 이미 저장된 두 기록을 하나로: 방금 고친 기록(mine)의 값을 쓰고, 빈 칸은 그 번호의 기록(base)에서 채움
 // typed: 이번에 사람이 고친 칸 (늘 우선)
@@ -844,8 +1057,6 @@ async function saveForm() {
     return;
   }
   if (v.order_no && v.order_no.length !== 6 && v.order_no !== pending.target?.order_no) { toast('접수번호 6자리를 확인해 주세요'); $('#form').order_no.focus(); return; }
-  // 날짜 칸에 안 보이는 예전 꼴(12/14)의 방문일은 고치지 않았으면 그대로 둠
-  if (!v.visit_date && pending.target?.visit_date && !('visit_date' in pending.typed)) v.visit_date = pending.target.visit_date;
   const other = otherCustomer();
   if (other) {
     const a = await askOther(other);
@@ -853,9 +1064,33 @@ async function saveForm() {
     if (a === 'fix') { const n = $('#form').order_no; n.classList.add('unsure'); n.focus(); n.select(); return; }
     v.phone_last4 = other.phone_last4; v.address = pending.filledAddress = other.address; pending.addrOk = other.ok;
   }
-  const now = Date.now();
+  const { rec, revived } = buildRecord(v);
+  // 수정 화면에서 접번을 이미 있는 번호로 바꾸면 그 기록과 합침 (같은 접번이 2건 생겼음)
+  const same = pending.mode === 'edit' && v.order_no !== pending.target.order_no ? await findByOrderNo(v.order_no) : null;
+  if (same && same.id !== rec.id) {
+    const one = joinRecords(same, rec, pending.typed), lost = lostValues(same, rec, one);
+    if (!confirm(`접수번호 ${v.order_no} 기록이 이미 있어요.\n(${[same.phone_last4, same.address || same.symptom].filter(Boolean).join(' · ') || '내용 없음'})\n두 기록을 하나로 합칠까요?` + (lost.length ? `\n\n없어지는 값: ${lost.join(', ')}` : ''))) return;
+    one.updated_at = Date.now();
+    await replaceRecords(one, rec.id);
+    toast('두 기록을 합쳤어요');
+    backToHome();
+    return;
+  }
+  await storeRecord(rec);
+  toast(revived ? '기존 기록에 합치고 정상 접수로 되돌렸어요' : pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
+  pending = null;
+  const l = openPhoto?.item;
+  await finishPhoto(true);
+  // 저장 후에는 첫 화면(검색)으로. 방금 저장한 기록이 최근 기록 맨 위에 보임
+  $('#q').value = '';
+  leavePhoto(l);
+}
+// 확인 화면의 값(v)으로 저장할 기록을 만듦. revived: 취소였던 오더가 되살아남
+function buildRecord(v) {
+  // 날짜 칸에 안 보이는 예전 꼴(12/14)의 방문일은 고치지 않았으면 그대로 둠
+  if (!v.visit_date && pending.target?.visit_date && !('visit_date' in pending.typed)) v.visit_date = pending.target.visit_date;
   // 원본 사진은 저장하지 않음 (인식·확인 화면에서만 메모리로 사용)
-  const rec = pending.target ? { ...pending.target, ...v } : { ...v, created_at: now };
+  const rec = pending.target ? { ...pending.target, ...v } : { ...v, created_at: Date.now() };
   // 주소 확인 여부: 확인된 주소 그대로이거나, 사람이 직접 고쳐 쓴 주소면 확인된 것으로 봄
   rec.address_ok = !v.address ? false : v.address !== pending.filledAddress ? true : !!pending.addrOk;
   // 주소 출처: 접수·결제 화면이나 사람이 쓴 주소. 예전 정산 주소를 그대로 둔 경우만 settle 유지
@@ -867,29 +1102,15 @@ async function saveForm() {
   if (pending.target && (v.pay_method || null) !== (pending.target.pay_method || null)) delete rec.pay_guess; // 결제를 직접 고침
   if (revived) rec.canceled = false;
   else if (pending.target && isCanceledRec(pending.target)) rec.canceled = true; // 예전 기록(status만 취소)을 수정해도 취소 유지
-  // 수정 화면에서 접번을 이미 있는 번호로 바꾸면 그 기록과 합침 (같은 접번이 2건 생겼음)
-  const same = pending.mode === 'edit' && v.order_no !== pending.target.order_no ? await findByOrderNo(v.order_no) : null;
-  if (same && same.id !== rec.id) {
-    const one = joinRecords(same, rec, pending.typed), lost = lostValues(same, rec, one);
-    if (!confirm(`접수번호 ${v.order_no} 기록이 이미 있어요.\n(${[same.phone_last4, same.address || same.symptom].filter(Boolean).join(' · ') || '내용 없음'})\n두 기록을 하나로 합칠까요?` + (lost.length ? `\n\n없어지는 값: ${lost.join(', ')}` : ''))) return;
-    one.updated_at = now;
-    await replaceRecords(one, rec.id);
-    toast('두 기록을 합쳤어요');
-    backToHome();
-    return;
-  }
+  return { rec, revived };
+}
+async function storeRecord(rec) {
   rec.status = computeStatus(rec);
-  rec.updated_at = now;
+  rec.updated_at = Date.now();
   rec.id = await saveRecord(rec);
   // 무료 OCR이 읽은 글자를 사람이 고쳤으면 기억 (다음에 같은 글자를 또 틀리면 자동으로 고침)
   if (pending.mode === 'capture' && pending.engine !== 'claude')
-    for (const k of ['address', 'symptom', 'remark', 'action']) if (pending.extracted?.[k] && v[k]) learn(pending.extracted[k], v[k]);
-  toast(revived ? '기존 기록에 합치고 정상 접수로 되돌렸어요' : pending.target ? '기존 기록에 합쳤어요' : '저장했어요');
-  pending = null;
-  await finishPhoto(true);
-  // 저장 후에는 첫 화면(검색)으로. 방금 저장한 기록이 최근 기록 맨 위에 보임
-  $('#q').value = '';
-  backToHome();
+    for (const k of ['address', 'symptom', 'remark', 'action']) if (pending.extracted?.[k] && rec[k]) learn(pending.extracted[k], rec[k]);
 }
 
 // 확인 화면 → 첫 화면. (상세에서 수정으로 들어온 경우에도 첫 화면까지 돌아감)
@@ -1335,15 +1556,21 @@ async function renderDetail(id) {
 
 /* ---------- 정산 표 일괄 반영 (지난정산·처리실적) ---------- */
 let batch = null; // { rows, engine, shot }
-let lastShot = null; // 방금 넣은 사진을 찍은 날
+let fromCamera = false; // 방금 찍은 한 장이면 저장 뒤 '다음 페이지 찍기'를 보여 줌
 const PAYS = ['', '카드', '통장', '현금', '미수'];
 
-let payHiddenBatch = false;
-async function openBatch(rows, engine, missing = 0, fail = '') {
-  batch = { rows: rows.map(r => ({ ...r, action_read: r.action })), engine, missing, fail, shot: lastShot || { date: today(), src: 'now' } };
+const openBatch = res => alone(async () => {
+  fromCamera = false;
+  await prepBatch(res);
+  await go('viewBatch');
+});
+// 정산 화면의 줄을 채움 (화면은 띄우지 않음)
+async function prepBatch({ extracted, used: engine, shot }) {
+  const { rows = [], missing = 0, claude_fail: fail = '' } = extracted;
+  batch = { rows: rows.map(r => ({ ...r, action_read: r.action })), engine, missing, fail, shot: { ...shot } };
   // 결제 칸이 화면 밖이라 한 줄도 안 보이면 (사용자 결정 2026.12.24): 이미 저장된 결제가 있으면 그대로, 없으면 '통장'으로 채우고
   // '추정' 표시(pay_guess). 나중에 결제가 보이는 사진을 찍으면 그 값으로 바뀜
-  batch.pay_hidden = payHiddenBatch; payHiddenBatch = false;
+  batch.pay_hidden = rows.length > 0 && rows.every(r => !r.pay_method);
   for (const r of batch.rows) for (const k of ['address', 'addr_raw', 'address_ocr']) if (r[k]) r[k] = stripJibun(r[k]);
   await matchExisting(batch.rows);
   await crossCheckAddress(batch.rows);
@@ -1354,7 +1581,6 @@ async function openBatch(rows, engine, missing = 0, fail = '') {
     r.flags = (r.flags || []).filter(f => f !== '결제 확인');
   }
   await renderBatch();
-  await go('viewBatch');
 }
 
 // 정산 표의 접번을 이미 저장된 기록과 맞춤. 접번을 잘못 읽어 기록과 안 맞는 줄은
@@ -1620,7 +1846,7 @@ $('#batchList').addEventListener('change', e => {
   }
 });
 
-$('#btnBatchCancel').onclick = async () => { if (saving) return; await finishPhoto(false); backToHome(); };
+$('#btnBatchCancel').onclick = async () => { if (saving) return; const l = openPhoto?.item; if (!dropAsk(l)) return; await finishPhoto(false); leavePhoto(l); };
 $('#btnBatchSave').onclick = async () => {
   if (saving || !batch) return;
   saving = true;
@@ -1629,21 +1855,35 @@ $('#btnBatchSave').onclick = async () => {
 async function saveBatch() {
   document.activeElement?.blur(); // 금액을 쓰던 중에 바로 저장을 눌러도 고친 값까지 반영
   await rowWork;
-  const boxes = [...$('#batchList').querySelectorAll('.brow')], nos = new Set();
-  // 저장에 넣은 줄에 틀린 칸이 있으면 그 줄을 펼쳐서 보여 줌 (말없이 빠지거나 금액 없이 저장되지 않게)
-  for (const box of boxes) {
+  const bad = badRow();
+  if (bad) return openRow(...bad);
+  const { merged, created, skipped } = await commitBatch(), l = openPhoto?.item, next = fromCamera;
+  batch = null;
+  await finishPhoto(true);
+  toast(`기존 기록 반영 ${merged}건 · 새 기록 ${created}건` + (skipped ? ` · ${skipped}건 저장 안 됨` : ''), 4000);
+  leavePhoto(l);
+  // 카메라로 한 장 찍은 정산 화면이면 다음 페이지를 바로 찍을 수 있게
+  if (next && !l) showNextShot();
+}
+// 저장에 넣은 줄에 틀린 칸이 있으면 그 줄 [줄, 칸, 알림] (말없이 빠지거나 금액 없이 저장되지 않게)
+function badRow() {
+  const nos = new Set();
+  for (const box of $('#batchList').querySelectorAll('.brow')) {
     if (!box.querySelector('input[data-k=use]').checked) continue;
     const r = batch.rows[Number(box.dataset.i)];
     const bad = [...box.querySelectorAll('input[data-k]')].find(i => MONEY.has(i.dataset.k) && i.value.trim() && parseAmount(i.value) == null);
-    if (bad) { openRow(box, bad.dataset.k, `${LABELS[bad.dataset.k]}: 숫자로 적어 주세요`); return; }
-    if (needs(r)) { openRow(box, needs(r)); return; }
-    if (nos.has(r.order_no)) { openRow(box, 'order_no', `접수번호 ${r.order_no} 줄이 두 개예요`); return; }
+    if (bad) return [box, bad.dataset.k, `${LABELS[bad.dataset.k]}: 숫자로 적어 주세요`];
+    if (needs(r)) return [box, needs(r)];
+    if (nos.has(r.order_no)) return [box, 'order_no', `접수번호 ${r.order_no} 줄이 두 개예요`];
     nos.add(r.order_no);
     fillAmount(r);
   }
+  return null;
+}
+async function commitBatch() {
   let merged = 0, created = 0, skipped = 0;
   const now = Date.now();
-  for (const box of boxes) {
+  for (const box of $('#batchList').querySelectorAll('.brow')) {
     const r = batch.rows[Number(box.dataset.i)];
     if (!box.querySelector('input[data-k=use]').checked || !/^\d{6}$/.test(r.order_no || '')) { skipped++; continue; }
     // 매출·부가세는 처리금액이 있을 때만 저장(부가세 10% 검사를 통과했거나 사람이 고친 값) — 의심스러운 낱개 값은 넣지 않음
@@ -1680,12 +1920,7 @@ async function saveBatch() {
     if (batch.engine !== 'claude' && r.action_read && r.action) learn(r.action_read, r.action);
   }
   try { if (!localStorage.lastSettleShot || batch.shot.date > localStorage.lastSettleShot) localStorage.lastSettleShot = batch.shot.date; } catch {}
-  batch = null;
-  await finishPhoto(true);
-  toast(`기존 기록 반영 ${merged}건 · 새 기록 ${created}건` + (skipped ? ` · ${skipped}건 저장 안 됨` : ''), 4000);
-  backToHome();
-  // 카메라로 찍은 정산 화면이면 다음 페이지를 바로 찍을 수 있게 (여러 장 불러오기 중이면 다음 장이 알아서 열림)
-  if (lastSource === 'camera' && !photoQueue.length) showNextShot();
+  return { merged, created, skipped };
 }
 
 /* ---------- 설정 ---------- */
@@ -1693,6 +1928,7 @@ function openSettings() {
   $('#setKey').value = settings.apiKey;
   $('#setModel').value = settings.model;
   $('#setEngine').value = settings.engine;
+  $('#setKeep').checked = localStorage.getItem('keepShots') === '1';
   $('#setEmail').value = localStorage.getItem('backupEmail') || '';
   $('#setScriptUrl').value = localStorage.getItem('mailScriptUrl') || '';
   $('#setScriptToken').value = localStorage.getItem('mailScriptToken') || '';
@@ -1969,6 +2205,7 @@ $('#fileRestore').addEventListener('change', async e => {
     toast('복원 실패: ' + err.message, 4000);
   }
 });
+$('#setKeep').onchange = e => localStorage.setItem('keepShots', e.target.checked ? '1' : ''); // 바로 적용
 $('#btnSaveSettings').onclick = () => {
   localStorage.setItem('apiKey', $('#setKey').value.trim());
   localStorage.setItem('model', $('#setModel').value);
@@ -1982,7 +2219,7 @@ $('#btnSaveSettings').onclick = () => {
 attachVoice($('#btnVoiceForm'), $('#form').memo);
 
 /* ---------- 설치 / 실행 환경 안내 ---------- */
-const APP_VERSION = '2026.12.27-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
+const APP_VERSION = '2026.12.27-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시)
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isSamsung = /SamsungBrowser/i.test(navigator.userAgent);
 const isInApp = /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(navigator.userAgent);
