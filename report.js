@@ -251,7 +251,7 @@ export async function sendFileByScript({ file, subject, body }, { url, token, em
       body: JSON.stringify({ token, to: email, subject, body, filename: file.name, mime: file.type, b64: await toB64(file) }) });
     const out = await res.json().catch(() => null);
     if (!out) throw new Error(`발송 스크립트 응답을 못 읽음 (${res.status}) — 웹 앱 배포 주소·액세스 권한(모든 사용자)을 확인`);
-    if (!out.ok) throw new Error(out.error || '발송 실패');
+    if (!out.ok) throw Object.assign(new Error(out.error || '발송 실패'), { refused: true });
     return out;
   } catch (e) {
     if (e.name === 'AbortError') throw new Error('시간 초과 — 인터넷이나 스크립트 주소를 확인');

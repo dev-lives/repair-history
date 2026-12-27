@@ -13,10 +13,11 @@ import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending, keepRead, pendingFile } from './pending.js';
 import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent as markShotsSent, bundle, freeShots } from './shots.js';
 import * as pp from './pp.js'; // 배포 직후 옛 pp.js가 와도 켜지게 이름을 짚어 불러오지 않음
-import { makeBackupFile, restoreFromFile } from './backup.js';
+import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
+const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.27-19'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.27-20'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -1418,7 +1419,9 @@ async function refreshBackupNudge() {
   const n = (await allRecords()).length, last = Number(localStorage.getItem('lastBackupAt') || 0);
   const days = last ? Math.floor((Date.now() - last) / 86400e3) : null;
   const b = $('#backupNudge');
-  const need = last ? days >= 7 && n > 0 : n >= 10;
+  let need = last ? days >= 7 && n > 0 : n >= 10;
+  // 자동으로 보내는 폰: 마지막 백업 뒤로 바뀐 것이 없으면 알릴 일이 아님
+  if (need && last && autoBackupCfg()) need = localStorage.getItem('lastBackupSig') !== await backupSig();
   b.hidden = !need;
   if (need) b.textContent = last ? `💾 백업한 지 ${days}일 됐어요 · 지금 백업하기` : `💾 기록 ${n}건 · 아직 백업 안 했어요 · 지금 백업하기`;
 }
@@ -2353,14 +2356,21 @@ async function updateBackupInfo() {
   $('#backupInfo').textContent = `저장된 기록 ${n}건 · 마지막 백업 ${last ? fmtDate(Number(last)) : '없음'}`;
   const c = scriptCfg(), ready = !!(c.url && c.token);
   $('#btnBackSend').textContent = ready ? '⚡ 바로 발송' : '⚡ 바로 발송 (설정 필요)';
+  showAutoBack();
   $('#btnBackSend').classList.toggle('primary', ready); $('#btnMailBackup').classList.toggle('primary', !ready); // 설정 전에는 예전처럼 공유창이 기본
 }
 
 // 백업 보내기: 월 내역 엑셀과 같은 네 가지 방법, 같은 '바로 발송' 설정
+// 설정의 받을 이메일을 바꿔 저장: 그 주소로 자동 백업을 받던 폰이면 새 주소로 따라감
+function setMail(email) {
+  const old = localStorage.getItem('backupEmail');
+  if (old && validEmail(email) && localStorage.getItem('autoBackupTo') === old) localStorage.setItem('autoBackupTo', email);
+  localStorage.setItem('backupEmail', email);
+}
 function backupEmail() {
   const email = $('#setEmail').value.trim();
   if (!validEmail(email)) { toast('이메일 주소를 확인해 주세요'); $('#setEmail').focus(); return null; }
-  localStorage.setItem('backupEmail', email);
+  setMail(email);
   return email;
 }
 async function makeBackup() {
@@ -2369,7 +2379,50 @@ async function makeBackup() {
   catch (e) { toast('백업 실패: ' + e.message, 4000); return null; }
   finally { busy(false); }
 }
-const markBackup = () => { localStorage.setItem('lastBackupAt', String(Date.now())); updateBackupInfo(); refreshHome(); };
+const noteBackup = b => { localStorage.setItem('lastBackupAt', String(Date.now())); localStorage.setItem('lastBackupSig', b?.sig || ''); updateBackupInfo(); }; // sig는 실제로 보낸 것이 확인된 바로 발송만
+const markBackup = b => { noteBackup(b); refreshHome(); };
+
+/* 자동 백업: 바로 발송을 설정한 폰은 앱을 열 때(다시 볼 때도) 하루 한 번, 바뀐 기록이 있으면 조용히 보냄.
+   받는 곳(autoBackupTo)은 설정에서 자동을 켜거나 ⚡ 바로 발송으로 백업을 보낸 주소만. 백업에는 고객 주소가 있어, 월 내역을 남에게 보내며 적은 주소로는 가지 않게 함.
+   실패해도 하던 일을 막지 않음. 계속 안 되면 7일 뒤 홈의 백업 알림이 뜸 */
+let autoSending = false;
+const autoTo = () => localStorage.getItem('autoBackupTo'); // null = 아직 안 정함, '' = 끔
+function autoBackupCfg() {
+  const email = localStorage.getItem('backupEmail') || '';
+  const { url } = pickScriptUrl(localStorage.getItem('mailScriptUrl')), token = localStorage.getItem('mailScriptToken'); // 구글 스크립트 주소가 확실할 때만
+  return backupSig && url && token && validEmail(email) && autoTo() === email ? { url, token, email } : null;
+}
+async function autoBackup() {
+  const c = autoBackupCfg(), today = new Date().toDateString(), day = k => new Date(Number(localStorage.getItem(k) || 0)).toDateString();
+  if (!c || autoSending || MIXED || !navigator.onLine || document.hidden || !$('#busy').hidden || day('lastBackupAt') === today) return;
+  const ago = Date.now() - Number(localStorage.getItem('autoBackupTry') || 0); if (ago >= 0 && ago < 3600e3) return;
+  autoSending = true;
+  try {
+    const b = await makeBackupFile();
+    if (!b.count || b.sig === localStorage.getItem('lastBackupSig')) return;
+    // 답을 못 받고 끊긴 것은 메일이 이미 갔을 수 있으니, 같은 내용은 오늘 또 보내지 않음
+    if (day('autoBackupTry') === today && b.sig === localStorage.getItem('autoBackupTrySig')) return;
+    localStorage.setItem('autoBackupTry', String(Date.now())); localStorage.setItem('autoBackupTrySig', b.sig);
+    await sendFileByScript(b, c);
+    noteBackup(b); refreshBackupNudge();
+  } catch (e) {
+    if (e.refused) localStorage.setItem('autoBackupTrySig', ''); // 스크립트가 못 보냈다고 답함: 한 시간 뒤 다시
+    console.warn('자동 백업 실패', e);
+  } finally { autoSending = false; }
+}
+function showAutoBack() {
+  const box = $('#setAutoBack'); if (!box) return; // 옛 index.html과 섞였을 때
+  const c = scriptCfg(), email = $('#setEmail').value.trim();
+  $('#autoBackRow').hidden = !(c.url && c.token);
+  box.checked = !!email && autoTo() === email;
+  $('#autoBackTo').textContent = validEmail(email) ? email : '';
+}
+if ($('#setAutoBack')) $('#setAutoBack').onchange = e => { // 바로 적용
+  if (!e.target.checked) localStorage.setItem('autoBackupTo', '');
+  else { const email = backupEmail(); if (email) localStorage.setItem('autoBackupTo', email); }
+  showAutoBack();
+};
+$('#setEmail').addEventListener('input', showAutoBack);
 $('#btnBackSend').onclick = async () => {
   const c = scriptCfg();
   if (!(c.url && c.token)) { await openSend(); openAutoMail(); return; }
@@ -2379,7 +2432,8 @@ $('#btnBackSend').onclick = async () => {
   try {
     const out = await sendFileByScript(b, { ...c, email });
     busy(false);
-    markBackup();
+    if (autoTo() !== '') localStorage.setItem('autoBackupTo', email); // 백업이 실제로 간 내 주소: 끄지 않았으면 다음부터 자동
+    markBackup(b);
     toast(`✅ ${email}(으)로 백업 ${b.count}건을 보냈어요.` + (out.left != null ? ` (오늘 남은 발송 ${out.left}회)` : ''), 4000);
   } catch (e) {
     busy(false);
@@ -2498,7 +2552,7 @@ $('#btnSaveSettings').onclick = () => {
   localStorage.setItem('apiKey', $('#setKey').value.trim());
   localStorage.setItem('model', $('#setModel').value);
   localStorage.setItem('engine', $('#setEngine').value);
-  localStorage.setItem('backupEmail', $('#setEmail').value.trim());
+  setMail($('#setEmail').value.trim()); showAutoBack();
   localStorage.setItem('mailScriptUrl', $('#setScriptUrl').value.trim());
   localStorage.setItem('mailScriptToken', $('#setScriptToken').value.trim());
   updateUse();
@@ -2639,5 +2693,7 @@ if ('serviceWorker' in navigator) {
     .then(reg => reg.update())
     .catch(() => {});
 }
+setTimeout(autoBackup, 5000); // 시작 작업과 새 버전 새로고침이 끝난 뒤
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(autoBackup, 3000); });
 window.appStarted = APP_VERSION; // index.html이 시작에 실패했는지 봄
 if (!MIXED) fresh.set(0); // 끝까지 켜진 뒤에만 지움 (먼저 지우면 시작하다 오류가 날 때 끝없이 다시 열림)
