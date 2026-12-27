@@ -454,7 +454,7 @@ async function handleImage(file) {
   if (!error && extracted?.address) {
     $('#busyText').textContent = '주소 확인 중…';
     const v = await verifyAddress(extracted.address, { alt: extracted.address_alt, near: extracted.address_near });
-    if (v.guess) (extracted.unsure ||= []).push('address');
+    extracted.address_guess = !!v.guess; if (v.guess) (extracted.unsure ||= []).push('address');
     extracted.address_read = v.read;
     extracted.address = v.address;
     extracted.address_status = v.status;
@@ -465,7 +465,7 @@ async function handleImage(file) {
     $('#busyText').textContent = '주소 확인 중…';
     await Promise.all(extracted.rows.filter(r => r.address).map(async r => {
       const v = await verifyAddress(r.address);
-      r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status); r.address_ocr = v.address;
+      r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status) && !v.guess; r.address_ocr = v.address;
     }));
   }
   // 위쪽 띠의 총액·단가로 구한 회사 오더 수 → 단가에 씀. 총액은 저장하지 않으므로 앱을 켜 둔 동안만 들고 있음
@@ -523,7 +523,7 @@ function markUnsure() {
   const f = $('#form'), { mode, extracted, target, filled } = pending;
   pending.filledAddress = filled.address;
   const newAddr = mode === 'capture' && !empty(extracted.address) && filled.address === extracted.address;
-  pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) : !!target?.address_ok;
+  pending.addrOk = newAddr ? ADDR_OK.has(extracted.address_status) && !extracted.address_guess : !!target?.address_ok;
   const unsure = new Set(mode === 'capture' ? (extracted.unsure || []).filter(k => filled[k] === String(extracted[k] ?? '')) : []);
   if (newAddr && !pending.addrOk) unsure.add('address');
   // 꼭 있어야 하는 칸을 못 읽었으면 빈 채로 지나치지 않게 표시 (전화가 비면 나중에 뒤 4자리로 찾을 수 없음)
@@ -803,7 +803,7 @@ function otherCustomer() {
   if (mode !== 'capture' || !target || empty(target.phone_last4) || empty(target.address)) return null;
   const get = k => (k in typed ? typed[k].trim() : extracted[k]), phone_last4 = String(get('phone_last4') ?? '').replace(/\D/g, ''), address = get('address');
   if (phone_last4.length !== 4 || empty(address) || phone_last4 === target.phone_last4 || sameAddr(address, target.address)) return null;
-  return { phone_last4, address, ok: 'address' in typed || ADDR_OK.has(extracted.address_status) };
+  return { phone_last4, address, ok: 'address' in typed || (ADDR_OK.has(extracted.address_status) && !extracted.address_guess) };
 }
 let closeOther = null; // 묻는 창이 열려 있으면 닫는 함수 (뒤로가기로 화면을 나갈 때)
 function askOther(o) {
