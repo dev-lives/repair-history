@@ -6,7 +6,7 @@ import { checkPhoto, MIN_PX, MIN_SHARP, MIN_STEEP } from './capture.js';
 import { extract, parseAmount } from './ai.js';
 import { useNow } from './usage.js';
 import { attachVoice, stopVoice } from './voice.js';
-import { correctSymptom, symptomVocab, addrSim, usualAmount } from './ocr-parse.js';
+import { correctSymptom, symptomVocab, addrSim, usualAmount, applyCall } from './ocr-parse.js';
 import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
 import { shotDate, today } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
@@ -17,7 +17,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.28-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.28-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -523,7 +523,7 @@ async function judge(it) {
     const why = [off && `확인할 줄 ${off}개`, !boxes.length || batch.missing || used === 'ocr-fallback' ? $('#batchNotice').firstChild?.textContent : '', batch.shot.src === 'now' && '정산일을 확인해 주세요'].filter(Boolean).join('\n');
     return { doubt, hold, why, no: batch.rows.map(r => r.order_no).join(), html: `<span class="b1"><b>정산 ${boxes.length}건</b><i class="bstate muted">정산일 ${batch.shot.date.slice(5).replace('-', '/')}</i></span>${rows}` };
   }
-  await prepConfirm({ mode: 'capture', extracted: ex, error: error && new Error(error), engine: used });
+  await prepConfirm({ mode: 'capture', extracted: ex, error: error && new Error(error), engine: used, shot: it.res.shot });
   const f = $('#form'), { unsure, target } = pending, v = k => f[k].value.trim(), other = otherCustomer();
   // 이미 저장된 기록과 전화·주소가 같고 접번이 한 자리만 다르면 같은 화면을 다시 찍은 것일 수 있음 (한 자리보다 더 다르면 재방문으로 봄)
   const near = target || !ex.phone_last4 || !ex.address ? null : (await searchByLast4(ex.phone_last4)).find(r => r.address && r.order_no?.length === v('order_no').length && editDist(r.order_no, v('order_no')) === 1 && sameAddr(ex.address, r.address))?.order_no;
@@ -595,7 +595,7 @@ $('#multiList').onclick = async e => {
     const file = await photoFile(it);
     if (isSettle(it)) await openBatch(it.res);
     else {
-      await openConfirm({ mode: 'capture', extracted: it.res.extracted, error: it.res.error && new Error(it.res.error), engine: it.res.used });
+      await openConfirm({ mode: 'capture', extracted: it.res.extracted, error: it.res.error && new Error(it.res.error), engine: it.res.used, shot: it.res.shot });
       prepareImage(file).catch(() => file).then(b => { if (openPhoto?.item === it) setPreview(b); }); // 업무폰 화면만 편 사진 (원본까지 같이 펼치면 메모리를 두 배로 씀)
     }
   } finally { saving = false; }
@@ -713,7 +713,7 @@ async function handleImage(file, camera = false) {
   if (res.unopened) { toast('이미지를 열 수 없어요'); return; }
   openPhoto = { pid: file._pid, key: res.error ? null : key, info: res.info, file };
   if (!res.error && res.extracted.screen_type === 'settlement') { await openBatch(res); fromCamera = camera; }
-  else await openConfirm({ mode: 'capture', blob: res.blob, extracted: res.extracted, error: res.error, engine: res.used });
+  else await openConfirm({ mode: 'capture', blob: res.blob, extracted: res.extracted, error: res.error, engine: res.used, shot: res.shot });
   return 'open';
 }
 // 위쪽 띠의 총액·단가로 구한 회사 오더 수 → 단가에 씀. 총액은 저장하지 않으므로 앱을 켜 둔 동안만 들고 있음
@@ -795,8 +795,8 @@ function setPreview(blob) {
   if (blob) p.src = URL.createObjectURL(blob);
 }
 // 확인 화면의 칸을 채우고 봐야 할 칸을 표시 (화면은 띄우지 않음)
-async function prepConfirm({ mode, blob = null, extracted = {}, target = null, error = null, engine = null }) {
-  pending = { mode, blob, extracted, target, engine, error, typed: {}, yellow: new Set() }; // typed: 사람이 고친 칸과 그 값, yellow: 한 번이라도 노랗게 보인 칸
+async function prepConfirm({ mode, blob = null, extracted = {}, target = null, error = null, engine = null, shot = null }) {
+  pending = { mode, blob, extracted, target, engine, error, shot: shot || { date: today(), t: Date.now(), src: 'now' }, typed: {}, yellow: new Set() }; // typed: 사람이 고친 칸과 그 값, yellow: 한 번이라도 노랗게 보인 칸
   if (mode === 'capture') pending.target = await findByOrderNo(extracted.order_no);
 
   setPreview(blob);
@@ -882,7 +882,7 @@ function fieldNote(k) {
 // 목록에 보일 짧은 글: 저장하면 실제로 달라지는 것과, 읽었지만 쓰지 않는 것만
 function listNote(k) {
   const { old, unused } = fieldDiff(k), say = x => (MONEY.has(k) ? won(x) : x), name = LABELS[k];
-  return [old != null && `${name} 바뀜: ${say(old)} → ${say($('#form')[k].value) || '빈칸'}`, unused != null && `${name} 그대로 둠 (사진에는 ${say(unused)})`].filter(Boolean).join('\n');
+  return [old != null && `${name} 바뀜: ${say(old)} → ${say($('#form')[k].value) || (k === 'call_type' ? '일반' : '빈칸')}`, unused != null && `${name} 그대로 둠 (사진에는 ${say(unused)})`].filter(Boolean).join('\n');
 }
 function fieldDiff(k) {
   const { target, extracted, typed } = pending, v = $('#form')[k].value, old = target?.[k], read = extracted[k];
@@ -940,6 +940,7 @@ function sameRemark(a, b) {
 function overwrite(existing, incoming) {
   const out = { ...existing };
   for (const k of FIELDS) {
+    if (k === 'call_type') { const c = photoCall(incoming, existing); if (c !== undefined && !((incoming.unsure || []).includes(k) && (!empty(existing[k]) || existing.call_t))) out[k] = c; continue; }
     if (empty(incoming[k])) continue;
     if (!MONEY.has(k) && !empty(existing[k]) && tight(existing[k]) === tight(incoming[k])) continue; // 띄어쓰기만 다르면 저장된 글을 그대로 둠
     // 정산 화면에서 들어왔던 주소(예전 버전)는 접수 화면 주소로 항상 바꿈 — 주소 기준은 접수 화면
@@ -1008,7 +1009,13 @@ $('#form').order_no.addEventListener('change', e => { orderLookup = retarget(e.t
 async function retarget(no) {
   if (pending?.mode !== 'capture') return;
   const p = pending, found = await findByOrderNo(no);
-  if (pending !== p || found?.id === p.target?.id) return;
+  if (pending !== p) return;
+  if (p.extracted.calls) { // 콜 구분은 고친 접번의 줄에서 다시 고름. 읽은 줄 가운데 없으면 확인할 칸으로
+    const x = p.extracted = { ...applyCall({ ...p.extracted, order_no: no }), order_no: p.extracted.order_no };
+    if (no && x.calls.length && !x.calls.some(c => c.code === no.slice(-4))) x.unsure.push('call_type');
+    if (!found && !p.target && !('call_type' in p.typed)) { $('#form').call_type.value = p.filled.call_type = x.call_type || ''; markUnsure(); }
+  }
+  if (found?.id === p.target?.id) return;
   p.target = found;
   const memo = $('#form').memo, m = p.memo, own = memo.value === m.shown ? m.own : ownMemo(memo.value, m.old);
   // 앞서 맞춘 기록에서 온 값은 버리고, 사진에서 읽은 값과 사람이 고친 칸만으로 다시 채움
@@ -1092,10 +1099,11 @@ function joinRecords(base, mine, typed) {
     if (k === 'memo' || k === 'settle_seen' || MONEY.has(k) || empty(mine[k])) continue;
     if (k === 'address' && keepAddr) continue;
     if (k === 'visit_date' && !empty(base[k]) && !(k in typed)) continue; // 방문일은 먼저 저장된 값
+    if (k === 'call_type' && !(k in typed) && base.call_t > (mine.call_t || 0)) continue; // 콜 구분은 나중에 정한 값
     out[k] = mine[k];
   }
   if ('call_type' in typed) out.call_type = mine.call_type || null; // '일반'으로 고친 것도 고친 값
-  if ('call_type' in typed || !empty(mine.call_type)) { if (mine.call_t) out.call_t = mine.call_t; else delete out.call_t; }
+  if ('call_type' in typed || (!empty(mine.call_type) && !(base.call_t > (mine.call_t || 0)))) { if (mine.call_t) out.call_t = mine.call_t; else delete out.call_t; }
   if (keepMoney) out.material = base.material ?? mine.material ?? null;
   else if (!full(mine)) { for (const k of MONEY) out[k] = mine[k] ?? base[k] ?? null; } // 둘 다 정산 전: 빈 칸만 채움
   else { for (const k of MONEY) out[k] = mine[k] ?? null; if (mine.amount_src) out.amount_src = mine.amount_src; else delete out.amount_src; }
@@ -1214,11 +1222,11 @@ function setCheck(rec, keys) { const c = [...new Set(keys.filter(Boolean))]; if 
 // 목록에서 한꺼번에 저장할 때: 전에 남은 것 중 이번에 확실히 읽은 칸은 빼고, 이번에 노란 칸을 더함
 function unseenKeys(rec, more) {
   const { extracted: ex, unsure, target } = pending;
-  const sure = k => !empty(ex[k]) && !unsure.has(k) && !(ex.unsure || []).includes(k) && String(rec[k] ?? '') === String(ex[k]);
+  const sure = k => (!empty(ex[k]) || (k === 'call_type' && ex.call_plain)) && !unsure.has(k) && !(ex.unsure || []).includes(k) && String(rec[k] ?? '') === String(ex[k]);
   return [...(target?.check || []).filter(k => !sure(k)), ...[...unsure], ...more, ex.done_tab && !ex.action && 'action', ex.remark_tab && !ex.remark && 'remark', ex.screen_type === 'unknown' && 'order_no'];
 }
 // 확인 화면에서 저장: 사람이 본 칸은 확인된 것. 새 사진을 합칠 때 화면에 안 나온 칸(이 사진에 없던 값)은 그대로 둠
-const seenKeys = () => (pending.mode === 'edit' ? [] : (pending.target?.check || []).filter(k => empty(pending.extracted[k]) && !(k in pending.typed)));
+const seenKeys = () => (pending.mode === 'edit' ? [] : (pending.target?.check || []).filter(k => empty(pending.extracted[k]) && !(k === 'call_type' && pending.extracted.call_plain) && !(k in pending.typed)));
 // 확인 화면의 값(v)으로 저장할 기록을 만듦. revived: 취소였던 오더가 되살아남
 function buildRecord(v) {
   // 날짜 칸에 안 보이는 예전 꼴(12/14)의 방문일은 고치지 않았으면 그대로 둠
@@ -1232,6 +1240,10 @@ function buildRecord(v) {
   else if (!(pending.target?.address_src === 'settle' && v.address === pending.target.address)) rec.address_src = 'intake';
   if ((v.settle_seen ?? null) !== (pending.target?.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
   if ('call_type' in pending.typed) rec.call_t = Date.now(); // 직접 고른 콜 구분은 그 뒤에 찍은 사진만 바꿈
+  else if (pending.mode === 'capture') { // 사진으로 정한 콜 구분은 찍은 시각을 남김 (정산 화면과 같은 규칙)
+    const c = photoCall(pending.extracted, pending.target);
+    if (c !== undefined && c === (v.call_type || null)) rec.call_t = pending.shot.t;
+  }
   // 취소였던 오더의 화면을 새로 찍어 합치면 다시 살아난 오더 → 정상으로 (수정 화면에서 고친 경우는 그대로)
   const revived = pending.mode === 'capture' && pending.target && isCanceledRec(pending.target);
   if (pending.target && (v.pay_method || null) !== (pending.target.pay_method || null)) delete rec.pay_guess; // 결제를 직접 고침
@@ -1896,13 +1908,18 @@ const okText = r => (needs(r) ? `${LABELS[needs(r)]} 적기` : '맞아요, 저�
 // 이 줄을 저장하면 콜 구분이 무엇이 되는지. undefined면 저장된 값을 그대로 둠
 //  - 표식이 안 보이면 그대로 둠. ⓢ·ⓞ를 읽었으면(call_plain) 전에 P·PC콜로 잘못 저장된 것을 일반으로 되돌림 (사용자 2026.12.27: 앱에서 고치지 않고 다시 찍어 바로잡음)
 //  - S콜이 나중에 P콜로 바뀌기도 하므로, 콜 구분을 정한 사진(call_t: 찍은 시각)보다 먼저 찍은 사진은 바꾸지 않음. call_t가 없는 옛 기록은 저장한 날과 견줌
-function callNow(r, ex) {
-  const shot = batch.shot, day = t => { const d = new Date(t || 0), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+function callNow(r, ex, shot = batch.shot) {
+  const day = t => { const d = new Date(t || 0), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
   if (r.call_type_manual) return r.call_type || null;
   if (ex?.call_t > shot.t) return undefined;
   if (r.call_type) return r.call_type;
   if (!r.call_plain || shot.src === 'now' || ex?.call_type === 'N') return undefined;
   return ex?.call_type && !ex.call_t && shot.date < day(ex.updated_at) ? undefined : null;
+}
+// 접수 화면에서 읽은 콜 구분도 같은 규칙. 단, 찍은 시각을 모르는 옛 기록의 콜 구분은 저장한 날보다 먼저 찍은 사진으로 바꾸지 않음
+function photoCall(r, ex) {
+  const s = pending.shot;
+  return ex?.call_type && !ex.call_t && s.t < new Date(ex.updated_at || 0).setHours(0, 0, 0, 0) ? undefined : callNow(r, ex, s);
 }
 // 접힌 줄에 보이는 요약: 접번·주소·금액. 배지는 평소와 다른 것만 (새 기록, 추정 결제, 콜 구분, 바뀌는 금액, 취소였던 오더)
 async function sumHtml(r) {
@@ -2147,7 +2164,7 @@ async function commitBatch() {
       if (rec.visit_date && d < rec.visit_date) d = rec.visit_date;
       if (!rec.settle_manual && (!rec.settle_seen || d < rec.settle_seen)) rec.settle_seen = d;
     }
-    const sure = k => !empty(incoming[k]) && String(rec[k]) === String(incoming[k]);
+    const sure = k => (k === 'call_type' ? call !== undefined && !(r.flags || []).includes('콜 구분 확인') : !empty(incoming[k]) && String(rec[k]) === String(incoming[k]));
     setCheck(rec, [...(ex?.check || []).filter(k => !sure(k)), ...(batch.auto ? [...doubts, batch.shot.src === 'now' && rec.settle_seen !== ex?.settle_seen && 'settle_seen'] : [])]);
     // 주소 (2026.12.16-2 사용자 결정): 주소 기준은 접수 화면. 정산 화면 주소는 접번 확인 대조에만 쓰고 저장하지 않음
     // (정산 문자 칸은 시·도 없이 도로명부터 나와서 전체 주소가 아님)

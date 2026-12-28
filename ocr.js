@@ -5,7 +5,7 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
          looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
-         validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, usualAmount, amountDigits, fitDigits, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes } from './ocr-parse.js';
+         validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, usualAmount, amountDigits, fitDigits, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes, callFromReads, applyCall, mergeCalls } from './ocr-parse.js';
 import { getPP, ppRead, ppMerge, ppAgrees, nearReads } from './pp.js';
 
 import { splitAddress } from './juso.js';
@@ -618,6 +618,12 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     }
   }
 
+  // 콜 구분: 오더내역에서 이 오더의 줄, 접번 뒤 4자리 다음의 ⓟ·ⓟⓒ (2026.12.28)
+  if (rl?.order && hi) {
+    const c = await tableCall(canvas, lines, rl, result.order_no, { cut, hi, hk, all: result.unsure.includes('order_no') }).catch(e => (console.warn('pp', e), null));
+    if (c) applyCall(Object.assign(result, c));
+  }
+
   // ₩를 1로 읽은 금액 (₩33,000 → 133,000): 규칙에 안 맞고 앞의 1을 떼면 맞으면 떼고, 확인하게 노란 칸으로 둠
   // 폭을 못 잰 화면에서 ₩ 없이 읽힌 150,000 같은 값은 ₩50,000일 수도 있어 확인할 칸으로만 둠
   if (first == null && !digits && /^1[1-9]/.test(result.amount ?? '') && usualAmount(Number(String(result.amount).slice(1))) && !(result.unsure ||= []).includes('amount')) result.unsure.push('amount');
@@ -968,6 +974,25 @@ function inkLines(canvas, r, W, { split = 0.045, near = null, lean: maxLean = 8 
   }
   return res;
 }
+// 접수 화면 오더내역 표의 줄마다 코드 4자리와 콜 구분을 읽음. 이 오더의 줄을 찾으면 그만 읽되, 접번이 의심스러우면(all) 나중에 고칠 수 있게 모두 읽음
+// calls_one: 표가 끝까지 보이고 오더가 한 줄뿐임 (위쪽이 잘려 접번이 없는 사진에서도 그 줄을 믿을 수 있음)
+async function tableCall(canvas, lines, rl, orderNo, { cut, hi, hk, all }) {
+  if (!await getPP()) return null;
+  const { W, L, top, end } = rl, code = orderNo?.slice(-4) || null;
+  const starts = inkLines(canvas, { x0: L + W * 0.19, x1: L + W * 0.72, y0: top + W * 0.004, y1: Math.min(end, top + W * 0.6) }, W);
+  const hint = t => lines.some(l => { const y = (l.bbox.y0 + l.bbox.y1) / 2; return y > t.y0 && y < t.y1 && l.text.replace(/\s/g, '').includes(code); });
+  if (code) starts.sort((a, b) => hint(b) - hint(a)); // 예전 엔진이 코드를 본 줄부터 (정렬은 나머지 순서를 지킴)
+  const calls = [];
+  for (const t of starts.slice(0, 8)) {
+    const q = { x0: t.x0 - 8, x1: Math.min(t.x1 + 8, t.x0 + W * 0.4), y0: t.y0 - 6, y1: t.y1 + 6 };
+    const texts = (await ppRead(cut(q, 60 / (W * 0.034)), { inset: PAD }))?.texts || [], ring = () => circleMark(canvas, { ...q, x1: t.x1 + 8 }, hi, hk);
+    const mine = code && callFromReads(texts, null, code), c = mine ? callFromReads(texts, ring(), code) : callFromReads(texts, null) && callFromReads(texts, ring());
+    if (!c) continue;
+    if (!calls.some(x => x.code === c.code)) calls.push(c);
+    if (mine && !all) break;
+  }
+  return { calls, calls_one: calls.length === 1 && starts.length <= 8 && calls[0].hits > 1 && end < canvas.height - W * 0.02 && end < top + W * 0.55 };
+}
 // 문자 칸 첫 줄의 동그라미 표식(ⓟ, ⓟⓒ)을 모양으로 찾음. 글자로는 "(0)"·"6)"처럼 읽혀 자주 놓침 (2026.12.25)
 // 코드 4자리 뒤에 오는 동그라미만 봄: 줄 맨 앞(ⓟ숨고, ⓝ내방)과 숨고 코드 뒤의 ⓢ는 위치가 달라 걸리지 않음
 // 동그라미는 폭·높이가 화면 폭의 3%쯤(숫자는 1.4 × 2.3%)이고 테두리가 끊기지 않음. 하나면 P, 나란히 둘이면 PC, 없으면 null, 확실하지 않으면 '?'
@@ -1288,6 +1313,7 @@ function fillFrom(main, other) {
   out.doubt_at = spotsOf(out, main, other);
   if (other.remark_tab) out.remark_tab = true;
   if (other.done_tab) out.done_tab = true;
+  out.calls = mergeCalls(main.calls, other.calls); out.calls_one = !!(main.calls_one || other.calls_one); applyCall(out); // 콜 구분은 합친 접번의 줄에서
   if (!out.address_alt && other.address && other.address !== out.address) out.address_alt = other.address;
   out.address_near = [main, other].map(r => r.address_near).find(n => n?.of === out.address) || null;
   return out;

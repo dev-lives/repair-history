@@ -478,6 +478,41 @@ export function callFromHead(head) {
   return { type: null, odd: true };
 }
 export const callTypeFromHead = head => callFromHead(head).type;
+// 접수 화면 오더내역 줄의 콜 구분: 코드 4자리와 시각 사이의 동그라미 표식 (사용자 2026.12.28: "0310ⓟ00:00…"은 P콜, ⓟⓒ는 PC콜)
+// texts: 새 엔진이 세 번 읽은 글, ring: 동그라미를 모양으로 찾은 결과(circleMark), last4: 이 오더 접번의 뒤 4자리(모르면 null → 아무 코드나)
+// 반환: { code, hits, type, plain, ask } plain = ⓢ를 읽음(일반 단가), ask = 확인할 칸. 이 오더의 줄이 아니면 null
+export function callFromReads(texts, ring, last4 = null) {
+  const re = new RegExp(`^(\\D{0,4}(?:\\d[_.,\\-]?)?)(${last4 || '\\d{4}'})(\\D{0,3}|\\d)[0-2]\\d[:：;.][0-5]\\d`);
+  const got = texts.map(t => String(t || '').replace(/\s/g, '').match(re)).filter(Boolean); if (!got.length) return null;
+  const code = got.map(m => m[2]).sort((a, b) => got.filter(m => m[2] === b).length - got.filter(m => m[2] === a).length)[0], rows = got.filter(m => m[2] === code);
+  const out = (type, ask = false, plain = false) => ({ code, hits: rows.length, type, plain, ask });
+  // "ⓟ숨고4_5098 ⓢ00:00", "ⓝ내방2_4054 00:00": 표식이 채널 이름 앞에 있음 (정산 화면과 같은 규칙)
+  const ch = rows.map(m => m[1].match(/^(.?)(숨고|내방)/)).filter(Boolean), front = ch.filter(m => m[1]);
+  if (front.length) return front[0][2] === '내방' ? out('N', true) : out('P', front.length < 2);
+  const kind = s => (/^(?:p\)?[c©ⓒ@]|[©ⓒ])$/i.test(s) ? 'PC' : /^(?:[p④①Ø@®][③⑤⑧s]|[③⑤⑧s][p④①Ø@®])$/i.test(s) ? 'PS' : /^[p④①Ø@®]$/i.test(s) ? 'P' : /^[③⑤⑧s]$/i.test(s) ? 'S' : /^[nⓝ]$/i.test(s) ? 'N' : '');
+  const n = k => rows.filter(m => kind(m[3]) === k).length, p = n('P'), pc = n('PC'), s = n('S');
+  if (n('N')) return out('N', true);
+  if (pc) return out('PC', pc < 2 && ring !== 'PC');
+  if (n('PS') || (p && s)) return out('P', true); // S콜이 P콜로 바뀐 것
+  if (s) return s > 1 || ring === 'P' ? out(null, false, true) : out(null, true);
+  if (p) return ring === 'PC' ? out('PC', true) : out('P', p < 2 && ring !== 'P');
+  if (ring === 'P' || ring === 'PC') return out(ring, true); // 동그라미만 보이고 글자를 못 읽음
+  return out(null, rows.filter(m => /\D/.test(m[3])).length > 1); // 뭔가 찍혀 있는데 무엇인지 모름
+}
+// 오더내역에서 읽은 줄들(calls: { code, type, plain, ask })에서 이 접번의 콜 구분을 골라 r에 넣음. 다른 코드의 줄은 지난 오더라 쓰지 않음
+// 접번이 없으면(위쪽이 잘린 사진) 표에 오더가 한 줄뿐일 때만(calls_one). 접번이 바뀌면 다시 부름
+export function applyCall(r) {
+  const calls = r.calls || [], c = r.order_no ? calls.find(x => x.code === r.order_no.slice(-4)) : r.calls_one && calls.length === 1 ? calls[0] : null;
+  r.call_type = c?.type || null; r.call_plain = !!c?.plain;
+  r.unsure = (r.unsure || []).filter(k => k !== 'call_type'); if (c?.ask) r.unsure.push('call_type');
+  return r;
+}
+// 두 번 읽은 줄들을 합침. 같은 줄을 다르게 읽었으면 확인할 칸으로
+export function mergeCalls(a = [], b = []) {
+  const out = a.map(x => { const y = b.find(q => q.code === x.code); if (!y || (y.type === x.type && y.plain === x.plain)) return y ? { ...x, ask: x.ask && y.ask } : x;
+    const best = !x.type && y.type ? y : x; return { ...best, plain: false, ask: x.plain || y.plain || !!(x.type && y.type) || best.ask }; });
+  return [...out, ...b.filter(y => !a.some(x => x.code === y.code))];
+}
 const RE_JIBUN = /[가-힣]{1,6}동\s?\d{1,4}(?:-\d{1,4})?(?![\d가-힣])|[가-힣]{1,6}동\s?\d{1,4}-\d{1,4}/;
 // 정산 문자 칸 주소 끝의 ♡와 잘린 메모("♡고", "♡고객방")를 지움. ♡는 "<2"·"?2"·"%"·"｜"로, 호·층 뒤에서는 "0"·"으"·"인"으로도 읽힘 (2026.12.27)
 // '고객센터'처럼 이름에 든 고객은 남기려고 글 끝에 있을 때만 봄

@@ -1,5 +1,6 @@
 import { dedupRoad, splitAddress } from './juso.js';
 import { blobToBase64 } from './image.js';
+import { applyCall, mergeCalls } from './ocr-parse.js';
 import { companyCount } from './band.js';
 import { addUse, LOST } from './usage.js';
 
@@ -37,7 +38,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 안 보이거나 흐린 값은 null.
 
 [단건] 형식:
-{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","phone_shown":"","symptom":"","action":null,"remark":null,"remark_tab":false,"done_tab":false,"visit_date":null,"amount":null,"table_codes":[],"table_address":null,"remark_order_nos":[],"unclear":[],"band_total":null,"band_unit":null}
+{"screen_type":"order|complete|payment|unknown","order_no":"","address":"","tech_address":null,"phone_last4":"","phone_shown":"","symptom":"","action":null,"remark":null,"remark_tab":false,"done_tab":false,"visit_date":null,"amount":null,"table_codes":[],"table_calls":[],"table_address":null,"remark_order_nos":[],"unclear":[],"band_total":null,"band_unit":null}
 
 [단건] 규칙:
 - screen_type: 상단에 "오더 정보 : 숫자"가 있는 접수 화면이면 "order",
@@ -70,6 +71,7 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
   같은 오더다. 그 행의 "총매출액+부가세"가 0보다 크면 (예: ₩220,000, 화면 오른쪽 끝에 붙어 마지막 0이 일부 잘려 보일 수 있음) amount에 그 금액(원 단위 정수)을 넣는다.
   ₩0이거나 4자리가 다르면 amount는 null.
 - table_codes: 오더내역 본문마다 시각 앞에 있는 4자리 코드를 위에서부터 보이는 그대로 ("2_4749 00:00…" → "4749", "5685ⓟ00:00…" → "5685", "ⓟ숨고4_5098 ⓢ00:00…" → "5098"). 없으면 [].
+- table_calls: table_codes와 같은 순서와 개수로, 그 줄마다 시각 앞의 동그라미 표식. 읽는 법과 값은 정산 표의 call_type과 같다 ("0310ⓟ00:00…" → "P", "0311ⓟⓒ00:00…" → "PC", "2_0312 00:00…" → null). 없으면 [].
 - table_address: 그 코드 가운데 order_no 뒤 4자리와 같은 줄의 본문에서 시각 뒤부터 ♡ 앞까지. 위쪽 주소에 맞추지 말고 표에 보이는 그대로 읽는다. 없으면 null.
 - remark_tab: 화면 아래 탭(오더내역·비고내역·완료내역·SMS내역·상담내역) 가운데 "비고내역"이 파랗게 켜져 있으면 true, 아니면 false.
 - remark: remark_tab이 true일 때만. 그 아래 "접수번호 | 비고" 표에서 접수번호가 order_no와 같은 줄의 비고 칸 글자를 하나도 빠뜨리거나 고치지 않고 화면에 보이는 그대로 넣는다.
@@ -145,6 +147,7 @@ export function fillKeys(r, b) {
     if (out[k] != null || b[k] == null) continue;
     out[k] = b[k]; if (KEYS.includes(k) || b.unsure.includes(k)) out.unsure.push(k);
   }
+  if (r.calls || b.calls) { out.calls = mergeCalls(b.calls, r.calls); out.calls_one = !!r.calls_one; applyCall(out); }
   if (r.phone_last4 && b.phone_last4 && r.phone_last4 !== b.phone_last4) out.unsure.push('phone_last4');
   if (r.address && b.address && r.address.replace(/\D/g, '') !== b.address.replace(/\D/g, '')) out.unsure.push('address');
   return out;
@@ -219,6 +222,12 @@ export function normalize(o = {}) {
   const codes = (Array.isArray(o.table_codes) ? o.table_codes : []).map(c => String(c ?? '').replace(/\D/g, '').slice(-4)).filter(c => c.length === 4);
   if (r.order_no && (r.order_no.length !== 6 || (codes.length && !codes.includes(r.order_no.slice(-4))))) r.unsure.push('order_no');
   if (r.amount != null && r.amount % 1000 !== 0) r.unsure.push('amount');
+  // 콜 구분: 접번을 못 읽었으면 표가 끝까지 보이는지 알 수 없어, 한 줄뿐이어도 확인할 칸으로
+  const marks = Array.isArray(o.table_calls) ? o.table_calls : [];
+  if (r.screen_type === 'order' && !r.remark_tab && !r.done_tab && marks.length === codes.length) {
+    r.calls = codes.map((code, i) => { const { call_type, call_plain } = callOf(marks[i]); return { code, type: call_type, plain: call_plain, ask: !r.order_no && !!call_type }; });
+    r.calls_one = codes.length === 1; applyCall(r);
+  }
   if (r.screen_type === 'order') {
     const doubt = k => { if (r[k] && !r.unsure.includes(k)) r.unsure.push(k); };
     for (const k of KEYS) if (Array.isArray(o.unclear) && o.unclear.includes(k)) doubt(k);
@@ -233,6 +242,11 @@ export function normalize(o = {}) {
   return r;
 }
 
+// "PC콜", "ⓟⓒ", "ⓟ", "p" 같은 표기도 받음. call_plain: S콜·O콜은 일반 단가
+function callOf(v) {
+  const ct = (clean(v) || '').replace(/[ⓟⓅ]/g, 'P').replace(/[ⓝⓃ]/g, 'N').replace(/[ⓒⒸ]/g, 'C').replace(/[ⓢⓈ]/g, 'S').replace(/[ⓞⓄ]/g, 'O').toUpperCase().replace(/콜/g, '').replace(/\s/g, '');
+  return { call_type: !/^[PNCSO\W]*$/.test(ct) ? null : /N/.test(ct) ? 'N' : /C/.test(ct) ? 'PC' : /P/.test(ct) ? 'P' : null, call_plain: /^\W*[SO]\W*$/.test(ct) };
+}
 // 정산 표: OCR 결과와 같은 모양(rows[].amount = 매출+부가, flags)으로 맞춤
 function normalizeSettlement(o) {
   const num = v => (v == null || v === '' ? null : parseAmount(v));
@@ -261,10 +275,8 @@ function normalizeSettlement(o) {
     // 접번과 문자 칸 코드가 어긋나면 둘 중 하나를 잘못 읽은 것
     if (order_no?.length === 6 && code4.length === 4 && order_no.slice(-4) !== code4) flags.push('접번 확인');
     const action = clean(x.action);
-    // "PC콜", "ⓟⓒ", "ⓟ", "p" 같은 표기도 받음
-    const ct = (clean(x.call_type) || '').replace(/[ⓟⓅ]/g, 'P').replace(/[ⓝⓃ]/g, 'N').replace(/[ⓒⒸ]/g, 'C').replace(/[ⓢⓈ]/g, 'S').replace(/[ⓞⓄ]/g, 'O').toUpperCase().replace(/콜/g, '').replace(/\s/g, '');
-    const call_type = !/^[PNCSO\W]*$/.test(ct) ? null : /N/.test(ct) ? 'N' : /C/.test(ct) ? 'PC' : /P/.test(ct) ? 'P' : null;
-    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address: addrClean, addr_raw: address, action, call_type, call_plain: /^\W*[SO]\W*$/.test(ct), // S콜·O콜은 일반 단가
+    const { call_type, call_plain } = callOf(x.call_type);
+    return { order_no, code4: code4.length === 4 ? code4 : null, visit_date, sales, vat, material, pay_method, address: addrClean, addr_raw: address, action, call_type, call_plain,
              amount: sales != null && vat != null ? sales + vat : null, flags };
   });
   // 같은 표의 접번은 15일 안의 오더라 서로 가까움 → 가운데 값에서 3000 넘게 떨어지면 의심
