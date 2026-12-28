@@ -509,16 +509,20 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   // 위쪽(오더 정보 · 접수 주소 · 대표전화)을 새 모델로 줄마다 읽어, 접수번호와 전화를 확인하고 못 찾은 칸 자리를 채움
   const wideFlat = !!hi && canvas.fullWidth, head = wideFlat ? await readHeader(canvas, lines, cut, worker).catch(e => (console.warn('pp', e), null)) : null;
   const sure = result.sure = new Set(), unflag = k => { result.unsure = (result.unsure || []).filter(x => x !== k); };
+  const lean = result.lean = new Set(); // 표시는 하지만, 다른 읽기와 값이 다르면 먼저 고를 만한 칸 (두 엔진이 같거나 새 모델이 세 번 같게 읽음)
   const own = result.own = { order_no: [result.order_no], phone_last4: [result.phone_last4] }; // 예전 엔진이 읽은 값 (새 모델 값의 독립된 확인용)
+  let weakNo = [], blindNo = false; // blind: 의심스럽지만 어느 자리인지 모름
   if (head?.order_no) {
     const last4 = head.order_no.slice(-4), tail = tableCodes(lines).includes(last4)
       || lines.some(l => (l.text.replace(/\s/g, '').match(/\d{4,6}/g) || []).some(d => d.endsWith(last4) && !l.text.includes(head.order_no)));
     // 새 모델이 세 번 모두 같게 읽은 값은, 그 자리만 읽은 예전 엔진도 같거나 (예전 엔진이 못 읽었으면) 새 모델이 자신 있을 때만 확인된 값
-    const ok = head.no_sure && (head.no_check === true || (head.no_check == null && !result.order_no && head.no_conf >= MIN_CONF));
+    const same = result.order_no === head.order_no || head.no_check === true, weak = weakAt(head.no_digits, i => same || (tail && i > 1));
+    const ok = !weak.length && head.no_sure && (same || (head.no_check == null && !result.order_no));
     // 표 코드는 뒤 4자리만 확인해 줌. 두 엔진의 앞 두 자리가 다르면 어느 쪽이 맞는지 알 수 없음
     const front = !result.order_no || result.order_no.slice(0, 2) === head.order_no.slice(0, 2);
-    if (result.order_no === head.order_no || ok || (head.no_sure && tail && front)) { unflag('order_no'); sure.add('order_no'); }
-    else if (!result.unsure.includes('order_no')) result.unsure.push('order_no');
+    if (result.order_no === head.order_no || (head.no_sure && (same || (tail && front)))) lean.add('order_no');
+    if (!weak.length && (result.order_no === head.order_no || ok || (head.no_sure && tail && front))) { unflag('order_no'); sure.add('order_no'); }
+    else { blindNo = !!head.no_odd || (!!result.order_no && result.unsure.includes('order_no')); if (!result.unsure.includes('order_no')) result.unsure.push('order_no'); weakNo = weak; }
     if (result.order_no !== head.order_no && (head.no_sure || !result.order_no)) { result.order_no = head.order_no; result.amount = orderTableAmount(lines, head.order_no); }
     if (result.screen_type === 'unknown') result.screen_type = 'order';
   }
@@ -738,12 +742,13 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   // 검색 열쇠인 전화 뒤 4자리는 늘 그 칸만 크게 두 번 더 읽어 확인 (숫자 하나가 틀린 값이 조용히 들어가던 문제).
   // 세 번 중 두 번 이상 같은 값을 쓰고, 모두 다르면 노란 칸
   let phoneSeen = [];
-  if (head?.phone_sure && (head.phone_check === true || (head.phone_check == null && !result.phone_last4 && head.phone_conf >= MIN_CONF))) result.phone_last4 = head.phone; // 접번과 같은 기준
+  const weakTel = both => weakAt(head?.phone_digits, () => both);
+  if (head?.phone_sure && (head.phone_check === true ? !weakTel(true).length : head.phone_check == null && !result.phone_last4 && !weakTel(false).length)) result.phone_last4 = head.phone; // 접번과 같은 기준
   {
     const pr = phoneRect(lines, rect, canvas.width, canvas.height);
     if (pr) {
       const votes = [result.phone_last4];
-      if (head?.phone && head.phone === result.phone_last4 && head.phone_sure) sure.add('phone_last4');
+      if (head?.phone && head.phone === result.phone_last4 && head.phone_sure && !weakTel(true).length) sure.add('phone_last4');
       else for (const target of [48, 64]) {
         const { d } = await crop(pr, target, '6', false, '0123456789-*');
         votes.push(phoneFromText(d.text));
@@ -762,13 +767,14 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     }
   }
 
-  if (head?.phone_sure && head.phone === result.phone_last4 && !phoneSeen.length) { sure.add('phone_last4'); unflag('phone_last4'); }
+  if (head?.phone_sure && head.phone === result.phone_last4 && !phoneSeen.length && !weakTel(true).length) { sure.add('phone_last4'); unflag('phone_last4'); }
   // 새 모델이 읽은 전화: 다르면 새 모델 값 + 노란 칸, 예전 엔진이 한 번이라도 같게 읽었으면 확인된 값
   if (head?.phone && !sure.has('phone_last4') && (head.phone_sure || !result.phone_last4)) {
-    const again = head.phone_sure && (result.phone_last4 === head.phone || phoneSeen.includes(head.phone));
+    const again = head.phone_sure && !weakTel(true).length && (result.phone_last4 === head.phone || phoneSeen.includes(head.phone));
     result.phone_last4 = head.phone; unflag('phone_last4');
     if (again) sure.add('phone_last4'); else result.unsure.push('phone_last4');
-  }
+    if (head.phone_sure && (head.phone_check === true || phoneSeen.includes(head.phone))) lean.add('phone_last4');
+  } else if (head?.phone && (head.phone !== result.phone_last4 || weakTel(true).length) && !sure.has('phone_last4') && !result.unsure.includes('phone_last4')) result.unsure.push('phone_last4');
 
   // 3차(필요할 때만): 검색 열쇠인 전화 뒤 4자리를 못 찾았으면 그 영역만 다시 읽음
   if (!result.phone_last4) {
@@ -786,11 +792,24 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     if (no && hi && canvas.fullWidth && !result.unsure.length && result.address && result.phone_last4 && (result.symptom || '').length >= 3 && lines.some(l => /수\s*주\s*소\s*[:：]/.test(l.text)) && lines.some(l => /정\s*보\s*[:：]/.test(l.text) && l.text.includes(no))) { result.order_no = no; result.screen_type = 'order'; }
     else if (no) result.order_no_alt = no;
   }
+  // 노란 칸 가운데 어느 자리가 의심스러운지: 새 모델이 자신 없어 한 자리 + 다른 읽기와 다른 자리
+  //  어느 자리인지 모르는 까닭이 하나라도 있으면 blind → 칸 전체 (틀린 자리를 두고 다른 자리만 칠하지 않게)
+  const spots = (k, value, weak, blind, seen) => { const v = result[k], d = seen.flat().filter(x => typeof x === 'string' && x !== v), at = [...new Set([...(v === value ? weak : []), ...diffAt(v, d)])];
+    return v && result.unsure?.includes(k) ? { of: v, at, blind: blind || !at.length || !d.every(x => near(v, x)) } : null; };
+  result.doubt_at = { order_no: spots('order_no', head?.order_no, weakNo, blindNo || !head?.order_no, [own.order_no, head?.order_no, head?.no_check, remarkSeen?.order_no]),
+    phone_last4: spots('phone_last4', head?.phone, weakTel(head?.phone_check === true || phoneSeen.includes(head?.phone)), /^(\d)\1{3}$/.test(result.phone_last4 || ''), [own.phone_last4, head?.phone, head?.phone_check]) };
   return result;
 }
 
-// 예전 엔진의 확인 없이 새 모델만 믿을 최소 확신. 일부러 망가뜨린 사진 194장에서 틀린 것은 0.24, 맞은 것은 대부분 0.6 이상
-const MIN_CONF = 0.6;
+// 숫자 한 자리를 믿을 최소 차이 (pp.js gaps)와 확신. 예전 엔진도 그 자리를 같게 읽었으면 BOTH만, 새 모델 혼자면 ALONE과 MIN_CONF를 모두 넘어야 함
+//  번호 줄을 일부러 6천 번 망가뜨려 잰 것(2026-12-28): 틀린 자리의 차이는 두 엔진이 같을 때 0.65, 혼자일 때 3.53까지 나옴. 두 엔진이 똑같이 틀리기도 하므로 같다고 그냥 믿지 않음
+const BOTH = 1, ALONE = 4, MIN_CONF = 0.6;
+const weakAt = (sure, both) => (sure || []).flatMap(([gap, conf], i) => (gap < BOTH || (!both(i) && (gap < ALONE || conf < MIN_CONF)) ? [i] : []));
+// 새 모델이 읽은 끝 n자리의 [차이, 확신]. 옛 pp.js와 섞이면 모두 의심
+const digitsOf = (r, n) => { const g = r.gaps?.(n); return Array.from({ length: n }, (_, i) => [g ? g[i] : -1, Math.min(...r.confs.map(c => c.slice(-n)[i] ?? 0))]); };
+// 값 v에서 다른 읽기들과 다른 자리
+const near = (v, w) => v.length === w.length && diffAt(v, [w]).length <= 2; // 아예 다른 번호면 자리를 짚을 수 없음
+const diffAt = (v, others) => [...(v || '')].flatMap((c, i) => (others.some(o => o && o.length === v.length && o[i] !== c) ? [i] : []));
 // 접수 화면 위쪽을 새 모델로 한 줄씩 읽음. 라벨을 못 읽은 흐린 사진도 줄 모양과 글로 자리를 찾음
 async function readHeader(canvas, lines, cut, worker) {
   if (!await getPP()) return null;
@@ -800,7 +819,7 @@ async function readHeader(canvas, lines, cut, worker) {
   const box = { x0: W * 0.018, x1: W * 0.45, y0, y1 };
   const found = inkLines(canvas, box, W, { lean: 20 }).filter(l => l.y1 - l.y0 > W * 0.02 && l.x1 - l.x0 > W * 0.08);
   let addr = null, tech = null;
-  // 새 모델이 찾은 숫자 자리만 잘라 예전 엔진으로 따로 읽음 (독립된 확인). 반환: true 같음, false 다르게 읽힘, null 못 읽음
+  // 새 모델이 찾은 숫자 자리만 잘라 예전 엔진으로 따로 읽음 (독립된 확인). 반환: true 같음, [다르게 읽은 값들], null 못 읽음
   const check = async (q, r, value) => {
     const t = r.best.replace(/\s/g, ''), i = t.lastIndexOf(value); if (i < 1 || r.xs.length !== t.length) return null;
     const x0 = q.x0 + (r.xs[i - 1] + r.xs[i]) / 2 * (q.x1 - q.x0), other = [];
@@ -810,21 +829,19 @@ async function readHeader(canvas, lines, cut, worker) {
       if (d === value) return true;
       if (d.length === value.length) other.push(d);
     }
-    return other.length ? false : null;
+    return other.length ? other : null;
   };
-  // 숫자 자리에서 새 모델이 가장 자신 없어 한 정도 (세 번 읽은 것 가운데 가장 낮은 값)
-  const least = (r, n) => Math.min(...r.confs.flatMap(c => c.slice(-n)));
   for (const l of found) {
     const q = { x0: Math.max(0, l.x0 - pad), x1: l.x1 + pad, y0: Math.max(0, l.y0 - pad), y1: l.y1 + pad };
     const r = await ppRead(cut(q, 60 / (W * 0.034)), { inset: PAD }); if (!r?.best) continue;
     const t = r.best.replace(/\s/g, ''), agree = f => r.texts.filter(x => f(x) && f(x) === f(r.best)).length;
     if (window.__fp) window.__fp.push([Math.round(l.y0), ...r.texts]);
     const no = x => (x.match(/(?:정|보|[:：])\D{0,3}[1Il|]?([4-9]\d{5})$/) || [])[1], tel = x => (x.match(/^\D?01\d.{0,12}?[-*—_.](\d{4})$/) || [])[1];
-    if (!out.order_no && !addr && no(t)) { out.order_no = no(t); out.no_sure = agree(no) === 3 && !/1[4-9]\d{5}$/.test(t); out.no_check = await check(q, r, out.order_no); out.no_conf = least(r, 6); }
+    if (!out.order_no && !addr && no(t)) { out.order_no = no(t); out.no_sure = agree(no) === 3 && !/1[4-9]\d{5}$/.test(t); out.no_check = await check(q, r, out.order_no); out.no_digits = digitsOf(r, 6); out.no_odd = agree(no) === 3 && !out.no_sure; }
     else if (!addr && /^.{0,2}수주소|^접.주소/.test(t)) addr = l;
     else if (!tech && /기사입력주소[^.]|입력주소[^.]{0,3}$/.test(t) && !/\.$/.test(t)) tech = l;
     else if (tech && !out.tech && !/입력|대표|전화/.test(t) && /[가-힣]{4}/.test(t) && /[시구군동로길읍면]/.test(t)) out.tech = { x0: Math.round(W * 0.018), x1: Math.round(W * 0.845), y0: Math.max(0, Math.round(l.y0 - pad)), y1: Math.round(l.y1 + pad) };
-    else if (tel(t) && !out.phone) { out.phone = tel(t); out.phone_sure = agree(tel) === 3; out.phone_check = await check(q, r, out.phone); out.phone_conf = least(r, 4); break; }
+    else if (tel(t) && !out.phone) { out.phone = tel(t); out.phone_sure = agree(tel) === 3; out.phone_check = await check(q, r, out.phone); out.phone_digits = digitsOf(r, 4); break; }
     else if (/^\D?01\d[-*—_.]/.test(t)) break; // 대표전화 줄인데 뒤 4자리가 안 읽힘: 다음 번호는 기사추가전화라 쓰지 않음
   }
   const top = addr ? (addr.y0 + addr.y1) / 2 : a ? mid(a) : null, end = tech ? tech.y0 : b ? b.bbox.y0 : null;
@@ -1223,13 +1240,26 @@ function combine(a, b) {
   const [main, other] = score(b) > score(a) ? [b, a] : [a, b];
   return fillFrom(main, other);
 }
+// 합친 값 r에서 의심스러운 자리: 같은 값을 읽은 쪽이 짚은 자리 + 값이 서로 다른 자리. 한쪽이라도 자리를 모르면 blind
+function spotsOf(r, ...all) {
+  const o = {};
+  for (const k of ['order_no', 'phone_last4']) {
+    const v = r[k], same = all.filter(x => v && x[k] === v).map(x => x.doubt_at?.[k] ?? ((x.unsure || []).includes(k) ? { at: [], blind: true } : null)).filter(Boolean), d = all.map(x => x[k]).filter(x => x && x !== v);
+    if (!v) continue;
+    const at = [...new Set([...same.flatMap(x => x.at), ...diffAt(v, d)])].sort();
+    o[k] = { of: v, at, blind: !at.length || same.some(x => x.blind) || !d.every(x => near(v, x)) };
+  }
+  return o;
+}
 // main을 기준으로 빈 칸만 other로 채움 (main이 바뀌지 않음)
 function fillFrom(main, other) {
   if (main.screen_type === 'settlement' && other.screen_type === 'settlement') return combineSettlement(main, other);
   if (main.screen_type === 'settlement' || main.screen_type !== other.screen_type) return main;
   if (main.order_no && other.order_no && main.order_no !== other.order_no) {
-    if (other.sure?.has('order_no') && !main.sure?.has('order_no')) return fillFrom(other, { ...main, order_no: null });
-    return main.sure?.has('order_no') ? main : { ...main, unsure: [...new Set([...(main.unsure || []), 'order_no'])] };
+    const rank = r => (r.sure?.has('order_no') ? 2 : r.lean?.has('order_no') ? 1 : 0), a = rank(main), b = rank(other);
+    if (b > a) { const r = fillFrom(other, { ...main, order_no: null }); return b === 2 ? r : { ...r, doubt_at: { ...r.doubt_at, order_no: spotsOf(other, other, main).order_no } }; }
+    // 한쪽만 확인된 값이 아니면 어느 쪽이 맞는지 모름
+    return a === 2 && b < 2 ? main : { ...main, sure: new Set([...(main.sure || [])].filter(k => k !== 'order_no')), unsure: [...new Set([...(main.unsure || []), 'order_no'])], doubt_at: spotsOf(main, main, other) };
   }
   const out = { ...main, unsure: [...(main.unsure || [])] };
   if (main.phone_last4 && other.phone_last4 && main.phone_last4 !== other.phone_last4 && !main.sure?.has('phone_last4') && !other.sure?.has('phone_last4')) out.unsure.push('phone_last4');
@@ -1243,16 +1273,19 @@ function fillFrom(main, other) {
   out.own = {}; for (const k of ['order_no', 'phone_last4']) out.own[k] = [...(main.own?.[k] || []), ...(other.own?.[k] || [])];
   const pp = out.pp = main.pp || other.pp || null;
   for (const [k, v] of [['order_no', pp?.no_sure && pp.order_no], ['phone_last4', pp?.phone_sure && pp.phone]]) {
-    if (v && main[k] === v && other[k] === v && out.own[k].includes(v)) out.unsure = out.unsure.filter(x => x !== k);
+    if (v && main[k] === v && other[k] === v && out.own[k].includes(v) && !weakAt(k === 'order_no' ? pp.no_digits : pp.phone_digits, () => true).length) out.unsure = out.unsure.filter(x => x !== k);
   }
   // 새 모델까지 확인한 칸은 어느 쪽에서 읽었든 그 값을 씀
-  out.sure = new Set(main.sure || []);
+  out.sure = new Set(main.sure || []); out.lean = new Set([...(main.lean || []), ...(other.lean || [])]);
   for (const k of other.sure || []) if (!out.sure.has(k) && other[k]) {
     if (k === 'address' && out.address && out.address !== other.address) out.address_alt = other.address_alt || out.address;
     const longer = k === 'address' && (out[k] || '').replace(/\s/g, '').length > other[k].replace(/\s/g, '').length + 2 && out[k].replace(/\s/g, '').startsWith(other[k].replace(/\s/g, '')); // 다른 쪽이 동·호까지 더 읽었음
     if (longer) { out.unsure.push(k); continue; }
     out[k] = other[k]; out.sure.add(k); out.unsure = out.unsure.filter(x => x !== k); if ((other.unsure || []).includes(k)) out.unsure.push(k);
   }
+  if (other.phone_last4 && out.phone_last4 !== other.phone_last4 && other.lean?.has('phone_last4') && !out.sure.has('phone_last4') && !main.lean?.has('phone_last4')) { out.phone_last4 = other.phone_last4; out.unsure.push('phone_last4'); }
+  if (main.phone_last4 && other.phone_last4 && main.phone_last4 !== other.phone_last4 && main.sure?.has('phone_last4') && other.sure?.has('phone_last4')) { out.sure.delete('phone_last4'); out.unsure.push('phone_last4'); }
+  out.doubt_at = spotsOf(out, main, other);
   if (other.remark_tab) out.remark_tab = true;
   if (other.done_tab) out.done_tab = true;
   if (!out.address_alt && other.address && other.address !== out.address) out.address_alt = other.address;

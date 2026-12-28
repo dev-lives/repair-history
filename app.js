@@ -17,7 +17,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.27-20'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.28-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -528,7 +528,8 @@ async function judge(it) {
   // 이미 저장된 기록과 전화·주소가 같고 접번이 한 자리만 다르면 같은 화면을 다시 찍은 것일 수 있음 (한 자리보다 더 다르면 재방문으로 봄)
   const near = target || !ex.phone_last4 || !ex.address ? null : (await searchByLast4(ex.phone_last4)).find(r => r.address && r.order_no?.length === v('order_no').length && editDist(r.order_no, v('order_no')) === 1 && sameAddr(ex.address, r.address))?.order_no;
   const missed = (ex.done_tab && !ex.action) || (ex.remark_tab && !ex.remark);
-  const val = (k, t = v(k)) => (unsure.has(k) ? `<mark>${esc(t || LABELS[k] + ' 못 읽음')}</mark>` : esc(t));
+  const val = (k, t = v(k)) => { const at = unsure.has(k) && doubtAt(k);
+    return at ? [...t].map((c, i) => (at.includes(i) ? `<mark class="digit">${esc(c)}</mark>` : esc(c))).join('') : unsure.has(k) ? `<mark>${esc(t || LABELS[k] + ' 못 읽음')}</mark>` : esc(t); };
   const more = FIELDS.filter(k => !['order_no', 'phone_last4', 'address', 'symptom'].includes(k) && (unsure.has(k) || !empty(ex[k])) && v(k)).map(k => `${LABELS[k]} ${val(k, MONEY.has(k) ? won(v(k)) : v(k))}`);
   const was = FIELDS.map(listNote).filter(Boolean);
   // 접번이 확실하지 않은데 그 번호의 기록과 맞는 것이 하나도 없으면 남의 기록일 수 있음
@@ -823,6 +824,19 @@ async function prepConfirm({ mode, blob = null, extracted = {}, target = null, e
 }
 
 const formValues = () => Object.fromEntries(FIELDS.map(k => [k, $('#form')[k].value]));
+// 접번·전화에서 의심스러운 자리들 (몇 번째 글자인지). 어느 자리인지 모르면 null → 칸 전체를 노랗게
+function doubtAt(k) {
+  const at = pending.extracted?.doubt_at?.[k], v = $('#form')[k].value;
+  return at?.of === v && !at.blind && at.at.length && at.at.length < v.length ? at.at : null;
+}
+// 의심스러운 자리 뒤에만 노란 칸을 깔음. 글꼴마다 숫자 폭이 달라 재서 놓고, 글자 크기가 바뀌어도 맞게 em으로 적음
+function paintDigits(e, at) {
+  const s = e.style; e.classList.toggle('digits', !!at); s.backgroundImage = s.backgroundPosition = s.backgroundSize = '';
+  if (!at) return;
+  const c = getComputedStyle(e), x = document.createElement('canvas').getContext('2d'), px = parseFloat(c.fontSize); x.font = `${c.fontWeight} ${c.fontSize} ${c.fontFamily}`;
+  const w = n => x.measureText(e.value.slice(0, n)).width / px;
+  s.backgroundImage = at.map(() => 'linear-gradient(var(--digit), var(--digit))').join(); s.backgroundPosition = at.map(i => `${w(i).toFixed(3)}em 50%`).join(); s.backgroundSize = at.map(i => `${(w(i + 1) - w(i)).toFixed(3)}em 1.25em`).join();
+}
 // 주소 확인 상태와 노란 칸. 앱이 채운 값(pending.filled)을 기준으로 하고, 사람이 고친 칸은 표시하지 않음
 function markUnsure() {
   const f = $('#form'), { mode, extracted, target, filled } = pending;
@@ -838,6 +852,7 @@ function markUnsure() {
   pending.unsure = unsure;
   for (const k of FIELDS) f[k].classList.toggle('unsure', unsure.has(k));
   layoutForm();
+  for (const k of ['order_no', 'phone_last4']) paintDigits(f[k], unsure.has(k) && doubtAt(k));
 }
 
 /* 확인 화면은 저장만 누르면 되게: 이 사진에서 읽은 칸과 봐야 할 칸만 보이고, 나머지는 '나머지 칸'을 눌러야 보임 (사용자 우선순위 2026.12.26: 간단함) */
@@ -970,7 +985,7 @@ function updateNotice(error) {
   n.hidden = !n.textContent;
 }
 
-$('#form').addEventListener('input', e => { e.target.classList.remove('unsure'); if (e.target.tagName === 'TEXTAREA') sizeText(); if (pending) pending.typed[e.target.name] = e.target.value; });
+$('#form').addEventListener('input', e => { e.target.classList.remove('unsure'); e.target.style.backgroundImage = ''; if (e.target.tagName === 'TEXTAREA') sizeText(); if (pending) pending.typed[e.target.name] = e.target.value; });
 
 // 매출·부가세·처리금액은 하나를 고치면 나머지도 맞춤 (처리금액만 고치면 매출이 옛 값으로 남아 기사순익이 안 바뀌었음)
 // 칸에서 나올 때(change) 한 번만 맞춤. 쓰는 도중에 맞추면 지웠다 다시 쓸 때 다른 칸 값이 사라짐. 비운 칸 때문에 다른 칸을 지우지 않음

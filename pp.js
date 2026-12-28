@@ -77,7 +77,11 @@ export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near 
   const uniq = [...new Set(texts)].filter(Boolean);
   const best = uniq.map(t => [t, score(t)]).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
   const top = runs.find(r => r.text === best);
-  return { texts, best, score, confs: runs.map(r => r.conf), xs: top?.xs || [], alts: runs.filter(r => r.text.length === best.length).map(r => r.alts), conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
+  // 끝에서 n번째까지의 숫자마다, 다른 숫자로 바꿨을 때 사진과 얼마나 덜 맞는지 (로그 확률 차이. 세 번 가운데 가장 작은 값, 음수면 다른 숫자가 더 잘 맞음)
+  const gaps = n => { const t = [...best.replace(/\s/g, '')], i0 = t.length - n;
+    return t.slice(i0).map((c, i) => Math.min(...runs.map(r => { const own = ctc(r, t.join(''), index);
+      return own - Math.max(...[...'0123456789'].filter(d => d !== c).map(d => ctc(r, [...t.slice(0, i0 + i), d, ...t.slice(i0 + i + 1)].join(''), index))); }))); };
+  return { texts, best, score, gaps, confs: runs.map(r => r.conf), xs: top?.xs || [], alts: runs.filter(r => r.text.length === best.length).map(r => r.alts), conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
 }
 
 // 이 자리에서 그럴듯한 글자들 [글자, 확률] (가장 그럴듯한 것부터 6개)

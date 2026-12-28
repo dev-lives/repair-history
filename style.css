@@ -133,6 +133,9 @@ dl.detail a { color: var(--primary); font-size: 14px; margin-left: 6px; }
 
 /* 확신이 낮은 칸 (저장 전에 확인) */
 #form .unsure { border-color: #e3b341; background: color-mix(in srgb, var(--card) 80%, #e3b341); }
+/* 의심스러운 숫자 자리만: 그 자리 뒤에 노란 칸을 깔음 (app.js paintDigits) */
+#form .digits { --digit: color-mix(in srgb, var(--card) 45%, #e3b341); }
+#form .digits.unsure { background-color: var(--card); background-repeat: no-repeat; background-origin: content-box; }
 
 /* 첫 화면 보기 선택 (기본: 미완료만) */
 .filters { display: flex; gap: 18px; justify-content: center; margin: 10px 0 2px; }
@@ -411,7 +414,7 @@ body.saving main { flex: 1; min-width: 0; display: flex; flex-direction: column;
 .mcard > em { position: absolute; top: 12px; right: 12px; } .mcard.doubt > em { color: var(--warn); }
 .mcard .maddr { font-size: 16px; font-weight: 600; margin: 2px 0; overflow-wrap: anywhere; }
 .mcard .b3 { overflow-wrap: anywhere; }
-.mcard mark { background: #e3b341; color: #1b1f24; border-radius: 5px; padding: 0 4px; }
+.mcard mark { background: #e3b341; color: #1b1f24; border-radius: 5px; padding: 0 4px; } .mcard mark.digit { padding: 0 1px; border-radius: 3px; }
 .mcard:not(.doubt) mark { display: none; }
 .mcard .was { font-size: 14px; color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; margin-top: 4px; } /* 노란 글씨는 확인할 것에만 */
 .mwhy { font-size: 14px; font-weight: 600; color: var(--warn); white-space: pre-line; overflow-wrap: anywhere; margin-top: 4px; }
