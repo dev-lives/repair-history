@@ -210,6 +210,7 @@ const stamp = t => { const d = new Date(t), p = n => String(n).padStart(2, '0');
 export async function bundle(ids, labels, onStep) {
   const want = new Set(ids), from = (await all()).filter(s => want.has(s.id)).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : shotTime(a) - shotTime(b)));
   const parts = [], info = [], pick = []; let sum = 0;
+  const spent = new Map(JSON.parse(localStorage.getItem('readTimes') || '[]').map(x => [x.key, `읽는 데 ${Math.round(x.all / 1000)}초`]));
   for (const s of from) {
     if (onStep?.(pick.length) === false) return null; // 고른 날짜가 바뀜
     const p = await photoOf(s.id); if (!p) continue;
@@ -220,12 +221,14 @@ export async function bundle(ids, labels, onStep) {
     info.push({ name, ...rest, small: less, bytes: blob.size });
     const val = v => (norm(v) ? esc(v) : '(없음)');
     const rows = s.fields.filter(f => f.kind).map(f => `<tr class="${f.kind}"><td>${f.no && s.screen === 'settlement' ? '#' + esc(f.no) + ' ' : ''}${esc(labels[f.k] || f.k)}</td><td>${val(f.read)}</td><td>${val(f.saved)}</td><td>${KINDS[f.kind]}${f.later ? ' (나중에 고침)' : ''}</td></tr>`).join('');
-    parts.push(`<section><h2>${s.kind} · ${KINDS[s.kind]}</h2><p>${esc([stamp(shotTime(s)), s.phone, s.engine, s.app, less && '줄인 사진'].filter(Boolean).join(' · '))}</p>${rows ? `<table><tr><th>칸</th><th>읽은 값</th><th>저장한 값</th><th></th></tr>${rows}</table>` : ''}<img data-name="${name}" src="`, await dataUrl(blob), '"></section>\n');
+    parts.push(`<section><h2>${s.kind} · ${KINDS[s.kind]}</h2><p>${esc([stamp(shotTime(s)), s.phone, s.engine, s.app, spent.get(s.key), less && '줄인 사진'].filter(Boolean).join(' · '))}</p>${rows ? `<table><tr><th>칸</th><th>읽은 값</th><th>저장한 값</th><th></th></tr>${rows}</table>` : ''}<img data-name="${name}" src="`, await dataUrl(blob), '"></section>\n');
   }
   if (!pick.length) return null;
   const phone = (await phoneInfo).split(' · ')[0].replace(/[^\w-]/g, '') || 'phone';
   const html = ['<!DOCTYPE html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>수리이력 모은 사진</title>',
     '<style>body{font:16px sans-serif;margin:16px}img{max-width:100%;max-height:90vh}table{border-collapse:collapse;margin:8px 0}td,th{border:1px solid #bbb;padding:6px}.A{background:#ffd9d9}.B,.Bx{background:#fff0b3}</style>\n',
-    ...parts, `<script type="application/json" id="diag">${localStorage.getItem('diag') || '[]'}</script>`, '<script type="application/json" id="info">', JSON.stringify(info).replace(/</g, '\\u003c'), '</script></html>'];
+    ...parts, `<script type="application/json" id="diag">${localStorage.getItem('diag') || '[]'}</script>`,
+    // 사진마다 읽은 시간 (app.js noteTime, 모두 ms). key가 info의 key와 같으면 그 사진
+    `<script type="application/json" id="times">${JSON.stringify({ phone: await phoneInfo, cores: navigator.hardwareConcurrency, ram: navigator.deviceMemory, reads: JSON.parse(localStorage.getItem('readTimes') || '[]') })}</script>`, '<script type="application/json" id="info">', JSON.stringify(info).replace(/</g, '\\u003c'), '</script></html>'];
   return { file: new File(html, `수리이력_사진_${phone}_${stamp(Date.now())}.html`, { type: 'text/html' }), ids: pick.map(s => s.id), count: pick.length };
 }

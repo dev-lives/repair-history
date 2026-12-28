@@ -6,7 +6,7 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, noRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, usualAmount, amountDigits, fitDigits, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes, callFromReads, applyCall, mergeCalls } from './ocr-parse.js';
-import { getPP, ppRead, ppMerge, ppAgrees, nearReads } from './pp.js';
+import { getPP, ppRead as ppReadOnce, ppMerge, ppAgrees, nearReads } from './pp.js';
 
 import { splitAddress } from './juso.js';
 import { rectifyScreen } from './rectify.js';
@@ -27,6 +27,24 @@ let latinWorkerPromise = null;
 let workerPromise = null;
 let statusCb = null;
 
+// 읽은 시간 재기 (사용자 요청 2026.12.28: 모은 사진 보내기에 같이 넣음). step: 단계마다, by: 엔진마다 [횟수, ms]. 값은 모두 ms
+let clock = null;
+function step(name) {
+  if (!clock) return;
+  const now = performance.now();
+  if (clock.name) clock.step[clock.name] = (clock.step[clock.name] || 0) + now - clock.at;
+  clock.name = name; clock.at = now;
+}
+async function timed(name, run) {
+  const t = performance.now(), c = clock;
+  try { return await run(); } finally { if (c) { const b = c.by[name] ||= [0, 0]; b[0]++; b[1] += performance.now() - t; } }
+}
+const ppRead = (...a) => timed('pp', () => ppReadOnce(...a));
+// 일꾼 하나 만들기: 만든 시간과 읽은 시간을 잼
+const makeWorker = (name, ...a) => timed('make_' + name, () => window.Tesseract.createWorker(...a)).then(w => {
+  const read = w.recognize.bind(w); w.recognize = (...b) => timed(name, () => read(...b)); return w;
+});
+
 function loadScript(src) {
   return new Promise((resolve, reject) => {
     const s = document.createElement('script');
@@ -42,7 +60,7 @@ function loadScript(src) {
 let bestWorkerPromise = null;
 function getBestWorker() {
   if (!bestWorkerPromise) {
-    bestWorkerPromise = getWorker().then(() => window.Tesseract.createWorker('kor', 1, {
+    bestWorkerPromise = getWorker().then(() => makeWorker('best', 'kor', 1, {
       workerPath: CORE + 'worker.min.js', corePath: FLOAT, langPath: BASE + 'lang2', cachePath: 'best',
       workerBlobURL: false, gzip: true, logger: m => statusCb?.(m),
     })).catch(err => { bestWorkerPromise = null; short = true; throw err; });
@@ -53,7 +71,7 @@ function getWorker() {
   if (!workerPromise) {
     workerPromise = (async () => {
       if (!window.Tesseract) await loadScript(CORE + 'tesseract.min.js');
-      return window.Tesseract.createWorker(LANGS, 1 /* LSTM */, {
+      return makeWorker('kor', LANGS, 1 /* LSTM */, {
         workerPath: CORE + 'worker.min.js',
         corePath: CORE + 'core',
         langPath: BASE + 'lang',
@@ -70,7 +88,7 @@ function getWorker() {
 // 영어 데이터(eng.traineddata.gz)를 못 받으면 createWorker가 끝나지 않는 경우가 있어 30초 제한 (검수 2026.12.15: 파일이 빠져 앱이 멈춤)
 function getLatinWorker() {
   if (!latinWorkerPromise) {
-    const make = getWorker().then(() => window.Tesseract.createWorker('kor+eng', 1, {
+    const make = getWorker().then(() => makeWorker('latin', 'kor+eng', 1, {
       workerPath: CORE + 'worker.min.js', corePath: FLOAT, langPath: BASE + 'lang',
       workerBlobURL: false, gzip: true,
     }));
@@ -212,6 +230,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     return cropEnhance(flatInk, { x0: r.x0 * hk, x1: r.x1 * hk, y0: r.y0 * hk, y1: r.y1 * hk }, scale / hk);
   };
   // 1차: 화면 전체를 읽어 각 항목의 위치를 찾음
+  step('page'); if (clock) clock.pass++;
   await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '0', tessedit_char_whitelist: '' });
   let { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
   let lines = flattenLines(data.blocks);
@@ -235,6 +254,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
 
   // 정산 표 화면(지난정산·처리실적): 칸별로 잘라 크게 다시 읽고 행으로 묶음
   if (isSettlementScreen(lines)) {
+    step('settle');
     let lay = settlementLayout(lines, canvas.width, canvas.height);
     // 같은 화면을 명암만 바꿔 다시 읽는 중이면 칸 위치는 처음 것을 그대로 씀 (글자가 놓인 자리는 같음)
     const prev = geo && geo.w === canvas.width && geo.h === canvas.height ? geo : null;
@@ -509,6 +529,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     { w: canvas.width, h: canvas.height, result: { ...result }, code: lines.filter(l => /4749|00\s*[:：]\s*00/.test(l.text)).map(l => l.text) }];
 
   // 위쪽(오더 정보 · 접수 주소 · 대표전화)을 새 모델로 줄마다 읽어, 접수번호와 전화를 확인하고 못 찾은 칸 자리를 채움
+  step('head');
   const wideFlat = !!hi && canvas.fullWidth, head = wideFlat ? await readHeader(canvas, lines, cut, worker).catch(e => (console.warn('pp', e), null)) : null;
   const sure = result.sure = new Set(), unflag = k => { result.unsure = (result.unsure || []).filter(x => x !== k); };
   const lean = result.lean = new Set(); // 표시는 하지만, 다른 읽기와 값이 다르면 먼저 고를 만한 칸 (두 엔진이 같거나 새 모델이 세 번 같게 읽음)
@@ -537,6 +558,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
 
   // 오더내역 금액: 그 칸만 크게 다시 읽음. 전체 읽기에서 이미 읽었으면 두 값을 비교해 다르면 노란 칸
   // (검수 2026.12.15: 484,000→4,000, 297,000→977,000이 표시 없이 저장됨)
+  step('amount');
   const first = result.amount;
   let digits = null; // 금액 줄의 폭으로 본 자릿수
   result.amount = null;
@@ -621,6 +643,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   }
 
   // 콜 구분: 오더내역에서 이 오더의 줄, 접번 뒤 4자리 다음의 ⓟ·ⓟⓒ (2026.12.28)
+  step('call');
   if (rl?.order && hi) {
     const c = await tableCall(canvas, lines, rl, result.order_no, { cut, hi, hk, all: result.unsure.includes('order_no') }).catch(e => (console.warn('pp', e), null));
     if (c) applyCall(Object.assign(result, c));
@@ -632,6 +655,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   const won = dropWon(result.amount);
   if (won !== result.amount) { result.amount = won; if (!(result.unsure ||= []).includes('amount')) result.unsure.push('amount'); }
 
+  step('tab');
   // 완료내역 탭이 켜져 있으면: 조치내용(→ 조치내역)과 방문일을 읽음
   if (rl?.done && rl.top) {
     result.done_tab = true;
@@ -661,6 +685,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
 
   // 2차: 주소 영역만 잘라서 다시 읽음. 글자 높이 42·58px 두 배율로 읽고 더 확신이 높은 쪽을 씀
   // (길찾기 버튼, 빛 반사, 작게 찍힌 사진 대응)
+  step('address');
   const rect = addressRect(lines, canvas.width, canvas.height, canvas.fullWidth ? canvas.width * 0.85 : null) || head?.rect || null;
   if (rect) {
     const tries = [];
@@ -719,6 +744,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   }
 
   // 증상도 같은 방법. 읽을 때마다 다르면(빈칸의 얼룩) 버림 → 아래 예전 방식으로 한 번 더 확인하고, 거기서도 없으면 '원래 빈칸'
+  step('symptom');
   let cellSym = null;
   if (hi && canvas.fullWidth) {
     const sr = symptomRect(lines, canvas.width, canvas.height, true);
@@ -750,6 +776,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
 
   // 검색 열쇠인 전화 뒤 4자리는 늘 그 칸만 크게 두 번 더 읽어 확인 (숫자 하나가 틀린 값이 조용히 들어가던 문제).
   // 세 번 중 두 번 이상 같은 값을 쓰고, 모두 다르면 노란 칸
+  step('phone');
   let phoneSeen = [];
   const weakTel = both => weakAt(head?.phone_digits, () => both);
   if (head?.phone_sure && (head.phone_check === true ? !weakTel(true).length : head.phone_check == null && !result.phone_last4 && !weakTel(false).length)) result.phone_last4 = head.phone; // 접번과 같은 기준
@@ -1191,7 +1218,7 @@ async function readRemarkLine(r, H, cut, worker, gaps, jamo = false, near = fals
 }
 let engWorkerPromise = null;
 function getEngWorker() {
-  return engWorkerPromise ||= getWorker().then(() => window.Tesseract.createWorker('eng', 1, { workerPath: CORE + 'worker.min.js', corePath: FLOAT, langPath: BASE + 'lang', workerBlobURL: false, gzip: true })).catch(err => { engWorkerPromise = null; short = true; throw err; });
+  return engWorkerPromise ||= getWorker().then(() => makeWorker('eng', 'eng', 1, { workerPath: CORE + 'worker.min.js', corePath: FLOAT, langPath: BASE + 'lang', workerBlobURL: false, gzip: true })).catch(err => { engWorkerPromise = null; short = true; throw err; });
 }
 
 // 글자 읽는 일꾼을 모두 끝내 메모리를 돌려줌 (다음에 읽을 때 다시 만듦). 읽는 중에 부르지 말 것
@@ -1534,7 +1561,7 @@ function columnGap(canvas, x0, x1, y0, y1, h, skipDark = false, around = null) {
 
 // 사진 한 장을 여러 방법으로 읽어서 가장 잘 읽힌 결과 (1 반듯하게 펴서 → 2 사진 그대로 → 3 크게)
 async function readPhoto(worker, bmp, onStatus) {
-  geo = null;
+  geo = null; step('flat');
   // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
   const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
   bandHi ||= hi;
@@ -1551,6 +1578,7 @@ async function readPhoto(worker, bmp, onStatus) {
     best = combine(best, e);
     if (isFull(best)) return best;
   }
+  step('page');
   // 2) 못 폈거나 빠진 항목이 있으면 사진 그대로 읽어서 합침
   const plain = await readCanvas(worker, grayCanvas(bmp, baseScale(bmp)), onStatus);
   best = best ? combine(best, plain) : plain;
@@ -1602,8 +1630,10 @@ const readable = r => r && r.screen_type !== 'unknown' && (r.screen_type === 'se
 
 export async function extractOcr(file, onStatus) {
   statusCb = onStatus;
+  clock = { t0: performance.now(), pass: 0, step: {}, by: {} }; step('make');
   try {
     const worker = await getWorker(); getPP();
+    step('open');
     onStatus?.({ status: 'recognizing text', progress: 0 });
     remarkSeen = null; doneSeen = null; bandHi = null;
     let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -1633,14 +1663,18 @@ export async function extractOcr(file, onStatus) {
           best = plausibleRows(r) > plausibleRows(best) ? combineSettlement(r, best) : combineSettlement(best, r);
         else best = readable(best) ? fillFrom(best, r) : (score(r) > score(best) ? r : best);
       }
+      step('band');
       if (readable(best)) try { best.band = await readBand(bandHi); } catch (e) { console.warn('band', e); }
       if (LANE && short) { short = false; throw new Error('OCR 일꾼을 만들지 못했어요'); }
+      step(null);
+      const ms = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(Math.round) : Math.round(v)]));
+      if (best) best.time = { ocr: Math.round(performance.now() - clock.t0), pass: clock.pass, px: [bmp.width, bmp.height], step: ms(clock.step), by: ms(clock.by) };
       return dropJunkAddress(best);
     } finally {
       bmp.close?.(); extra.forEach(b => b.close?.());
     }
   } finally {
-    statusCb = null; bandHi = null;
+    statusCb = null; bandHi = null; clock = null;
   }
 }
 

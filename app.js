@@ -17,7 +17,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.28-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.28-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -724,6 +724,10 @@ function noteBand({ extracted, shot }) {
 // 사진 한 장 읽기 (화면은 건드리지 않음). say: 진행 문구, preview: 확인 화면에 보일 사진도 만듦
 // 반환: { extracted, error, used 쓴 엔진, blob, shot 찍은 날, key, info }
 async function readPhoto(file, say, preview = true, key = undefined, lane = 0) {
+  const from = Date.now(); let away = document.hidden, ocrEnd = 0; const seeHide = () => { away ||= document.hidden; };
+  document.addEventListener('visibilitychange', seeHide);
+  try { return await read(); } finally { document.removeEventListener('visibilitychange', seeHide); }
+  async function read() {
   const engine = pickEngine();
   key ??= await photoKey(file);
   const shot = await shotDate(file); // 정산 화면이면 이 날짜로 실적월을 정함
@@ -741,6 +745,7 @@ async function readPhoto(file, say, preview = true, key = undefined, lane = 0) {
       try { extracted = await runOcr(file, say, lane); used = 'ocr-fallback'; extracted.claude_fail = failReason(err); error = null; } catch {}
     }
   }
+  ocrEnd = Date.now();
   // 내가 전에 고친 글자 기억 적용 (무료 OCR만): 같은 글자를 또 틀리면 자동으로 고침
   if (!error && used !== 'claude') {
     const fix = (o, k) => { if (o?.[k]) o[k] = applyLearned(o[k]).text; };
@@ -771,11 +776,16 @@ async function readPhoto(file, say, preview = true, key = undefined, lane = 0) {
       r.address = v.address; r.address_ok = r.address_juso = ADDR_OK.has(v.status) && !v.guess; r.address_ocr = v.address;
     }));
   }
+  noteTime({ key, t: from, app: APP_VERSION, engine: used, kind: extracted?.screen_type || '', fail: error ? 1 : undefined, all: Date.now() - from, before: Date.now() - from - (Date.now() - ocrEnd) - (extracted?.time?.ocr || 0), juso: Date.now() - ocrEnd, lane, both: reading.size > 1 || undefined, away: away || undefined, ...extracted?.time });
+  if (extracted) delete extracted.time;
   noteBand({ extracted, shot });
   if (!$('#viewSettings').hidden) updateUse(); // 읽는 동안 설정을 보고 있으면 바로 반영
   const info = { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' };
   return { extracted, error, used, blob, shot, key: error ? null : key, info };
+  }
 }
+// 사진마다 읽은 시간 (최근 200장, 고객 정보 없음). '모은 사진 보내기' 파일에 같이 들어감 (shots.js)
+function noteTime(x) { try { localStorage.readTimes = JSON.stringify([...JSON.parse(localStorage.readTimes || '[]'), x].slice(-200)); } catch { /* 저장 공간 부족 */ } }
 
 /* ---------- 확인/수정 화면 ---------- */
 const openConfirm = o => alone(async () => {
