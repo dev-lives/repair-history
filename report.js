@@ -189,7 +189,7 @@ export async function buildMonthReport(month) {
     L('취소 오더 (단가 계산의 오더 수에 포함)', list.filter(isCanceled).length, 0),
     L('이 달 전체 기록', list.length, 0),
     [],
-    ['※ 실적월은 지난정산 화면에 처음 보인 사진의 촬영일(정산일) 기준입니다. 정산일이 없는 기록은 방문일 기준.'],
+    ['※ 실적월은 정산일 기준입니다. 정산일은 처리실적 화면이면 처리한 다음 날, 지난정산 화면이면 처음 보인 사진의 촬영일입니다. 정산일이 없는 기록은 방문일 기준.'],
   ] };
   const PC = [0, 1, 2, 5, 6, 7, 8, 10, 11, 12, 21]; // 정산 전 시트에 넣을 칸
   const pending = { name: '정산 안 나온 오더', cols: PC.map(i => ({ w: COLS[i][1] })), freeze: 1, rows: [

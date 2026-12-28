@@ -8,7 +8,7 @@ import { useNow } from './usage.js';
 import { attachVoice, stopVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim, usualAmount, applyCall } from './ocr-parse.js';
 import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
-import { shotDate, today } from './shot.js';
+import { shotDate, today, addDay, settleNext } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending, keepRead, pendingFile } from './pending.js';
 import { shotsMode, addShot, fixShot, clearShots, shotCount, shotDays, markSent as markShotsSent, bundle, freeShots } from './shots.js';
@@ -17,7 +17,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.28-6'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.28-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -1119,9 +1119,11 @@ function joinRecords(base, mine, typed) {
   else { for (const k of MONEY) out[k] = mine[k] ?? null; if (mine.amount_src) out.amount_src = mine.amount_src; else delete out.amount_src; }
   if (!empty(mine.pay_method)) { if (mine.pay_guess && !empty(base.pay_method)) out.pay_method = base.pay_method; else if (mine.pay_guess) out.pay_guess = true; else delete out.pay_guess; }
   if (!empty(mine.address) && !keepAddr) { out.address_ok = mine.address_ok; if (mine.address_src) out.address_src = mine.address_src; else delete out.address_src; }
-  // 정산일: 직접 고친 값 → 더 이른 값
+  // 정산일: 직접 고친 값 → 처리실적 화면에서 정한 값(다음 날) → 더 이른 값
   const by = mine.settle_manual && mine.settle_seen ? mine : base.settle_manual && base.settle_seen ? base : null;
-  out.settle_seen = by ? by.settle_seen : [base.settle_seen, mine.settle_seen].filter(Boolean).sort()[0] ?? null;
+  const nx = by ? null : [base, mine].filter(r => r.settle_next && r.settle_seen).map(r => r.settle_seen).sort().pop();
+  if (nx) out.settle_next = true; else delete out.settle_next;
+  out.settle_seen = by ? by.settle_seen : nx ?? [base.settle_seen, mine.settle_seen].filter(Boolean).sort()[0] ?? null;
   out.settle_manual = !!by;
   out.memo = joinMemo(base.memo, (mine.memo || '').trim()) || null;
   out.created_at = Math.min(base.created_at || Infinity, mine.created_at || Infinity); if (!Number.isFinite(out.created_at)) out.created_at = Date.now();
@@ -1248,7 +1250,7 @@ function buildRecord(v) {
   // 주소 출처: 접수·결제 화면이나 사람이 쓴 주소. 예전 정산 주소를 그대로 둔 경우만 settle 유지
   if (!v.address) delete rec.address_src;
   else if (!(pending.target?.address_src === 'settle' && v.address === pending.target.address)) rec.address_src = 'intake';
-  if ((v.settle_seen ?? null) !== (pending.target?.settle_seen ?? null)) rec.settle_manual = !!v.settle_seen;
+  if ((v.settle_seen ?? null) !== (pending.target?.settle_seen ?? null)) { rec.settle_manual = !!v.settle_seen; delete rec.settle_next; }
   if ('call_type' in pending.typed) rec.call_t = Date.now(); // 직접 고른 콜 구분은 그 뒤에 찍은 사진만 바꿈
   else if (pending.mode === 'capture') { // 사진으로 정한 콜 구분은 찍은 시각을 남김 (정산 화면과 같은 규칙)
     const c = photoCall(pending.extracted, pending.target);
@@ -1337,7 +1339,7 @@ async function refreshEarn() {
   if (bandNow && useBand(bandNow, all)) bandNow = null; // 딱 맞았으면 끝. 그 뒤에 바뀐 기록은 monthStats가 더하고 뺌
   const s = monthStats(all);
   // 빠짐 방지: 마지막 정산 촬영일과, 정산 화면에 아직 안 나온 오더
-  const last = [localStorage.lastSettleShot, ...all.map(r => r.settle_seen)].filter(Boolean).sort().pop();
+  const last = [localStorage.lastSettleShot, ...all.map(r => (r.settle_seen && r.settle_next ? addDay(r.settle_seen, -1) : r.settle_seen))].filter(d => d && d <= today()).sort().pop();
   const days = last ? Math.round((Date.parse(today()) - Date.parse(last)) / 86400e3) : null;
   const pend = pendingSettle(all), old = pend.filter(r => r.old).length;
   const el = $('#settleInfo');
@@ -1696,7 +1698,7 @@ async function renderDetail(id) {
     <label>고객 휴대폰 번호 (직접 입력, 숫자만)
       <input id="detailPhone" type="tel" inputmode="numeric" autocomplete="off" placeholder="01012345678" value="${esc(r.phone ?? '')}">
     </label>
-    <label>정산일 <span class="muted">(이 날짜의 달 실적으로 셈 · 지난정산에 처음 보인 촬영일)</span>
+    <label>정산일 <span class="muted">(이 날짜의 달 실적으로 셈 · 처리실적은 다음 날, 지난정산은 처음 보인 촬영일)</span>
       <input id="detailSettle" type="date" value="${esc(r.settle_seen ?? '')}">
     </label>
     <div class="detail-btns">
@@ -1737,7 +1739,7 @@ async function renderDetail(id) {
     if (phone && empty(r.phone_last4)) { r.phone_last4 = phone.slice(-4); setCheck(r, (r.check || []).filter(k => k !== 'phone_last4')); }
     // 정산일을 직접 고치면 그 값을 고정 (나중에 정산 화면을 다시 찍어도 바꾸지 않음). 비우면 다시 자동
     if (settleBox.value !== (r.settle_seen ?? '')) {
-      r.settle_seen = settleBox.value || null; r.settle_manual = !!settleBox.value; setCheck(r, (r.check || []).filter(k => k !== 'settle_seen'));
+      r.settle_seen = settleBox.value || null; r.settle_manual = !!settleBox.value; delete r.settle_next; setCheck(r, (r.check || []).filter(k => k !== 'settle_seen'));
     }
     r.updated_at = Date.now();
     await saveRecord(r);
@@ -1795,7 +1797,8 @@ const openBatch = res => alone(async () => {
 // 정산 화면의 줄을 채움 (화면은 띄우지 않음)
 async function prepBatch({ extracted, used: engine, shot }) {
   const { rows = [], missing = 0, claude_fail: fail = '' } = extracted;
-  batch = { rows: rows.map(r => ({ ...r, action_read: r.action, order_ocr: r.order_no })), engine, missing, fail, shot: { ...shot } };
+  batch = { rows: rows.map(r => ({ ...r, action_read: r.action, order_ocr: r.order_no })), engine, missing, fail, shot: { ...shot }, shotDay: shot.date, next: !!extracted.today };
+  if (batch.next) batch.shot.date = settleNext(shot); // 처리실적 화면: 정산일은 다음 날. 실제로 찍은 날은 shotDay
   // 결제 칸이 화면 밖이라 한 줄도 안 보이면 (사용자 결정 2026.12.24): 이미 저장된 결제가 있으면 그대로, 없으면 '통장'으로 채우고
   // '추정' 표시(pay_guess). 나중에 결제가 보이는 사진을 찍으면 그 값으로 바뀜
   batch.pay_hidden = rows.length > 0 && rows.every(r => !r.pay_method);
@@ -1959,11 +1962,11 @@ async function renderBatch() {
   if (rows.length) {
     const sd = document.createElement('label'); sd.className = 'shotdate' + (batch.shot.src === 'now' ? ' unsure' : '');
     const late = d => (d.slice(0, 7) !== today().slice(0, 7) ? `${Number(d.slice(5, 7))}월 실적으로 들어가요` : '');
-    sd.innerHTML = `<span>정산일${batch.shot.src === 'now' ? ' (찍은 날을 몰라 오늘로)' : ''}</span><input type="date" id="batchShot" value="${batch.shot.date}"><small id="batchShotNote">${late(batch.shot.date)}</small>`;
+    sd.innerHTML = `<span>정산일${batch.shot.src === 'now' ? ` (찍은 날을 몰라 ${batch.next ? '내일' : '오늘'}로)` : ''}</span><input type="date" id="batchShot" value="${batch.shot.date}"><small id="batchShotNote">${late(batch.shot.date)}</small>`;
     n.appendChild(sd);
     $('#batchShot').onchange = e => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) { e.target.value = batch.shot.date; return; }
-      batch.shot = { date: e.target.value, src: 'manual' };
+      batch.shot = { date: e.target.value, src: 'manual' }; batch.shotDay = batch.next ? addDay(e.target.value, -1) : e.target.value;
       sd.classList.remove('unsure'); $('#batchShotNote').textContent = late(e.target.value);
     };
   }
@@ -2172,8 +2175,19 @@ async function commitBatch() {
     // 나중에 다시 찍어도 더 이른 날짜를 유지 (지난정산은 15일 동안 계속 보이므로). 방문일보다 앞설 수는 없음
     if (rec.amount != null) {
       let d = batch.shot.date;
-      if (rec.visit_date && d < rec.visit_date) d = rec.visit_date;
-      if (!rec.settle_manual && (!rec.settle_seen || d < rec.settle_seen)) rec.settle_seen = d;
+      const first = rec.visit_date && (batch.next && batch.shot.src !== 'manual' ? addDay(rec.visit_date, 1) : rec.visit_date);
+      if (first && d < first) d = first;
+      // 처리실적(마감 전) 화면은 정산일이 다음 날 (사용자 결정 2026.12.28). settle_next: 그렇게 정한 정산일
+      //    'guess' = 찍은 날을 몰라 오늘로 짐작한 것
+      //  - 처리실적: 이미 있는 정산일은 하루까지만 늦춤(예전 버전이 찍은 날로 저장한 것이 바로잡힘). 마감을 미뤄 며칠 뒤 다시 찍은 것은
+      //    촬영 시각이 분명할 때 7일까지. 옛 사진을 나중에 다시 넣거나 화면을 잘못 가려도 실적 달이 바뀌지 않게 함
+      //  - 지난정산: 마감한 날 저녁에 바로 찍어도 앞당기지 않음. 이틀 넘게 이르면 처리실적 쪽 날짜가 틀린 것
+      if (rec.settle_manual) { /* 직접 고친 값 유지 */ }
+      else if (batch.next) {
+        const had = rec.settle_seen, src = batch.shot.src, most = had && addDay(had, rec.settle_next && src === 'exif' ? 7 : 1);
+        if (src === 'manual') { rec.settle_seen = d; rec.settle_manual = true; delete rec.settle_next; }
+        else if (!had || (src !== 'now' && (d < had ? rec.settle_next !== true : d <= most))) { rec.settle_seen = d; rec.settle_next = src === 'now' ? 'guess' : true; }
+      } else if (!rec.settle_seen || d < (rec.settle_next ? addDay(rec.settle_seen, -1) : rec.settle_seen)) { rec.settle_seen = d; delete rec.settle_next; }
     }
     const sure = k => (k === 'call_type' ? call !== undefined && !(r.flags || []).includes('콜 구분 확인') : !empty(incoming[k]) && String(rec[k]) === String(incoming[k]));
     setCheck(rec, [...(ex?.check || []).filter(k => !sure(k)), ...(batch.auto ? [...doubts, batch.shot.src === 'now' && rec.settle_seen !== ex?.settle_seen && 'settle_seen'] : [])]);
@@ -2185,7 +2199,7 @@ async function commitBatch() {
     used.set(r, await saveRecord(rec));
     if (batch.engine !== 'claude' && r.action_read && r.action) learn(r.action_read, r.action);
   }
-  try { if (!localStorage.lastSettleShot || batch.shot.date > localStorage.lastSettleShot) localStorage.lastSettleShot = batch.shot.date; } catch {}
+  try { if (!localStorage.lastSettleShot || batch.shotDay > localStorage.lastSettleShot) localStorage.lastSettleShot = batch.shotDay; } catch {}
   shotLog = batchLog(used);
   return { merged, created, skipped, ids: [...used.values()] };
 }
@@ -2236,7 +2250,7 @@ const scriptCfg = () => ({ url: ($('#setScriptUrl').value || localStorage.getIte
 async function fillReport(pick) {
   const months = await reportMonths(), sel = $('#repMonth');
   sel.innerHTML = months.map(m => `<option value="${m}">${ymLabel(m)}${localStorage.getItem('reportSent_' + m) ? ' (보냄)' : ''}</option>`).join('');
-  sel.value = pick && months.includes(pick) ? pick : months[0];
+  sel.value = pick && months.includes(pick) ? pick : months.find(m => m <= today().slice(0, 7)) || months[0]; // 말일의 처리실적은 다음 달 것이라 맨 앞에 와도 고르지 않음
   // 받는 메일: 설정에 저장한 주소가 기본
   $('#repEmail').value = localStorage.getItem('backupEmail') || '';
   updateRepInfo();

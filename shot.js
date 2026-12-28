@@ -7,6 +7,12 @@
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const today = () => ymd(globalThis.__today ? new Date(globalThis.__today + 'T12:00:00') : new Date());
 
+// 'YYYY-MM-DD'에서 n일 뒤 (달력 그대로, 주말·공휴일은 따지지 않음)
+export const addDay = (date, n) => { const d = new Date(date + 'T12:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
+// 처리실적 화면(오늘 처리하고 아직 마감 전인 오더)의 정산일 = 처리한 날의 다음 날 (사용자 결정 2026.12.28)
+// 자정을 넘겨 새벽 5시 전에 찍은 사진은 전날 처리한 것으로 봄
+export const settleNext = shot => addDay(shot.src === 'now' ? shot.date : ymd(new Date(shot.t - 5 * 3600e3)), 1);
+
 export async function exifTime(file) {
   try {
     const buf = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());

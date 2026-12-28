@@ -312,6 +312,27 @@ export function isSettlementScreen(lines) {
   return (hasHeader && (hasTitle || heads.size >= 3 || dateLines >= 3)) || !!tableShape(lines);
 }
 
+// 처리실적(오늘 처리, 마감 전)과 지난정산 구분. 실제 사진 37장을 견줘 한쪽 화면에만 있는 글자를 모음 (2026.12.28)
+//  - 두 화면에 다 있어 안 쓰는 글자: 메뉴 줄 '실적·팀원실적·지난정산', '※ 마감후 정산결과…', '합산결과', '매출액계'
+//  - 제목이 잘리거나 잘못 읽혀도 다른 글자로 알아보고, 한 군데만 잘못 읽어서는 바뀌지 않게 점수로 견줌
+// 반환: [처리실적 점수, 지난정산 점수]
+export function settleMarks(lines) {
+  const t = lines.map(l => l.text.replace(/\s/g, '')), n = re => t.filter(x => re.test(x)).length, on = (re, v) => (n(re) ? v : 0);
+  // '리셋' 단추는 줄마다 맨 오른쪽에 있음. 조치 칸에도 적힐 수 있어(비번 리셋) 머리줄에 있거나, 낱말에 붙지 않은 것이 두 줄 이상일 때만 믿음
+  const reset = on(/결[제재].{0,2}리셋/, 2) || Math.min(2, t.filter(x => /리셋[^가-힣\d]*$/.test(x) && (/(카드|통장|현금|미수).?리셋/.test(x) || !/[가-힣]{2}리셋/.test(x))).length);
+  return [on(/처리실적|리실적/, 3) + on(/무결성체크|단말기무결|카드거래내역/, 2) + on(/기사수입금|금번기사/, 2) + reset + on(/문자조치내용|조치내용.{0,4}결[제재]/, 2)
+      + on(/(^|[^인])통장입금계|매출액계.?부가세별도/, 2) + on(/고객확인카드|기사마감하기/, 2),
+    on(/정산조회/, 3) + on(/최근15일|방문일기준/, 2) + on(/법인통장계/, 2) + on(/(조치|부가|매출).{0,4}결재/, 1)];
+}
+export const joinMarks = (a, b) => [0, 1].map(i => Math.max(a?.[i] || 0, b?.[i] || 0));
+// 방문일 차례도 봄: 처리실적은 오래된순, 지난정산은 최근순 → 최근순이면 제목이나 여러 근거가 있어야 처리실적
+export function isTodayScreen(marks, rows = []) {
+  const d = rows.map(r => r.visit_date).filter(Boolean), step = f => d.slice(1).filter((x, i) => f(x, d[i])).length;
+  const up = step((a, b) => a > b), down = step((a, b) => a < b);
+  const today = marks[0] + (up && !down ? 1 : 0), past = marks[1] + (down && !up ? 3 : 0);
+  return today >= 2 && today > past;
+}
+
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; };
 
 // 1차 전체 읽기에서 표의 세 칸(접번·방문 / 금액 / 결제) 위치를 잡음

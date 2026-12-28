@@ -3,7 +3,7 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, noRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
+         looseOrderNo, parseDate, keepsOld, isSettlementScreen, isTodayScreen, settleMarks, joinMarks, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, noRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, usualAmount, amountDigits, fitDigits, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes, callFromReads, applyCall, mergeCalls } from './ocr-parse.js';
 import { getPP, ppRead as ppReadOnce, ppMerge, ppAgrees, nearReads } from './pp.js';
@@ -251,11 +251,12 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   const ahead = likelySettle && bestReady ? early(getBestWorker().then(page)) : null; likelySettle = false;
   let lines = await page(worker);
   // 정산 표면 정밀 한글로 처음부터 다시 (위 설명)
+  let marks = settleMarks(lines); // 처리실적 화면인지 (정산일이 다음 날)
   if (isSettlementScreen(lines) && !window.__noBestOcr) {
     try {
       const bw = await getBestWorker();
       const again = await (ahead || page(bw));
-      if (isSettlementScreen(again)) { worker = bw; lines = again; }
+      if (isSettlementScreen(again)) { worker = bw; lines = again; marks = joinMarks(marks, settleMarks(again)); }
     } catch { /* 정밀 데이터를 못 받음 → 빠른 것으로 */ }
   }
   const crop = async (r, target, psm = '6', blocks = false, whitelist = '', fixed = null) => {
@@ -272,7 +273,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     let lay = settlementLayout(lines, canvas.width, canvas.height);
     // 같은 화면을 명암만 바꿔 다시 읽는 중이면 칸 위치는 처음 것을 그대로 씀 (글자가 놓인 자리는 같음)
     const prev = geo && geo.w === canvas.width && geo.h === canvas.height ? geo : null;
-    if (!lay) return { screen_type: 'settlement', rows: [] };
+    if (!lay) return { screen_type: 'settlement', marks, today: isTodayScreen(marks), rows: [] };
     const readCol = async r => {
       const { d, scale } = await crop({ ...r, h: lay.lineH }, 62, '6', true);
       return flattenLines(d.blocks).map(l => ({ text: l.text, y: ((l.bbox.y0 + l.bbox.y1) / 2 - PAD) / scale + r.y0,
@@ -521,7 +522,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     // 결제 칸이 화면 밖이거나 한 줄도 안 읽혔으면 '안 보임' → 앱에서 기본값(통장)으로 채움
     if (geo) geo.acts = prev?.acts || rows.filter(r => r.action).length >= rows.length * 0.7 && rows.length > 0;
     const pay_hidden = lay.payHidden || rows.every(r => !r.pay_method);
-    return { screen_type: 'settlement', rows, missing, diag, pay_hidden, hard };
+    return { screen_type: 'settlement', marks, today: isTodayScreen(marks, rows), rows, missing, diag, pay_hidden, hard };
   }
 
 
@@ -1314,7 +1315,8 @@ function combineSettlement(main, other) {
   // 이쪽이 줄 수가 더 적을 때만(줄을 빠뜨린 경우) 저쪽에만 있는 줄을 더함
   if (rows.length < other.rows.length)
     for (const o of other.rows) if (o.order_no && !have.has(o.order_no)) { rows.push({ ...o }); have.add(o.order_no); }
-  return { ...main, rows, pay_hidden: rows.every(r => !r.pay_method), missing: Math.max(0, Math.min(main.missing || 0, other.missing || 0)),
+  const marks = joinMarks(main.marks, other.marks);
+  return { ...main, marks, today: isTodayScreen(marks, rows), rows, pay_hidden: rows.every(r => !r.pay_method), missing: Math.max(0, Math.min(main.missing || 0, other.missing || 0)),
            diag: [main.diag, other.diag].filter(Boolean).join(' / ') };
 }
 

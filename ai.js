@@ -1,6 +1,6 @@
 import { dedupRoad, splitAddress } from './juso.js';
 import { blobToBase64 } from './image.js';
-import { applyCall, mergeCalls, noRemark } from './ocr-parse.js';
+import { applyCall, isTodayScreen, mergeCalls, noRemark, settleMarks } from './ocr-parse.js';
 import { companyCount } from './band.js';
 import { addUse, LOST } from './usage.js';
 
@@ -20,7 +20,8 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 - 그 외 화면은 아래 [단건] 형식으로 출력한다.
 
 [정산 표] 형식:
-{"screen_type":"settlement","row_count":10,"rows":[{"order_no":"500310","code":"0310","call_type":null,"visit_date":"2026-12-02","address":"행복로123 행복프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}],"band_total":null,"band_unit":null}
+{"screen_type":"settlement","seen":["지난 정산 조회","최근 15일간"],"row_count":10,"rows":[{"order_no":"500310","code":"0310","call_type":null,"visit_date":"2026-12-02","address":"행복로123 행복프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}],"band_total":null,"band_unit":null}
+- seen: 다음 글자 가운데 화면에 실제로 보이는 것만 골라 그대로 적는다: "처리실적", "지난 정산 조회", "최근 15일간", "카드 단말기 무결성체크 확인", "금번 기사수입금", "조치내용", "리셋 단추"(줄마다 맨 오른쪽에 있는 파란 단추. 조치 칸에 적힌 리셋은 아님), "기사 마감 하기", "통장입금계", "법인통장계". 위쪽 메뉴 줄의 "지난정산"·"팀원실적"은 "지난 정산 조회"·"처리실적"이 아니다. 하나도 안 보이면 [].
 - 표의 행마다 하나씩, 위에서 아래 순서로.
 - order_no: 첫 칸 위쪽 6자리 접번. visit_date: 그 아래 날짜(26.12.02 → 2026-12-02).
 - code: "문자" 칸 맨 앞 코드의 4자리 숫자 (예: "1_0310 00:00…" → "0310", "6075ⓟ00:00…" → "6075"). 접번과 따로, 보이는 그대로 읽는다.
@@ -298,7 +299,9 @@ function normalizeSettlement(o) {
   for (const r of rows) if (r.visit_date && !keep.has(r)) drop(r);
   // 화면에 보이는 줄 수보다 적게 읽었으면 알림
   const missing = Math.max(0, (parseAmount(o.row_count) || 0) - rows.length);
-  return { screen_type: 'settlement', rows, missing, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };
+  // 처리실적 화면인지: 보인 글자를 무료 OCR과 같은 기준으로 견줌. 단추·머리글은 하나만 적히므로 머리줄 꼴로 바꿈
+  const seen = (Array.isArray(o.seen) ? o.seen : []).map(s => ({ text: String(s ?? '').replace(/^리셋\s*단추$/, '결제 리셋').replace(/^조치\s*내용$/, '문자 조치내용') }));
+  return { screen_type: 'settlement', today: isTodayScreen(settleMarks(seen), rows), rows, missing, diag: `Claude 인식 · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 조치 ${rows.filter(r => r.action).length}/${rows.length}` };
 }
 
 // 날짜가 한 방향(오름 또는 내림)으로 이어지는 가장 긴 묶음 — 여기서 빠진 줄이 잘못 읽은 줄.
