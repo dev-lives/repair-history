@@ -17,7 +17,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.28-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.28-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -1451,14 +1451,15 @@ function updateLearnInfo() {
   $('#learnInfo').innerHTML = n ? `무료 OCR: 내가 고친 글자 ${n}개를 기억하고 있어요. 같은 글자를 또 틀리면 자동으로 고쳐요. <button id="btnClearLearn" class="linkbtn" type="button">기억 지우기</button>` : '무료 OCR: 확인 화면에서 글자를 고쳐 저장하면 기억해 두고, 다음에 같은 글자를 또 틀리면 자동으로 고쳐요.';
   const b = $('#btnClearLearn'); if (b) b.onclick = () => { if (confirm('기억한 고친 글자를 모두 지울까요?')) { clearLearned(); updateLearnInfo(); toast('지웠어요'); } };
 }
-/* 백업 알림: 기록은 폰 안에만 있으니, 백업한 지 7일 넘으면(또는 기록 10건 넘게 한 번도 안 했으면) 홈에 알림 */
+/* 백업 알림: 한 달에 한 번. 이번 달에 백업한 적이 없고 7일이 지났으면(한 번도 안 했으면 기록 10건부터) 홈에 알림 */
+const ymOf = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 async function refreshBackupNudge() {
   const n = (await allRecords()).length, last = Number(localStorage.getItem('lastBackupAt') || 0);
   const days = last ? Math.floor((Date.now() - last) / 86400e3) : null;
   const b = $('#backupNudge');
-  let need = last ? days >= 7 && n > 0 : n >= 10;
-  // 자동으로 보내는 폰: 마지막 백업 뒤로 바뀐 것이 없으면 알릴 일이 아님
-  if (need && last && autoBackupCfg()) need = localStorage.getItem('lastBackupSig') !== await backupSig();
+  let need = last ? ymOf(last) !== ymNow() && days >= 7 && n > 0 : n >= 10;
+  // 자동으로 보내는 폰: 저절로 가므로 달이 바뀌고 이레가 지나도록 못 보냈을 때만. 마지막 백업 뒤로 바뀐 것이 없으면 알릴 일이 아님
+  if (need && last && autoBackupCfg()) need = (new Date().getDate() > 7 || ymOf(last) !== ymNow(-1)) && localStorage.getItem('lastBackupSig') !== await backupSig();
   b.hidden = !need;
   if (need) b.textContent = last ? `💾 백업한 지 ${days}일 됐어요 · 지금 백업하기` : `💾 기록 ${n}건 · 아직 백업 안 했어요 · 지금 백업하기`;
 }
@@ -2421,12 +2422,13 @@ async function makeBackup() {
   catch (e) { toast('백업 실패: ' + e.message, 4000); return null; }
   finally { busy(false); }
 }
-const noteBackup = b => { localStorage.setItem('lastBackupAt', String(Date.now())); localStorage.setItem('lastBackupSig', b?.sig || ''); updateBackupInfo(); }; // sig는 실제로 보낸 것이 확인된 바로 발송만
+const noteBackup = b => { const sent = b ? Date.now() : lastSent(); if (sent) localStorage.setItem('lastBackupSent', String(sent)); localStorage.setItem('lastBackupAt', String(Date.now())); localStorage.setItem('lastBackupSig', b?.sig || ''); updateBackupInfo(); }; // sig는 실제로 보낸 것이 확인된 바로 발송만
 const markBackup = b => { noteBackup(b); refreshHome(); };
 
-/* 자동 백업: 바로 발송을 설정한 폰은 앱을 열 때(다시 볼 때도) 하루 한 번, 바뀐 기록이 있으면 조용히 보냄.
+/* 자동 백업: 바로 발송을 설정한 폰은 앱을 열 때(다시 볼 때도) 한 달에 한 번, 지난달까지의 기록을 조용히 보냄(사용자 결정 2026.12.28).
+   이번 달에 이미 바로 발송으로 보냈거나 마지막 백업 뒤로 바뀐 것이 없으면 안 보냄. 파일은 전체 기록이라 마지막 메일 하나로 모두 복원됨.
    받는 곳(autoBackupTo)은 설정에서 자동을 켜거나 ⚡ 바로 발송으로 백업을 보낸 주소만. 백업에는 고객 주소가 있어, 월 내역을 남에게 보내며 적은 주소로는 가지 않게 함.
-   실패해도 하던 일을 막지 않음. 계속 안 되면 7일 뒤 홈의 백업 알림이 뜸 */
+   실패해도 하던 일을 막지 않음. 계속 안 되면 8일부터 홈의 백업 알림이 뜸 */
 let autoSending = false;
 const autoTo = () => localStorage.getItem('autoBackupTo'); // null = 아직 안 정함, '' = 끔
 function autoBackupCfg() {
@@ -2434,9 +2436,11 @@ function autoBackupCfg() {
   const { url } = pickScriptUrl(localStorage.getItem('mailScriptUrl')), token = localStorage.getItem('mailScriptToken'); // 구글 스크립트 주소가 확실할 때만
   return backupSig && url && token && validEmail(email) && autoTo() === email ? { url, token, email } : null;
 }
+// 바로 발송으로 실제로 간 때. 공유창·Gmail은 보냈는지 알 수 없어 치지 않음 (2026.12.28-5 전에는 이 값이 없어, sig가 있으면 마지막 백업이 바로 발송이었음)
+const lastSent = () => Number(localStorage.getItem('lastBackupSent') || (localStorage.getItem('lastBackupSig') && localStorage.getItem('lastBackupAt')) || 0);
 async function autoBackup() {
   const c = autoBackupCfg(), today = new Date().toDateString(), day = k => new Date(Number(localStorage.getItem(k) || 0)).toDateString();
-  if (!c || autoSending || MIXED || !navigator.onLine || document.hidden || !$('#busy').hidden || day('lastBackupAt') === today) return;
+  if (!c || autoSending || MIXED || !navigator.onLine || document.hidden || !$('#busy').hidden || ymOf(lastSent()) === ymNow()) return;
   const ago = Date.now() - Number(localStorage.getItem('autoBackupTry') || 0); if (ago >= 0 && ago < 3600e3) return;
   autoSending = true;
   try {
@@ -2445,7 +2449,7 @@ async function autoBackup() {
     // 답을 못 받고 끊긴 것은 메일이 이미 갔을 수 있으니, 같은 내용은 오늘 또 보내지 않음
     if (day('autoBackupTry') === today && b.sig === localStorage.getItem('autoBackupTrySig')) return;
     localStorage.setItem('autoBackupTry', String(Date.now())); localStorage.setItem('autoBackupTrySig', b.sig);
-    await sendFileByScript(b, c);
+    await sendFileByScript({ ...b, subject: `[수리이력 백업] ${ymLabel(ymNow(-1))}까지 (전체 ${b.count}건)` }, c);
     noteBackup(b); refreshBackupNudge();
   } catch (e) {
     if (e.refused) localStorage.setItem('autoBackupTrySig', ''); // 스크립트가 못 보냈다고 답함: 한 시간 뒤 다시
