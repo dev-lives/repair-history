@@ -18,7 +18,7 @@ export function getPP() {
   if (!ready) {
     const make = (async () => {
       const ort = await import(BASE + 'ort.wasm.min.mjs');
-      ort.env.wasm.numThreads = 1; ort.env.wasm.proxy = await lanes > 1; /* 동시에 읽을 때는 따로 돌려야 서로 기다리지 않음 */ ort.env.wasm.wasmPaths = BASE;
+      ort.env.wasm.numThreads = 1; ort.env.wasm.proxy = true; /* 따로 돌려야 Tesseract가 읽는 동안 같이 읽을 수 있음 */ ort.env.wasm.wasmPaths = BASE;
       const [gz, dict] = await Promise.all([fetch(BASE + 'korean_rec.onnx.gz'), fetch(BASE + 'chars.txt')]);
       if (!gz.ok || !dict.ok) throw new Error('인식 모델을 받지 못했어요');
       let buf = new Uint8Array(await gz.arrayBuffer());
@@ -52,17 +52,20 @@ function toInput(src, inset, { trim = 0, wide = 1, gamma = 1 } = {}) {
 }
 // 답이 없는지 20초 봄. 앱이 멈춰 있던 시간을 세지 않게 둘로 나눔
 const tooLong = async () => { for (let i = 0; i < 2; i++) await new Promise(r => setTimeout(r, 10000)); return null; };
+let line = Promise.resolve(), dead = false;
 const VIEWS = [{ wide: 1.15 }, { trim: 0.09 }, { trim: -0.1, gamma: 1.6 }];
 
 // 한 줄을 조금씩 다르게 세 번 읽음. 반환: { texts, best, score(text) } (score = 이 글자열일 로그 확률의 평균)
-export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near = false } = {}) {
+export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near = false, enough = null } = {}) {
   const pp = await getPP(); if (!pp || src.width - inset * 2 < 8 || src.height - inset * 2 < 8) return null;
-  const { ort, session, chars, index } = pp, allow = only && [0, ...[...only].map(c => index.get(c)).filter(Boolean)], runs = [];
+  const { ort, session, chars, index } = pp, allow = only && [0, ...[...only].map(c => index.get(c)).filter(Boolean)], runs = []; let ms = 0;
   for (const o of views) {
     const { f, w, side } = toInput(src, inset, o);
-    const run = session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, w]) });
-    const out = await (ort.env.wasm.proxy ? Promise.race([run, tooLong()]) : run);
-    if (!out) { ready = Promise.resolve(null); return null; } // 따로 도는 일꾼이 죽음 → 앱을 다시 열 때까지 Tesseract만으로
+    const run = () => session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, w]) });
+    // 온 차례대로 하나씩. 20초는 제 차례가 온 뒤부터 셈
+    let t0 = 0; const mine = line.then(() => { t0 = performance.now(); return dead ? null : Promise.race([run(), tooLong()]); }); line = mine.catch(() => {});
+    const out = await mine; ms += performance.now() - t0;
+    if (!out) { dead = true; ready = Promise.resolve(null); return null; } // 따로 도는 일꾼이 죽음 → 앱을 다시 열 때까지 Tesseract만으로
     const t = out[session.outputNames[0]], [, T, N] = t.dims, p = t.data;
     let text = '', last = 0; const conf = [], xs = [], alts = []; // xs: 글자의 가로 자리 (그림 폭을 1로)
     for (let i = 0; i < T; i++) {
@@ -72,6 +75,7 @@ export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near 
       last = a;
     }
     runs.push({ p, T, N, text, conf, xs, alts });
+    if (enough?.(text)) break;
   }
   const texts = runs.map(r => r.text), score = s => runs.reduce((a, r) => a + ctc(r, s, index), 0) / runs.length;
   const uniq = [...new Set(texts)].filter(Boolean);
@@ -81,7 +85,7 @@ export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near 
   const gaps = n => { const t = [...best.replace(/\s/g, '')], i0 = t.length - n;
     return t.slice(i0).map((c, i) => Math.min(...runs.map(r => { const own = ctc(r, t.join(''), index);
       return own - Math.max(...[...'0123456789'].filter(d => d !== c).map(d => ctc(r, [...t.slice(0, i0 + i), d, ...t.slice(i0 + i + 1)].join(''), index))); }))); };
-  return { texts, best, score, gaps, confs: runs.map(r => r.conf), xs: top?.xs || [], alts: runs.filter(r => r.text.length === best.length).map(r => r.alts), conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
+  return { texts, best, score, ms, gaps, confs: runs.map(r => r.conf), xs: top?.xs || [], alts: runs.filter(r => r.text.length === best.length).map(r => r.alts), conf: Math.min(...(top?.conf || [0])), same: uniq.length === 1 && texts.every(Boolean) };
 }
 
 // 이 자리에서 그럴듯한 글자들 [글자, 확률] (가장 그럴듯한 것부터 6개)
