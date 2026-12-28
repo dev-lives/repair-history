@@ -1,6 +1,6 @@
 import { dedupRoad, splitAddress } from './juso.js';
 import { blobToBase64 } from './image.js';
-import { applyCall, mergeCalls } from './ocr-parse.js';
+import { applyCall, mergeCalls, noRemark } from './ocr-parse.js';
 import { companyCount } from './band.js';
 import { addUse, LOST } from './usage.js';
 
@@ -147,6 +147,7 @@ export function fillKeys(r, b) {
     if (out[k] != null || b[k] == null) continue;
     out[k] = b[k]; if (KEYS.includes(k) || b.unsure.includes(k)) out.unsure.push(k);
   }
+  if ((r.remark_blank || b.remark_blank) && !out.remark) out.remark_tab = false;
   if (r.calls || b.calls) { out.calls = mergeCalls(b.calls, r.calls); out.calls_one = !!r.calls_one; applyCall(out); }
   if (r.phone_last4 && b.phone_last4 && r.phone_last4 !== b.phone_last4) out.unsure.push('phone_last4');
   if (r.address && b.address && r.address.replace(/\D/g, '') !== b.address.replace(/\D/g, '')) out.unsure.push('address');
@@ -239,6 +240,7 @@ export function normalize(o = {}) {
     const a = roadNo(r.address), t = roadNo(clean(o.table_address));
     if (a && t && !a.startsWith(t) && !t.startsWith(a)) doubt('address'); // 줄바꿈으로 뒤의 층·호 숫자가 붙은 것은 봐줌
   }
+  if (noRemark(r.remark)) { r.remark = null; r.remark_tab = false; r.remark_blank = true; } // 비고가 빈 오더의 '입력' 단추
   return r;
 }
 

@@ -345,11 +345,12 @@ export function settlementLayout(lines, width, height) {
 
   // 결제 칸: 금액 칸 오른쪽. 헤더 "결제"와 "리셋"이 보이면 그 사이로 제한
   const payHdr = words.find(w => /결\s*[제재]/.test(w.text) && w.bbox.x0 > cx && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
-  const resetHdr = words.find(w => /리\s*셋/.test(w.text) && w.bbox.x0 > cx && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
+  // "리셋"이 "러 | 셋"처럼 두 낱말로 읽히기도 함 → '셋'만 있으면 한 글자 앞부터
+  const resetHdr = words.find(w => (/리\s*셋/.test(w.text) || (w.text.trim() === '셋' && payHdr && w.bbox.x0 > payHdr.bbox.x1 + h * 0.5)) && w.bbox.x0 > cx && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
   let px0 = ax1 + 5, px1 = ax1 + 5 + (ax1 - ax0) * 0.75;
   if (payHdr) px0 = Math.max(px0, payHdr.bbox.x0 - 25);
   // 결제는 마지막 칸(지난정산) → 화면 오른쪽 끝까지. "리셋" 칸이 있으면(처리실적) 그 앞까지
-  px1 = resetHdr ? resetHdr.bbox.x0 - 5 : width;
+  px1 = resetHdr ? resetHdr.bbox.x0 - 5 - (resetHdr.text.trim() === '셋' ? h : 0) : width;
   // 금액 칸 오른쪽에 결제 두 글자가 들어갈 자리가 없으면 화면이 옆으로 밀려 결제 칸이 안 보이는 것
   const payHidden = !payHdr && px1 - px0 < h * 2;
 
@@ -374,6 +375,9 @@ export function settlementLayout(lines, width, height) {
   const actHdr = words.find(w => /조\s*치/.test(w.text) && w.bbox.x0 > lx1 && w.bbox.x1 < ax0 && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
   // 조치 칸까지(금액 칸 앞) 같이 읽고, 읽은 뒤 줄마다 빈칸 위치로 문자/조치를 나눔(ocr.js readMsg)
   const mx1 = ax0 - 4;
+  // 머리글 '문자'는 문자 칸 가운데에 놓임 → 칸 왼쪽 끝에서 같은 거리만큼 오른쪽이 조치 칸과의 경계 (오더가 하나뿐인 표에서 씀)
+  const msgHdr = words.find(w => /^문\s*자$/.test(w.text.trim()) && w.bbox.x0 > lx1 && w.bbox.x1 < ax0 && Math.abs(w.bbox.y0 - sales.bbox.y0) < h * 3);
+  const split = msgHdr ? msgHdr.bbox.x0 + msgHdr.bbox.x1 - (lx1 + 12) : null;
   const clamp = r => ({ x0: Math.max(0, Math.round(r.x0)), x1: Math.min(width, Math.round(r.x1)),
                         y0: Math.max(0, Math.round(r.y0)), y1: Math.min(height, Math.round(r.y1)) });
   return {
@@ -384,7 +388,7 @@ export function settlementLayout(lines, width, height) {
     msg: clamp({ x0: lx1 + 2, x1: mx1, y0, y1 }),
     amt: clamp({ x0: ax0, x1: ax1, y0, y1 }),
     pay: clamp({ x0: px0, x1: px1, y0, y1 }),
-    lineH: h, payHidden, noHeader,
+    lineH: h, payHidden, noHeader, split,
   };
 }
 
@@ -1397,6 +1401,8 @@ function fuseRun(run, eng, left, right, need, tot, next = false) {
 }
 
 // 줄 잇기: 화면 폭 때문에 글자 단위로 끊긴 것이라 그대로 붙임. 날짜가 줄 끝에서 끊긴 곳("2026-12-" + "19")은 빼기표를 되살림
+// 비고를 아직 안 적은 오더는 비고 칸에 '입력' 단추만 있음 → 비고가 아님 (2026.12.28)
+export const noRemark = s => /^[^가-힣A-Za-z0-9]*입\s*력[^가-힣A-Za-z0-9]*$/.test(s || '');
 export function joinRemark(lines) {
   let s = '';
   for (const l of lines.filter(Boolean)) {
@@ -1407,6 +1413,7 @@ export function joinRemark(lines) {
   s = s.replace(/(20[23]\d)(?:-([01]\d)([0-3]\d)|([01]\d)-([0-3]\d))(?!\d)/g, (m, y, a, b, c, d) => `${y}-${a || c}-${b || d}`);
   // 맨 앞 I를 두 엔진 모두 1로 읽음: 15-9th → I5-9th (15-6400 꼴은 날짜·시각·가격일 수도 있어 그대로 둠)
   s = s.replace(/(^|\/)1([3579])-(?=\d{1,2}th)/g, '$1I$2-');
+  s = s.replace(/(?<![A-Za-z0-9])R0G(?![A-Za-z0-9])/g, 'ROG').replace(/노\s*트\s*북(?!\s*커버)/g, '노트북').replace(/바이오\s+스(?!피|티|캔)/g, '바이오스'); // 상표 이름, 자주 쓰는 낱말 안에 낀 띄어쓰기
   // '놋북'(노트북)은 엔진이 모르는 줄임말이라 늦북·녹북으로 읽힘
   s = s.replace(/(^|[\/\s\d])[늦녹늣높놈논놓]\s?북/g, '$1놋북');
   return s || null;

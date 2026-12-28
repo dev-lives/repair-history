@@ -3,7 +3,7 @@
 import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromLine,
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
-         looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
+         looseOrderNo, parseDate, keepsOld, isSettlementScreen, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, noRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
          orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, usualAmount, amountDigits, fitDigits, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes, callFromReads, applyCall, mergeCalls } from './ocr-parse.js';
 import { getPP, ppRead, ppMerge, ppAgrees, nearReads } from './pp.js';
@@ -348,6 +348,8 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     if (!sep && rows.length === 1 && canvas.fullWidth) {
       const m = lay.msg, w = m.x1 - m.x0, g = columnGap(canvas, m.x0, m.x1, Math.max(m.y0, Math.round(rows[0].band.y0)), Math.round(Math.min(m.y1, rows[0].band.y1)), lay.lineH, true);
       if (g && g.x > m.x0 + w * 0.6 && g.x < m.x0 + w * 0.72) sep = g;
+      // 처리실적 표는 문자 칸이 좁아(폭의 절반) 위 자리에 없음 → 머리글로 짐작한 경계 둘레의 빈 띠
+      else if (lay.split) sep = columnGap(canvas, m.x0, m.x1, Math.max(m.y0, Math.round(rows[0].band.y0)), Math.round(Math.min(m.y1, rows[0].band.y1)), lay.lineH, true, lay.split);
     }
     const actX = sep ? sep.x : latinEdge != null ? latinEdge - lay.lineH * 0.3 : null;
     if (window.__ocrDebug !== undefined) (window.__sep ||= []).push({ hard, gap, sep, latinEdge, msg: lay.msg, h: lay.lineH, b: rows.map(r => r.band) });
@@ -647,7 +649,8 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   if (remarkSeen) {
     const got = remarkSeen, set = k => { if (!result.unsure.includes(k)) result.unsure.push(k); };
     result.remark_tab = true;
-    if (got.remark) { result.remark = got.remark; if (got.unsure) set('remark'); }
+    if (noRemark(got.remark)) { result.remark_tab = false; result.remark_blank = true; } // 비고가 빈 오더: '못 찾았어요'라고 하지 않게
+    else if (got.remark) { result.remark = got.remark; if (got.unsure) set('remark'); }
     // 비고 표에도 접수번호가 있음 → 위쪽 '오더 정보'를 못 읽었으면(깨진 액정) 그 값으로, 둘이 다르면 확인 표시
     if (got.order_no && !result.order_no) { result.order_no = got.order_no; if (!got.sure) set('order_no'); }
     else if (got.order_no && got.rows === 1 && got.order_no !== result.order_no) set('order_no');
@@ -1312,6 +1315,7 @@ function fillFrom(main, other) {
   if (main.phone_last4 && other.phone_last4 && main.phone_last4 !== other.phone_last4 && main.sure?.has('phone_last4') && other.sure?.has('phone_last4')) { out.sure.delete('phone_last4'); out.unsure.push('phone_last4'); }
   out.doubt_at = spotsOf(out, main, other);
   if (other.remark_tab) out.remark_tab = true;
+  if ((main.remark_blank || other.remark_blank) && !out.remark) { out.remark_tab = false; out.remark_blank = true; }
   if (other.done_tab) out.done_tab = true;
   out.calls = mergeCalls(main.calls, other.calls); out.calls_one = !!(main.calls_one || other.calls_one); applyCall(out); // 콜 구분은 합친 접번의 줄에서
   if (!out.address_alt && other.address && other.address !== out.address) out.address_alt = other.address;
@@ -1498,7 +1502,8 @@ function remarkLayout(canvas, lines, full) {
 // 문자 칸과 조치 칸 사이의 빈 세로줄 찾기: 표 전체 높이에서 글자(어두운 점)가 거의 없는 첫 세로 띠. 못 찾으면 null
 // (예전 방식은 한 줄 안의 글자 간격으로 짐작 → 두 칸이 바짝 붙은 폰에서는 섞였음)
 // skipDark: 통째로 어두운 가로줄(비스듬히 찍힌 남색 페이지 번호 띠)은 글자가 아니므로 빼고 셈
-function columnGap(canvas, x0, x1, y0, y1, h, skipDark = false) {
+// around: 경계가 있을 만한 가로 자리. 주면 거기서 글자 한 칸 안에 걸친 빈 띠 가운데 가장 넓은 것 (조치 안의 띄어쓰기는 칸 사이보다 좁음)
+function columnGap(canvas, x0, x1, y0, y1, h, skipDark = false, around = null) {
   const e = evened(canvas), W = x1 - x0, H = y1 - y0;
   if (W < h * 6 || H < h * (skipDark ? 4 : 6)) return null;
   const d = e.getContext('2d').getImageData(x0, y0, W, H).data, ink = new Float32Array(W);
@@ -1512,7 +1517,7 @@ function columnGap(canvas, x0, x1, y0, y1, h, skipDark = false) {
       if (ink[x] >= lim * 0.6) continue;
       let e2 = x; while (e2 < W && ink[e2] < lim * 0.6) e2++;
       let after = 0; const n = Math.round(h * 1.2); for (let k = e2; k < Math.min(W, e2 + n); k++) after += ink[k];
-      if (e2 - x >= Math.max(8, h * 0.28) && after / n > 0.015 && (!best || e2 - x > best.w)) best = { x: Math.round(x0 + (x + e2) / 2), w: e2 - x };
+      if (e2 - x >= Math.max(8, h * 0.28) && after / n > 0.015 && (around == null || Math.max(x0 + x - around, around - x0 - e2) < h) && (!best || e2 - x > best.w)) best = { x: Math.round(x0 + (x + e2) / 2), w: e2 - x };
       x = e2;
     }
     return best;
