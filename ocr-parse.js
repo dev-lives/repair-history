@@ -128,7 +128,9 @@ export function addressRect(lines, width, height, maxRight = null) {
       if (near && (/^[길결킬]$/.test(prev.text) || /^[^\p{L}\p{N}]+$/u.test(prev.text))) i--;
       else break;
     }
-    rights.push(afterLabel[i].bbox.x0 - 2);
+    // 화면 폭을 아는 사진에서 버튼보다 훨씬 왼쪽이면, 주소 첫 줄 끝 글자("행복로36길"의 '길')를 기호로 읽어 버튼에 이어 붙인 것 → 그 글자가 잘리지 않게 버튼 자리(maxRight)만 씀
+    const x = afterLabel[i].bbox.x0 - 2;
+    if (!maxRight || x > maxRight * 0.96) rights.push(x);
   }
   for (const l of lines) {
     if (l.bbox.y0 < top || l.bbox.y0 > bottom + lineH * 3) continue;
@@ -588,6 +590,12 @@ export function joinAction(lines) {
     // CPU 이름 "I5-6400(r)": 대문자 I가 1로 읽히거나 빠짐, (r)의 여는 괄호가 빠짐
     .replace(/(^|[\/\s])[1l|]?([3579])-(\d{4,5}[a-zA-Z]{0,2})(?=[(\/\s]|$)/g, '$1I$2-$3').replace(/(\d{1,4}[gG]?)r\)/g, '$1(r)');
   return s || null;
+}
+
+// 가격이 줄 끝에서 갈라진 것("설치/6" + "6" → "설치/6 6")을 붙임: 붙인 수(천 원)가 매출 + 부가세와 똑같을 때만
+export function joinPrice(action, sales, vat) {
+  const m = /(?<![\d.A-Za-z가-힣])(\d{1,3}) (\d{1,3})$/.exec(action || ''), sum = (Number(sales) || 0) + (Number(vat) || 0);
+  return m && sum > 0 && Number(m[1] + m[2]) * 1000 === sum && Number(m[2]) * 1000 !== sum ? action.slice(0, m.index) + m[1] + m[2] : action;
 }
 
 // 조치내역이 이상해 보이면 true → 일괄 화면에서 노란 칸 (값은 그대로 두고 체크도 끄지 않음)
@@ -1463,4 +1471,4 @@ export function copySpaces(text, from) {
 const splitRegion = s => (/^\S{9,}/.test(s) ? s.replace(/^(서울특별시|서울특별|서울|경기도|경기|인천광역시|인천광역|인천)([가-힣]{2,3}시)?([가-힣]{1,3}[구군])?(?=[가-힣])/, (m, a, b, c) => [a, b, c].filter(Boolean).join(' ') + ' ') : s);
 // 흐린 사진에서 '동'·'호'가 '등·통'·'후·초'로 읽힌 것 (39통 204후 → 39동 204호)
 const unitFix = s => s.replace(/(\d{2,4})[등통놈능농톰](?=\s?\d{3,4}(?!\d))/g, '$1동').replace(/(?<=[\s동층]\d{3,4})[후효초뽀]$/, '호');
-export const spaceAddress = s => s && splitRegion(unitFix(s)).replace(/(?<=\s[A-Z]) (?=[A-Z](?!동)[가-힣])/g, '').replace(/팔리스/g, '팰리스').replace(/(U1center)(?=\d)/, '$1 ').replace(/(번길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');
+export const spaceAddress = s => s && splitRegion(unitFix(s)).replace(/(?<=\s[A-Z]) (?=[A-Z](?!동)[가-힣])/g, '').replace(/팔리스/g, '팰리스').replace(/(U1center)(?=\d)/, '$1 ').replace(/(번길|로\d{1,3}길)(\d+(?:-\d+)?)(?=\s|[가-힣]|$)/g, '$1 $2').replace(/([가-힣])(\d{2,4}(?:동|호))(?=\s|$)/g, '$1 $2').replace(/(\s\d+-\d+)([가-힣]{2,})/g, '$1 $2');

@@ -17,7 +17,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.29-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.29-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -947,11 +947,14 @@ function sameRemark(a, b) {
   const n = s => String(s || '').replace(/\s/g, ''), d = s => n(s).replace(/\D/g, ''), x = n(a), y = n(b);
   return !!x && !!y && d(x) === d(y) && Math.abs(x.length - y.length) <= 2 && editDist(x, y) <= Math.max(1, Math.floor(x.length * 0.12));
 }
+// 줄 끝에서 갈라진 채 저장된 가격("설치/6 6")을 다시 찍어 붙은 값("설치/66")으로 읽었는지 → 이때는 새 값으로 바로잡음
+const rejoined = (was, now) => /(?:^|[^\d.])\d{1,3} \d{1,3}$/.test(was || '') && was.replace(/ (?=\d+$)/, '') === now;
 function overwrite(existing, incoming) {
   const out = { ...existing };
   for (const k of FIELDS) {
     if (k === 'call_type') { const c = photoCall(incoming, existing); if (c !== undefined && !((incoming.unsure || []).includes(k) && (!empty(existing[k]) || existing.call_t))) out[k] = c; continue; }
     if (empty(incoming[k])) continue;
+    if (k === 'action' && rejoined(existing.action, incoming.action)) { out.action = incoming.action; continue; }
     if (!MONEY.has(k) && !empty(existing[k]) && tight(existing[k]) === tight(incoming[k])) continue; // 띄어쓰기만 다르면 저장된 글을 그대로 둠
     // 정산 화면에서 들어왔던 주소(예전 버전)는 접수 화면 주소로 항상 바꿈 — 주소 기준은 접수 화면
     if (k === 'address' && !empty(existing.address) && existing.address_ok && !settleLikeAddr(existing) && !ADDR_OK.has(incoming.address_status)) continue;
@@ -2165,7 +2168,7 @@ async function commitBatch() {
     const call = callNow(r, ex);
     let rec;
     // 완료내역에서 먼저 저장된 조치와 같은 글이면 저장된 쪽을 지킴 (이 화면에서 직접 고친 값은 그대로 반영)
-    if (ex && batch.engine !== 'claude' && r.action === (r.action_read ?? r.action) && sameRemark(ex.action, r.action)) incoming.action = null;
+    if (ex && batch.engine !== 'claude' && r.action === (r.action_read ?? r.action) && sameRemark(ex.action, r.action) && !rejoined(ex.action, r.action)) incoming.action = null;
     if (ex) { rec = merge(ex, incoming); merged++; }
     else { rec = { ...incoming, created_at: now }; created++; }
     if (incoming.pay_method) { if (r.pay_guess) rec.pay_guess = true; else delete rec.pay_guess; }

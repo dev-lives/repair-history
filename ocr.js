@@ -4,7 +4,7 @@ import { flattenLines, parseOrderScreen, addressRect, cleanAddress, addressFromL
          phoneRect, phoneFromText, isCompleteScreen, parseCompleteScreen,
          actionRect, cleanAction, isPaymentScreen, parsePaymentScreen,
          looseOrderNo, parseDate, keepsOld, isSettlementScreen, isTodayScreen, settleMarks, joinMarks, settlementLayout, buildSettlementRows, fixOrderNos, splitRows, mergeLine, joinRemark, noRemark, pickCell, pickSymptom, copySpaces, spaceAddress, parsePay,
-         orderAmountRect, moneyFromText, actionLooksOdd, joinAction, junkAction, addressNeedsLatin,
+         orderAmountRect, moneyFromText, actionLooksOdd, joinAction, joinPrice, junkAction, addressNeedsLatin,
          validSymptom, symptomRect, voteText, latinFix, orderTableAmount, dropWon, usualAmount, amountDigits, fitDigits, rereadMoney, rereadLeft, textDiff, alignTo, tableCodes, callFromReads, applyCall, mergeCalls } from './ocr-parse.js';
 import { getPP, ppRead as ppReadOnce, ppMerge, ppAgrees, nearReads } from './pp.js';
 
@@ -411,6 +411,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
         // 새 방식이 두 줄 중 한 줄을 놓쳤으면 예전 값을 씀. 다만 예전 값에 덧붙은 것이 얼룩(가격 뒤의 숫자, 짧은 영문)이거나, 예전 경계가 문자 칸 쪽으로 물려 앞에 주소 조각이 붙은 것이면 새 값
         if (keepsOld(r.action, t) && !(sep && !gap && latinEdge != null && latinEdge < sep.x - lay.lineH * 0.4)) continue;
         r.action = t; r.action_odd = actionLooksOdd(t) || good.some(x => x.unsure);
+        r.tail0 = /\d$/.test(t) && /^0{1,2}$/.test(good.at(-1).text) ? [t, good.at(-1).text] : null; // 둘째 줄이 0뿐("설치/22" + "0"): joinAction이 얼룩으로 지우므로 따로 적어 둠
       } catch { break; }
     }
     // 결제 칸은 글자가 드문드문이라 칸 전체를 한 번에 읽으면 줄을 빠뜨림 → 못 읽은 줄만 그 칸 한 줄씩 다시 읽음
@@ -521,7 +522,11 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       } continue; }
       if (t && t !== '?') { r.call_type = t; r.flags = r.flags.filter(f => f !== '콜 구분 확인'); } else if (r.maybe_p) r.call_type = 'P'; else if (r.no_mark && !t) r.flags = r.flags.filter(f => f !== '콜 구분 확인');
     }
-    rows.forEach(r => { delete r.band; delete r.code_sure; delete r.not_call; delete r.maybe_p; delete r.no_mark; delete r.s_like; delete r.mark_like; delete r.heart0; });
+    for (const r of rows) if (!r.flags.some(f => /금액|부가|보정/.test(f))) {
+      const cut0 = r.tail0?.[0] === r.action && joinPrice(r.tail0.join(' '), r.sales, r.vat);
+      r.action = cut0 && !/ 0+$/.test(cut0) ? cut0 : joinPrice(r.action, r.sales, r.vat);
+    }
+    rows.forEach(r => { delete r.band; delete r.code_sure; delete r.not_call; delete r.maybe_p; delete r.no_mark; delete r.s_like; delete r.mark_like; delete r.heart0; delete r.tail0; });
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
     const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
     // 자재가 1~4,999원이면 잘못 읽었을 가능성 (시험: 0원을 1,000원으로 읽음) → 확인 표시
@@ -986,7 +991,7 @@ function emptyBox(canvas, r) {
 // 칸(주소·증상·조치) 안의 글자 줄 찾기: 잉크(주변 바탕보다 어두운 점)가 있는 가로줄 묶음 → 줄마다 글자가 있는 가로 범위와 띄어쓰기 자리
 // 칸 테두리처럼 폭 전체가 어두운 줄은 뺌. W = 화면 폭
 // split: 이만큼(화면 폭 비율) 넘게 비면 다른 덩어리. near: 가장 긴 덩어리 대신 이 가로 자리에 가장 가까운 덩어리
-function inkLines(canvas, r, W, { split = 0.045, near = null, lean: maxLean = 8 } = {}) {
+function inkLines(canvas, r, W, { split = 0.045, near = null, lean: maxLean = 8, few = false } = {}) {
   let slope = 0;
   const x0 = Math.max(0, Math.round(r.x0)), x1 = Math.min(canvas.width, Math.round(r.x1)), y0 = Math.max(0, Math.round(r.y0)), y1 = Math.min(canvas.height, Math.round(r.y1));
   const w = x1 - x0, h = y1 - y0; if (w < W * 0.02 || h < W * 0.015) return [];
@@ -998,7 +1003,10 @@ function inkLines(canvas, r, W, { split = 0.045, near = null, lean: maxLean = 8 
   // 글자 진하기: 바탕보다 가장 어두운 3%의 어두운 정도 → 그 절반을 넘으면 잉크 (흐린 사진에서도 맞게)
   const rel = (x, y) => 1 - g(x, y) / bg[Math.min(ny - 1, Math.max(0, Math.floor(y / bh))) * nx + Math.min(nx - 1, Math.floor(x / bw))];
   const all = []; for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) all.push(rel(x, y)); all.sort((a, b) => b - a);
-  const dark = all[Math.floor(all.length * 0.02)] || 0; if (dark < 0.12) return [];
+  let dark = all[Math.floor(all.length * 0.02)] || 0;
+  // few: 넓은 칸에 짧은 글 한 줄뿐이면("점검33") 글자가 2%도 안 되어 빈칸처럼 보임 → 더 적은 점으로 다시 재되, 아주 진할 때만 글자로 봄
+  if (few && dark < 0.12) { dark = all[Math.floor(all.length * 0.005)] || 0; if (dark < 0.3) return []; }
+  if (dark < 0.12) return [];
   const th = Math.max(0.09, dark * 0.5);
   // 화면 끝의 검은 테두리가 걸쳐 있으면 그 세로줄은 뺌
   const wall = new Uint8Array(w); for (let x = 0; x < w; x++) if (x < W * 0.03 || x > w - W * 0.03) { let n = 0; for (let y = 0; y < h; y += 2) if (rel(x, y) > th) n++; if (n > h * 0.42) wall[x] = 1; }
@@ -1205,7 +1213,7 @@ async function ppRows(canvas, rows, lay, cut, sums) {
 async function readCell(canvas, r, W, cut, worker, tag = '') {
   if (window.__cells) window.__cells.push({ tag });
   const H = W * 0.034, pad = Math.round(W * 0.007), out = [];
-  const ls = inkLines(canvas, r, W), read = await Promise.all(ls.map(l => {
+  const ls = inkLines(canvas, r, W, { few: tag.startsWith('act ') }), read = await Promise.all(ls.map(l => {
     const q = { x0: Math.max(0, l.x0 - pad), x1: Math.min(canvas.width, l.x1 + pad), y0: Math.max(0, l.y0 - pad), y1: Math.min(canvas.height, l.y1 + pad) };
     return readRemarkLine(q, H, cut, worker, l.gaps.map(a => (a.x - q.x0) / H), false, tag === 'address');
   }));

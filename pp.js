@@ -148,7 +148,7 @@ export function ppMerge(v, r, align, at = null) {
   if (keep.length > 1 && /[i①]/.test(keep[keep.length - 1][0]) && /[가-힣]/.test(keep[keep.length - 2][0])) { keep.pop(); icon = true; T = T.replace(/(?<=[가-힣])[^가-힣A-Za-z]{0,3}[A-Za-z]?$/, ''); }
   const P = keep.map(k => k[0]).join('').replace(/①/g, ''), votes = r.texts.filter(t => bare(t) === bare(r.best)).length;
   // 두 엔진이 똑같이 틀리는 말도 바로잡음: 윈도우·윈오·윈설, 포맷
-  const fix = s => winFix(s).replace(/포[맺맫맵맛](?!터)/g, '포맷').replace(/(?<=^|[^가-힣]|윈|도우|이버)업[넷댓뎄](?=후|$|[^가-힣])/g, '업뎃');
+  const fix = s => winFix(s).replace(/포[맺맫맵맛](?!터)/g, '포맷').replace(/맛(?=데리)/g, '밧').replace(/(?<=^|[^가-힣]|윈|도우|이버)업[넷댓뎄](?=후|$|[^가-힣])/g, '업뎃');
   const space = s => (at ? spaceAt(fix(s), P, keep.map(k => k[1]), at, align) : spaced(v.text, fix(s), align));
   if (!P) return v;
   if (!T) return P.length >= 2 && votes >= 2 ? { ...v, text: space(P), unsure: !(r.same && r.conf > 0.9), q: 1 } : v;
