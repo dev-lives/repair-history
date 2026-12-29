@@ -14,6 +14,10 @@ try { if (/^[12]$/.test(asked)) { localStorage.testLanes = asked; delete localSt
 export const testLanes = +localStorage.testLanes || 0;
 export const lanes = Promise.resolve(globalThis.__lanes /* 시험용 */ || testLanes || (navigator.userAgentData?.platform === 'Android' && navigator.deviceMemory >= 8 ? 2 : 1));
 
+// 두 장씩 읽다 앱이 거듭 꺼진 폰(app.js laneCut)은 일꾼도 하나만
+let solo = false;
+export const goSolo = () => { solo = true; ready?.then(pp => { const e = pp?.crew[1]; if (e) { pp.crew.splice(1, 1); e.line.then(() => e.session.release()).catch(() => {}); } }); };
+
 export function getPP() {
   if (!ready) {
     const make = (async () => {
@@ -24,9 +28,12 @@ export function getPP() {
       let buf = new Uint8Array(await gz.arrayBuffer());
       // 서버가 압축을 이미 풀어 주는 경우도 있음
       if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-      const session = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+      const start = async o => { const session = await o.InferenceSession.create(buf.slice(), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }); return { ort: o, session, jobs: 0, line: Promise.resolve() }; };
+      const crew = [await start(ort)];
+      // 두 장씩 읽는 폰은 일꾼을 하나 더 (같은 부품을 다른 주소로 불러야 따로 돎). 못 만들면 하나로
+      if (!solo && (globalThis.__ppCrew || (await lanes > 1 ? 2 : 1)) > 1) (async () => { const o = await import(BASE + 'ort.wasm.min.mjs?2'); o.env.wasm.numThreads = 1; o.env.wasm.proxy = true; o.env.wasm.wasmPaths = BASE; const e = await start(o); if (solo) e.session.release(); else crew.push(e); })().catch(e => console.warn('pp2', e));
       const chars = ['', ...(await dict.text()).trimEnd().split('\n'), ' '];
-      return { ort, session, chars, index: new Map(chars.map((c, i) => [c, i]).filter(([c]) => c)) };
+      return { crew, chars, index: new Map(chars.map((c, i) => [c, i]).filter(([c]) => c)) };
     })();
     const load = ready = make.catch(err => { console.warn('pp', err); if (ready === load) setTimeout(() => { ready = null; }, 60000); return null; }); // 잠깐 끊긴 것일 수 있으니 1분 뒤에는 다시 시도
     // 인터넷이 느리면 부품은 뒤에서 계속 받고, 읽기는 여기까지만 기다렸다가 예전 방식으로 함
@@ -52,21 +59,32 @@ function toInput(src, inset, { trim = 0, wide = 1, gamma = 1 } = {}) {
 }
 // 답이 없는지 20초 봄. 앱이 멈춰 있던 시간을 세지 않게 둘로 나눔
 const tooLong = async () => { for (let i = 0; i < 2; i++) await new Promise(r => setTimeout(r, 10000)); return null; };
-let line = Promise.resolve(), dead = false;
+// 덜 밀린 일꾼에게 맡김. 일꾼마다 온 차례대로 하나씩 하고, 20초는 제 차례가 온 뒤부터 셈. 답이 없거나 (둘일 때) 오류를 낸 일꾼은 빼고 남은 일꾼에게 다시 맡김
+function infer(crew, f, w) {
+  if (!crew.length) return null;
+  const e = crew.reduce((p, q) => (q.jobs < p.jobs ? q : p)), { session, ort } = e; e.jobs++;
+  const mine = e.line.then(async () => {
+    if (!crew.includes(e)) return infer(crew, f, w);
+    const t0 = performance.now(), out = await Promise.race([session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f.slice(), [1, 3, H, w]) }), tooLong()]).catch(err => { if (crew.length > 1) return null; throw err; });
+    if (!out) { if (crew.includes(e)) crew.splice(crew.indexOf(e), 1); return infer(crew, f, w); }
+    return { t: out[session.outputNames[0]], ms: performance.now() - t0 };
+  });
+  e.line = mine.catch(() => {}).then(() => { e.jobs--; });
+  return mine;
+}
 const VIEWS = [{ wide: 1.15 }, { trim: 0.09 }, { trim: -0.1, gamma: 1.6 }];
 
 // 한 줄을 조금씩 다르게 세 번 읽음. 반환: { texts, best, score(text) } (score = 이 글자열일 로그 확률의 평균)
 export async function ppRead(src, { views = VIEWS, only = null, inset = 0, near = false, enough = null } = {}) {
   const pp = await getPP(); if (!pp || src.width - inset * 2 < 8 || src.height - inset * 2 < 8) return null;
-  const { ort, session, chars, index } = pp, allow = only && [0, ...[...only].map(c => index.get(c)).filter(Boolean)], runs = []; let ms = 0;
-  for (const o of views) {
-    const { f, w, side } = toInput(src, inset, o);
-    const run = () => session.run({ [session.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, H, w]) });
-    // 온 차례대로 하나씩. 20초는 제 차례가 온 뒤부터 셈
-    let t0 = 0; const mine = line.then(() => { t0 = performance.now(); return dead ? null : Promise.race([run(), tooLong()]); }); line = mine.catch(() => {});
-    const out = await mine; ms += performance.now() - t0;
-    if (!out) { dead = true; ready = Promise.resolve(null); return null; } // 따로 도는 일꾼이 죽음 → 앱을 다시 열 때까지 Tesseract만으로
-    const t = out[session.outputNames[0]], [, T, N] = t.dims, p = t.data;
+  const { crew, chars, index } = pp, allow = only && [0, ...[...only].map(c => index.get(c)).filter(Boolean)], runs = []; let ms = 0;
+  const ask = o => { const { f, w, side } = toInput(src, inset, o); return Promise.resolve(infer(crew, f, w)).then(r => ({ r, w, side })); };
+  const all = enough ? null : await Promise.all(views.map(ask));
+  for (const [i, o] of views.entries()) {
+    const { r, w, side } = all ? all[i] : await ask(o);
+    if (!r) { ready = Promise.resolve(null); return null; } // 따로 도는 일꾼이 모두 죽음 → 앱을 다시 열 때까지 Tesseract만으로
+    const t = r.t; ms += r.ms;
+    const [, T, N] = t.dims, p = t.data;
     let text = '', last = 0; const conf = [], xs = [], alts = []; // xs: 글자의 가로 자리 (그림 폭을 1로)
     for (let i = 0; i < T; i++) {
       let a = 0, m = -1; const q = i * N;
