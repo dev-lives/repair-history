@@ -585,6 +585,8 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     if (result.order_no !== head.order_no && (head.no_sure || !result.order_no)) { result.order_no = head.order_no; result.amount = orderTableAmount(lines, head.order_no); }
     if (result.screen_type === 'unknown') result.screen_type = 'order';
   }
+  // 새 모델은 접번을 여섯 자리로 못 읽었고, 세 번 읽은 것 어디에도 예전 엔진의 접번이 없음 → 노란 칸
+  if (head && !head.order_no && head.no_miss && result.order_no && !head.no_miss.some(x => x.includes(result.order_no)) && !result.unsure.includes('order_no')) result.unsure.push('order_no');
   if (head?.tech && !result.tech_address) { // 기사가 직접 적은 주소 (없으면 회색 안내 글이라 읽지 않음)
     const c = await readCell(canvas, head.tech, canvas.width, cut, worker, 'tech').catch(() => []);
     if (c.some(x => x.unsure)) (result.unsure ||= []).push('tech_address');
@@ -618,7 +620,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     if (first == null && other == null && result.order_no) {
       // 코드 줄을 못 알아본 경우: 오더내역 표 부분만 잘라 다시 읽고 같은 규칙으로 찾음
       const head = lines.filter(l => /총\s*매\s*출|방\s*문\s*요|부\s*가\s*세/.test(l.text)).pop();
-      if (head) {
+      if (head && head.bbox.y0 < canvas.height - 100) { // 표 머리줄이 화면 맨 아래면 그 밑에 읽을 것이 없음
         const h = Math.max(...head.words.map(w => w.bbox.y1 - w.bbox.y0).filter(x => x < 70), 30);
         const tr = { x0: canvas.width * 0.18, x1: canvas.width, y0: head.bbox.y0 + h * 1.2, y1: Math.min(canvas.height, head.bbox.y0 + h * 11), h }; // 왼쪽 날짜 칸은 뺌(코드와 섞임)
         const got = [];
@@ -878,13 +880,43 @@ const digitsOf = (r, n) => { const g = r.gaps?.(n); return Array.from({ length: 
 const near = (v, w) => v.length === w.length && diffAt(v, [w]).length <= 2; // 아예 다른 번호면 자리를 짚을 수 없음
 const diffAt = (v, others) => [...(v || '')].flatMap((c, i) => (others.some(o => o && o.length === v.length && o[i] !== c) ? [i] : []));
 // 접수 화면 위쪽을 새 모델로 한 줄씩 읽음. 라벨을 못 읽은 흐린 사진도 줄 모양과 글로 자리를 찾음
+// 화면 전체를 읽는 동안(예전 엔진) 놀고 있는 새 모델이 위쪽 줄들을 미리 읽어 둠. 자리는 초록 '통화 연결' 단추(대표전화 줄)로 어림잡음
+// 여기서 정하는 값은 없음: readHeader가 똑같은 자리를 읽으려 할 때만 꺼내 쓰고, 다르면 새로 읽음 → 읽는 값은 미리 읽지 않을 때와 같음
+let headAhead = null;
+const dropHead = () => { if (headAhead) headAhead.stop = true; headAhead = null; };
+// '통화 연결' 단추의 세로 가운데 (canvas 기준). 못 찾으면 null
+function callButtonY(canvas, hi) {
+  const g = hi.green, W = hi.width; if (!g) return null;
+  let at = null, s = -1, e = -1; // 화면 맨 위의 초록 띠가 아니라 그 아래 것. 흰 글자 때문에 끊긴 곳은 이음
+  for (let y = 0; y <= Math.min(g.length, W * 1.3); y++) {
+    if (g[y] > W * 0.06) { if (s < 0) s = y; e = y; }
+    else if (s >= 0 && y - e > W * 0.012) { if (e - s > W * 0.04) at = (s + e) / 2 * canvas.width / W; s = -1; }
+  }
+  return at;
+}
+const headCrop = (cut, q, W) => ppRead(cut(q, 60 / (W * 0.034)), { inset: PAD, enough: t => /주소|전화$/.test(t) && !/\d{4}/.test(t) }); // 번호가 없는 이름표 줄은 한 번만
+const headLines = (canvas, y0, y1) => { const W = canvas.width; return inkLines(canvas, { x0: W * 0.018, x1: W * 0.45, y0, y1 }, W, { lean: 20 }).filter(l => l.y1 - l.y0 > W * 0.02 && l.x1 - l.x0 > W * 0.08); };
+const headBox = (l, W) => { const pad = W * 0.007; return { x0: Math.max(0, l.x0 - pad), x1: l.x1 + pad, y0: Math.max(0, l.y0 - pad), y1: l.y1 + pad }; };
+const boxKey = q => [q.x0, q.x1, q.y0, q.y1].join();
+async function startHead(canvas, hi, callY) {
+  dropHead();
+  const me = headAhead = { canvas, got: new Map(), stop: false }, W = canvas.width, k = hi.width / W;
+  const pp = await getPP(); if (!pp || pp.crew.length < 2 || me.stop) return; // 일꾼이 하나인 폰(노트9)은 이미 쉬지 않고 돌아 이득이 없음 (시험: 7.7초 그대로)
+  const cut = (r, scale) => cropEnhance(hi, { x0: r.x0 * k, x1: r.x1 * k, y0: r.y0 * k, y1: r.y1 * k }, scale / k);
+  me.y0 = Math.max(0, callY - W * 0.46); me.y1 = Math.min(canvas.height, callY + W * 0.06);
+  me.lines = headLines(canvas, me.y0, me.y1);
+  for (const l of me.lines) {
+    if (me.stop) return;
+    const q = headBox(l, W), p = early(headCrop(cut, q, W)); me.got.set(boxKey(q), p); await p;
+  }
+}
 async function readHeader(canvas, lines, cut, worker) {
+  const pre = headAhead?.canvas === canvas && headAhead.lines ? headAhead : null, got = pre?.got; dropHead();
   if (!await getPP()) return null;
   const W = canvas.width, mid = l => (l.bbox.y0 + l.bbox.y1) / 2, out = {};
   const a = lines.find(l => /접\s*수\s*주\s*소|수\s*주\s*소\s*[:：]/.test(l.text)), b = lines.find(l => (!a || mid(l) > mid(a)) && /기\s*사\s*입\s*력|입\s*력\s*주\s*소/.test(l.text));
   const y0 = a ? Math.max(0, mid(a) - W * 0.125) : 0, y1 = Math.min(canvas.height, b ? mid(b) + W * 0.25 : a ? mid(a) + W * 0.45 : W * 0.72), pad = W * 0.007;
-  const box = { x0: W * 0.018, x1: W * 0.45, y0, y1 };
-  const found = inkLines(canvas, box, W, { lean: 20 }).filter(l => l.y1 - l.y0 > W * 0.02 && l.x1 - l.x0 > W * 0.08);
+  const found = pre && pre.y0 < y0 + W * 0.02 && pre.y1 > y1 - W * 0.05 ? pre.lines.filter(l => l.y1 > y0 && l.y0 < y1) : headLines(canvas, y0, y1);
   let addr = null, tech = null;
   // 새 모델이 찾은 숫자 자리만 잘라 예전 엔진으로 따로 읽음 (독립된 확인). 반환: true 같음, [다르게 읽은 값들], null 못 읽음
   const check = async (q, r, value) => {
@@ -898,12 +930,13 @@ async function readHeader(canvas, lines, cut, worker) {
     return other.length ? other : null;
   };
   for (const l of found) {
-    const q = { x0: Math.max(0, l.x0 - pad), x1: l.x1 + pad, y0: Math.max(0, l.y0 - pad), y1: l.y1 + pad };
-    const r = await ppRead(cut(q, 60 / (W * 0.034)), { inset: PAD, enough: t => /주소|전화$/.test(t) && !/\d{4}/.test(t) }); if (!r?.best) continue; // 번호가 없는 이름표 줄은 한 번만
+    const q = headBox(l, W), seen = got?.get(boxKey(q)); if (window.__headHit) window.__headHit[seen ? 0 : 1]++;
+    const r = (seen && await seen.catch(() => null)) || await headCrop(cut, q, W); if (!r?.best) continue;
     const t = r.best.replace(/\s/g, ''), agree = f => r.texts.filter(x => f(x) && f(x) === f(r.best)).length;
     if (window.__fp) window.__fp.push([Math.round(l.y0), ...r.texts]);
     const no = x => (x.match(/(?:정|보|[:：])\D{0,3}[1Il|]?([4-9]\d{5})$/) || [])[1], tel = x => (x.match(/^\D?01\d.{0,12}?[-*—_.](\d{4})$/) || [])[1];
     if (!out.order_no && !addr && no(t)) { out.order_no = no(t); out.no_sure = agree(no) === 3 && !/1[4-9]\d{5}$/.test(t); out.no_check = await check(q, r, out.order_no); out.no_digits = digitsOf(r, 6); out.no_odd = agree(no) === 3 && !out.no_sure; }
+    else if (!out.order_no && !addr && /[오더정보]{2}\D{0,3}\d{4}/.test(t)) out.no_miss = r.texts.map(x => x.replace(/\D/g, '')); // 접번 줄인데 여섯 자리로 안 읽힘
     else if (!addr && /^.{0,2}수주소|^접.주소/.test(t)) addr = l;
     else if (!tech && /기사입력주소[^.]|입력주소[^.]{0,3}$/.test(t) && !/\.$/.test(t)) tech = l;
     else if (tech && !out.tech && !/입력|대표|전화/.test(t) && /[가-힣]{4}/.test(t) && /[시구군동로길읍면]/.test(t)) out.tech = { x0: Math.round(W * 0.018), x1: Math.round(W * 0.845), y0: Math.max(0, Math.round(l.y0 - pad)), y1: Math.round(l.y1 + pad) };
@@ -1620,6 +1653,8 @@ async function readPhoto(worker, bmp, onStatus) {
   likelySettle = firstLook && !!hi && !hasCallButton(bmp); firstLook = false;
   const flat = hi && shrink(hi, 1300);
   if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
+  const callY = flat && callButtonY(flat, hi);
+  if (callY) { likelySettle = false; early(startHead(flat, hi, callY)); }
   let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
   const first = best;
   if (best && isFull(best)) return best;
@@ -1727,7 +1762,7 @@ export async function extractOcr(file, onStatus) {
       bmp.close?.(); extra.forEach(b => b.close?.());
     }
   } finally {
-    statusCb = null; bandHi = null; clock = null;
+    dropHead(); statusCb = null; bandHi = null; clock = null;
   }
 }
 
