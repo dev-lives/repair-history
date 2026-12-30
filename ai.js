@@ -2,6 +2,7 @@ import { dedupRoad, splitAddress } from './juso.js';
 import { blobToBase64 } from './image.js';
 import { applyCall, isTodayScreen, mergeCalls, noRemark, settleMarks } from './ocr-parse.js';
 import { companyCount } from './band.js';
+import { mobileOf } from './sms.js';
 import { addUse, LOST } from './usage.js';
 
 const PROMPT = `이 이미지는 컴닥터 출장수리 업무폰 앱의 화면이다.
@@ -17,7 +18,14 @@ JSON 객체 하나만 출력하라. 설명 문장이나 코드블록 표시는 �
 먼저 화면 종류를 판단한다.
 - "지난 정산 조회" 또는 "처리실적" 제목 아래 접번/방문 | 문자 | 조치 | 매출·부가 | 결제 표가 있는 화면이면 아래 [정산 표] 형식으로만 출력한다.
   표를 아래로 내려 찍어 제목과 머리줄(접번·문자·조치·매출)이 안 보여도, 왼쪽에 6자리 접번과 그 아래 날짜(26.12.19), 오른쪽에 금액 세 줄(₩매출/₩부가/₩자재)이 줄마다 반복되면 정산 표다.
+- 문자 메시지 목록(줄마다 010-0000-0000 같은 전화번호와 오른쪽 날짜, 그 아래 문자 내용 한두 줄, 위쪽에 "전체"·"프로모션")이면 아래 [문자 목록] 형식으로만 출력한다.
 - 그 외 화면은 아래 [단건] 형식으로 출력한다.
+
+[문자 목록] 형식:
+{"screen_type":"sms","rows":[{"phone":"010-0000-0000","when":"12월 5일","unclear":false}]}
+- 위에서 아래 순서로, 줄마다 맨 위에 굵게 적힌 번호만. 문자 내용 속의 번호, 이름으로 나온 줄, 단추에 가려 일부만 보이는 번호는 넣지 않는다.
+- when: 그 줄 오른쪽의 날짜나 시각을 보이는 그대로. 가려서 다 안 보이면 null.
+- unclear: 번호의 숫자가 하나라도 다르게 볼 수 있으면 true.
 
 [정산 표] 형식:
 {"screen_type":"settlement","seen":["지난 정산 조회","최근 15일간"],"row_count":10,"rows":[{"order_no":"500310","code":"0310","call_type":null,"visit_date":"2026-12-02","address":"행복로123 행복프라자 2층 영어학원","action":"백업 22","sales":200000,"vat":20000,"material":0,"pay_method":"카드"}],"band_total":null,"band_unit":null}
@@ -205,7 +213,13 @@ const clean = v => {
 };
 
 export function normalize(o = {}) {
-  if (o.screen_type === 'settlement' || Array.isArray(o.rows)) return normalizeSettlement(o);
+  if (o.screen_type === 'settlement' || (Array.isArray(o.rows) && o.screen_type !== 'sms')) return normalizeSettlement(o);
+  if (o.screen_type === 'sms') {
+    o = { ...o, screen_type: 'unknown' }; // 번호를 하나도 못 읽었으면 모르는 화면
+    const seen = new Set(), rows = (Array.isArray(o.rows) ? o.rows : []).map(x => ({ phone: mobileOf(x?.phone), when: clean(x?.when) || '', unsure: x?.unclear === true }));
+    const got = rows.filter(r => r.phone && !seen.has(r.phone) && seen.add(r.phone));
+    if (got.length) return { screen_type: 'sms', rows: got };
+  }
   const r = {};
   r.screen_type = ['order', 'complete', 'payment'].includes(o.screen_type) ? o.screen_type : 'unknown';
   r.order_no = clean(o.order_no)?.replace(/\D/g, '') || null;

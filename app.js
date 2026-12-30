@@ -8,6 +8,7 @@ import { useNow } from './usage.js';
 import { attachVoice, stopVoice } from './voice.js';
 import { correctSymptom, symptomVocab, addrSim, usualAmount, applyCall } from './ocr-parse.js';
 import { monthStats, useBand, earnOf, salesOf, isSettled, recordTime as _rt, settleTime as settleTimeOf } from './stats.js';
+import { matchSms } from './sms.js';
 import { shotDate, today, addDay, settleNext } from './shot.js';
 import { learn, applyLearned, learnedCount, clearLearned } from './learn.js';
 import { keepPhoto, pendingCount, pendingFiles, dropPending, keepRead, pendingFile } from './pending.js';
@@ -17,7 +18,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.30-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.30-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -37,7 +38,7 @@ onFull(() => freeShots()); // 폰 공간이 모자라면 모은 사진을 지우
 const FIELDS = ['settle_seen', 'order_no', 'phone_last4', 'address', 'tech_address', 'symptom', 'remark', 'action', 'call_type', 'sales', 'vat', 'amount', 'material',
                 'pay_method', 'visit_date', 'memo'];
 const LABELS = { order_no: '접수번호', phone_last4: '전화 뒤4', address: '주소', symptom: '증상',
-  tech_address: '기사 입력 주소', call_type: '콜 구분', remark: '비고', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모', settle_seen: '정산일' };
+  tech_address: '기사 입력 주소', call_type: '콜 구분', remark: '비고', action: '조치내역', sales: '매출', vat: '부가세', amount: '처리금액', material: '자재금액', pay_method: '결제', visit_date: '방문일', memo: '메모', settle_seen: '정산일', phone: '고객 휴대폰' };
 // 새로 읽은 값이 기존 값을 덮어쓰는 항목 (나머지는 빈 칸일 때만 채움)
 const OVERWRITE = new Set(['tech_address', 'remark', 'action', 'sales', 'vat', 'amount', 'material', 'pay_method']);
 const MONEY = new Set(['sales', 'vat', 'amount', 'material']);
@@ -509,12 +510,48 @@ async function finishRead(it, res) {
 }
 
 const isSettle = it => !it.res.error && it.res.extracted.screen_type === 'settlement';
+const isSms = it => !it.res.error && it.res.extracted.screen_type === 'sms';
+/* 문자 목록 사진: 휴대폰번호를 뒤 4자리가 같은 기록에 넣음 (규칙은 sms.js). 확인 화면 없이 목록에서 바로 저장 */
+const dayOf = r => { const d = new Date(recordTime(r)); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const judgeSms = async it => {
+  const all = await allRecords(), rows = matchSms(it.res.extracted.rows, all, it.res.shot.date, dayOf, sameAddr), n = s => rows.filter(r => r.state === s).length;
+  for (const r of rows) if (r.state === 'save') r.to = all.find(x => r.ids.includes(x.id) && x.address)?.address;
+  return { sms: rows, hold: n('ask') > 0 && !n('save'), doubt: n('ask') > 0 || rows.some(r => r.state === 'save' && r.unsure), why: '', no: '' };
+};
+// orders: 같은 목록에 있는 접수 사진들의 뒤 4자리 (접수부터 저장하므로 저장할 때 맞춰짐)
+function smsHtml(it, i, orders) {
+  const rows = it.view.sms, tail = r => r.phone.slice(-4), later = r => r.state === 'none' && orders.has(tail(r));
+  const line = (r, tag, more = '') => `<div class="mrow"><span class="b1">${r.unsure ? `<mark>${fmtPhone(r.phone)}</mark>` : `<b>${fmtPhone(r.phone)}</b>`}${tag}</span>${more}</div>`;
+  const who = g => [g.find(x => x.address)?.address || '주소 없음', '#' + g.map(x => x.order_no || '접번 없음').join(', #')].join(' · ');
+  const undo = (r, k) => `<button type="button" class="undo" data-i="${i}" data-r="${k}" data-c="${r.pick ? 'x' : '-1'}">${r.pick ? '되돌리기' : '빼기'}</button>`;
+  const none = rows.filter(r => r.state === 'none' && !later(r)), has = rows.filter(r => r.state === 'has');
+  return `<div class="mcard sms${yellow(it) ? ' doubt' : ''}"><span class="b1"><b>문자 번호 ${rows.length}개</b></span>`
+    + rows.map((r, k) => r.state === 'save' ? line(r, `<i class="bstate ok">기록에 넣음</i>${undo(r, k)}`, `<span class="maddr">${esc(r.to || '')}</span>`)
+      : r.state === 'skip' ? line(r, `<i class="bstate muted">넣지 않음</i>${undo(r, k)}`)
+      : later(r) ? line(r, '<i class="bstate ok">접수 사진에 넣음</i>')
+      : r.state === 'ask' ? line(r, '', `<span class="mwhy">${esc(r.why.replace(/\d{10,11}/, fmtPhone))}</span>${r.cands.map((g, c) => `<button type="button" class="pick" data-i="${i}" data-r="${k}" data-c="${c}">${esc(who(g))}</button>`).join('')}<button type="button" class="pick no" data-i="${i}" data-r="${k}" data-c="-1">넣지 않음</button>`) : '').join('')
+    + (has.length ? `<span class="was">이미 저장됨: ${has.map(tail).join(', ')}</span>` : '')
+    + (none.length ? `<span class="was">맞는 기록 없음: ${none.map(tail).join(', ')}</span>` : '') + '</div>';
+}
+// 맞는 기록이 없는 번호인데, 아직 저장 안 한 접수 사진에 그 오더가 있거나 있을 수 있음 → 문자 사진을 목록에 남김
+const smsWaits = it => (it.view.sms || []).some(r => r.state === 'none' && multi.some(o => o.state !== 'done' || (o.view?.p4 && o.view.p4 === r.phone.slice(-4) && !ready(o))));
+async function saveSms(it) {
+  const ids = [];
+  for (const r of it.view.sms) if (r.state === 'save') for (const id of r.ids) {
+    const rec = await getRecord(id); if (!rec) continue;
+    rec.phone = r.phone; rec.phone_src = 'sms'; rec.updated_at = Date.now();
+    setCheck(rec, [...(rec.check || []).filter(k => k !== 'phone'), r.unsure && 'phone']);
+    await saveRecord(rec); ids.push(id);
+  }
+  return ids;
+}
 // 신호가 나빠 못 읽은 사진: 누르면 다시 읽음
 const weak = it => it.state === 'done' && !!it.res.error && failReason(it.res.error) === '인터넷 연결';
 // 확인·정산 화면을 띄우지 않고 채워 본 뒤 목록에 보일 것을 뽑음. doubt: 사람이 봐야 하는 것
 async function judge(it) {
   const { extracted: ex, used, error } = it.res;
   if (weak(it)) return { doubt: true, hold: true, why: '', no: '', html: '<span class="b1"><b>인터넷이 약해서 못 읽었어요</b></span>' };
+  if (isSms(it)) return judgeSms(it);
   if (isSettle(it)) {
     await prepBatch(it.res); await useAll();
     const boxes = [...$('#batchList').querySelectorAll('.brow')], off = boxes.filter(b => !b.querySelector('input[data-k=use]').checked).length;
@@ -558,7 +595,7 @@ function clash(it) {
   }
   return null;
 }
-const ready = it => !!it.view && !it.view.hold; // 한 번에 저장하는 사진
+const ready = it => !!it.view && !it.view.hold && !(it.view.sms && !it.view.sms.some(r => r.state === 'save') && smsWaits(it)); // 한 번에 저장하는 사진
 // 확인할 것이 있는 사진. 전화·주소가 없는 화면은 같은 접번의 접수 화면이 목록에 같이 있으면 됨 (접수부터 저장하므로)
 const yellow = it => !!clash(it) || (it.view.doubt && !(it.view.lacks && multi.some(o => o !== it && o.view && !o.view.doubt && !clash(o) && !isSettle(o) && o.view.no === it.view.no)));
 const same = (it, i) => !!it.view.no && multi.slice(0, i).some(o => o.view && !isSettle(o) && o.view.no === it.view.no);
@@ -572,8 +609,10 @@ async function drawMulti() {
   // 아직 저장 전인 접수 사진이 목록에 같이 있는 정산 줄
   const nos = new Set(multi.filter(it => it.view && !isSettle(it)).map(it => it.view.no));
   const settle = h => h.replace(/data-no="(\d+)">(?:(?!class="mrow").)*/gs, (m, no) => (nos.has(no) ? m.replace('<i class="bstate new">접수 기록 없음</i>', '<i class="bstate ok">접수 사진과 한 건</i>') : m));
+  const p4s = new Set(multi.map(it => it.view?.p4).filter(Boolean));
   const card = (it, i) => {
     if (!it.view) return `<div class="mcard wait">${it.state === 'wait' ? '기다리는 중' : '읽는 중…'}</div>`;
+    if (it.view.sms) return smsHtml(it, i, p4s);
     const why = [clash(it)?.[1], it.view.why].filter(Boolean).join('\n'), html = isSettle(it) ? settle(it.view.html) : same(it, i) ? it.view.html.replace('>새 기록<', '>위 사진과 한 건<') : it.view.html;
     return `<button type="button" class="mcard btext${yellow(it) ? ' doubt' : ''}" data-i="${i}">${html}${why ? `<span class="mwhy">${esc(why)}</span>` : ''}<em>${ready(it) ? '고치기' : weak(it) ? '다시 읽기' : '확인'}</em></button>`;
   };
@@ -588,6 +627,13 @@ async function drawMulti() {
 }
 $('#multiList').onclick = async e => {
   const el = e.target.closest('button[data-i]'), it = el && multi[Number(el.dataset.i)]; if (!it?.view || saving) return;
+  if (el.dataset.r) { // 문자 번호: 어느 고객인지 고름
+    const k = +el.dataset.r, c = el.dataset.c, row = it.view.sms[k], read = it.res.extracted.rows[k];
+    if (c === 'x') delete read.pick; else read.pick = c === '-1' ? 'skip' : row.cands[+c].map(x => x.id);
+    guardTap(); it.view = null; // 두 번 톡이 밀려 올라온 다음 번호의 단추까지 누르지 않게
+    if (it.pid) await keepRead(it.pid, it.res).catch(() => {});
+    return drawMulti();
+  }
   saving = true;
   try {
     if (weak(it)) { it.state = 'wait'; it.view = null; it.again = true; drawMulti(); readMulti(); return; }
@@ -610,26 +656,30 @@ $('#btnMultiDrop').onclick = async () => {
 $('#btnMultiSave').onclick = async () => {
   if (saving) return;
   // 누른 순간 화면에 보이던 것만. 접수 화면부터, 그다음 정산. 같은 화면끼리는 찍은 순서 (나중에 찍은 값이 남음)
-  const list = multi.filter(ready).map(it => Object.assign(it, { clash: clash(it)?.[0] })).sort((x, y) => isSettle(x) - isSettle(y) || x.view.doubt - y.view.doubt || x.res.shot.t - y.res.shot.t), nos = list.map(it => it.view.no);
+  const list = multi.filter(ready).map(it => Object.assign(it, { clash: clash(it)?.[0] })).sort((x, y) => isSms(x) - isSms(y) || isSettle(x) - isSettle(y) || x.view.doubt - y.view.doubt || x.res.shot.t - y.res.shot.t), nos = list.map(it => it.view.no);
   if (!list.length) return;
   saving = true; busy(true, '저장 중…');
-  let n = 0, missing = 0, fail = ''; const ids = new Set();
+  let n = 0, missing = 0, fail = ''; const ids = new Set(), tel = new Set(); let idle = false; // idle: 넣을 번호가 없던 문자 사진
   try {
     await alone(async () => {
       for (const [i, it] of list.entries()) {
         const now = await judge(it);
         if (now.hold || now.no !== nos[i]) continue; // 앞 사진을 저장하고 나니 확인할 것이 생김 (같은 접번인데 다른 고객, 정산 줄이 다른 접번에 맞춰짐)
-        if (isSettle(it)) { missing += batch.missing; for (const id of (await commitBatch()).ids) ids.add(id); }
+        if (isSms(it)) {
+          it.view = now; for (const id of await saveSms(it)) { ids.add(id); tel.add(id); }
+          if (now.sms.some(r => r.state === 'ask') || smsWaits(it)) continue; // 고를 번호나 기다릴 접수 사진이 남았으면 목록에 둠
+          if (!now.sms.some(r => r.state === 'save')) idle = true;
+        } else if (isSettle(it)) { missing += batch.missing; for (const id of (await commitBatch()).ids) ids.add(id); }
         else { const { rec } = buildRecord(readForm()); setCheck(rec, unseenKeys(rec, [it.clash, now.near && 'order_no'])); await storeRecord(rec, true); ids.add(rec.id); }
         openPhoto = { key: it.res.key, info: it.res.info, item: it, file: it.file };
-        await finishPhoto(true); n++;
+        await finishPhoto(true); if (!isSms(it)) n++;
       }
     });
   } catch (e) { fail = `저장하다가 멈췄어요: ${e.message}`; }
   saving = false; busy(false); pending = null; batch = null;
   for (const it of multi) it.view = null;
   const check = (await Promise.all([...ids].map(id => getRecord(id)))).filter(r => r?.check).length;
-  toast(fail || [`${n}장 저장했어요`, check && `확인할 기록 ${check}건은 첫 화면에 있어요`, missing && `정산 ${missing}줄은 못 읽었어요. 다시 찍어 주세요`, multi.length && `${multi.length}장은 눌러서 확인해 주세요`].filter(Boolean).join('\n'), fail || check || missing || multi.length ? 6000 : 2500);
+  toast(fail || [(n || !(tel.size || idle)) && `${n}장 저장했어요`, idle && !tel.size && '새로 넣을 휴대폰번호가 없어요', tel.size && `휴대폰번호를 기록 ${tel.size}건에 넣었어요`, check && `확인할 기록 ${check}건은 첫 화면에 있어요`, missing && `정산 ${missing}줄은 못 읽었어요. 다시 찍어 주세요`, multi.length && `${multi.length}장은 눌러서 확인해 주세요`].filter(Boolean).join('\n'), fail || check || missing || multi.length ? 6000 : 2500);
   if ($('#viewMulti').hidden) return refreshHome();
   if (multi.length) { scrollTo(0, 0); drawMulti(); } else backToHome();
 };
@@ -711,6 +761,11 @@ async function handleImage(file, camera = false) {
   const res = await readPhoto(file, t => busy(true, t), true, key).catch(error => ({ extracted: {}, info: {}, error }));
   busy(false);
   if (res.unopened) { toast('이미지를 열 수 없어요'); return; }
+  if (!res.error && res.extracted.screen_type === 'sms') { // 고칠 칸이 없으므로 확인 화면 대신 목록에서 저장
+    const it = { file, pid: file._pid, state: 'reading' };
+    multi.push(it); await keepItem(it); await finishRead(it, res); await go('viewMulti');
+    return 'open';
+  }
   openPhoto = { pid: file._pid, key: res.error ? null : key, info: res.info, file };
   if (!res.error && res.extracted.screen_type === 'settlement') { await openBatch(res); fromCamera = camera; }
   else await openConfirm({ mode: 'capture', blob: res.blob, extracted: res.extracted, error: res.error, engine: res.used, shot: res.shot });
@@ -780,7 +835,7 @@ async function readPhoto(file, say, preview = true, key = undefined, lane = 0) {
   if (extracted) delete extracted.time;
   noteBand({ extracted, shot });
   if (!$('#viewSettings').hidden) updateUse(); // 읽는 동안 설정을 보고 있으면 바로 반영
-  const info = { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.order_no ? '#' + extracted.order_no : '' };
+  const info = { what: extracted.screen_type === 'settlement' ? `정산 ${(extracted.rows || []).length}건` : extracted.screen_type === 'sms' ? '문자' : extracted.order_no ? '#' + extracted.order_no : '' };
   return { extracted, error, used, blob, shot, key: error ? null : key, info };
   }
 }
@@ -1115,6 +1170,7 @@ function joinRecords(base, mine, typed) {
     if (k === 'call_type' && !(k in typed) && base.call_t > (mine.call_t || 0)) continue; // 콜 구분은 나중에 정한 값
     out[k] = mine[k];
   }
+  if (!empty(mine.phone)) { if (mine.phone_src) out.phone_src = mine.phone_src; else delete out.phone_src; }
   if ('call_type' in typed) out.call_type = mine.call_type || null; // '일반'으로 고친 것도 고친 값
   if ('call_type' in typed || (!empty(mine.call_type) && !(base.call_t > (mine.call_t || 0)))) { if (mine.call_t) out.call_t = mine.call_t; else delete out.call_t; }
   if (keepMoney) out.material = base.material ?? mine.material ?? null;
@@ -1132,17 +1188,18 @@ function joinRecords(base, mine, typed) {
   out.created_at = Math.min(base.created_at || Infinity, mine.created_at || Infinity); if (!Number.isFinite(out.created_at)) out.created_at = Date.now();
   out.canceled = isCanceledRec(base) && isCanceledRec(mine);
   out.status = computeStatus(out);
-  setCheck(out, (base.check || []).filter(k => !(k in typed) && String(out[k] ?? '') === String(base[k] ?? '')));
+  setCheck(out, [...(base.check || []).filter(k => !(k in typed) && String(out[k] ?? '') === String(base[k] ?? '')), (mine.check || []).includes('phone') && out.phone === mine.phone && 'phone']);
+  dropTel(out);
   return out;
 }
 
 // 두 기록에 서로 다르게 적혀 있어 합치면 없어지는 값 (합치기 전에 보여 줌)
 function lostValues(base, mine, out) {
-  const names = { ...LABELS, phone: '고객 휴대폰' }, lost = [];
+  const lost = [];
   for (const k of ['phone', ...FIELDS]) {
     if (k === 'order_no' || k === 'memo') continue;
     const v = [base[k], mine[k]].find(x => !empty(x) && String(x) !== String(out[k] ?? ''));
-    if (v != null) lost.push(`${names[k]} ${MONEY.has(k) ? won(v) : k === 'phone' ? fmtPhone(v) : v}`);
+    if (v != null) lost.push(`${LABELS[k]} ${MONEY.has(k) ? won(v) : k === 'phone' ? fmtPhone(v) : v}`);
   }
   if (isCanceledRec(base) !== isCanceledRec(mine)) lost.push('취소 표시');
   return lost;
@@ -1233,7 +1290,7 @@ async function saveForm() {
   leavePhoto(l);
 }
 /* 확인 필요(check): 노란 채로 한꺼번에 저장한 칸 이름들. 다음 사진에서 확실하게 읽히거나 사람이 확인하면 지움 */
-function setCheck(rec, keys) { const c = [...new Set(keys.filter(Boolean))]; if (c.length) rec.check = c; else delete rec.check; }
+function setCheck(rec, keys) { const c = [...new Set(keys.filter(k => k && (k !== 'phone' || rec.phone)))]; if (c.length) rec.check = c; else delete rec.check; }
 // 목록에서 한꺼번에 저장할 때: 전에 남은 것 중 이번에 확실히 읽은 칸은 빼고, 이번에 노란 칸을 더함
 function unseenKeys(rec, more) {
   const { extracted: ex, unsure, target } = pending;
@@ -1241,7 +1298,13 @@ function unseenKeys(rec, more) {
   return [...(target?.check || []).filter(k => !sure(k)), ...[...unsure], ...more, ex.done_tab && !ex.action && 'action', ex.remark_tab && !ex.remark && 'remark', ex.screen_type === 'unknown' && 'order_no'];
 }
 // 확인 화면에서 저장: 사람이 본 칸은 확인된 것. 새 사진을 합칠 때 화면에 안 나온 칸(이 사진에 없던 값)은 그대로 둠
-const seenKeys = () => (pending.mode === 'edit' ? [] : (pending.target?.check || []).filter(k => empty(pending.extracted[k]) && !(k === 'call_type' && pending.extracted.call_plain) && !(k in pending.typed)));
+const seenKeys = () => (pending.mode === 'edit' ? (pending.target?.check || []).filter(k => k === 'phone') : // 수정 화면에는 휴대폰 칸이 없음
+  (pending.target?.check || []).filter(k => empty(pending.extracted[k]) && !(k === 'call_type' && pending.extracted.call_plain) && !(k in pending.typed)));
+// 문자에서 넣은 휴대폰번호인데 뒤 4자리가 바로잡혔으면 남의 번호임
+function dropTel(rec) {
+  if (rec.phone_src !== 'sms' || !rec.phone_last4 || String(rec.phone || '').endsWith(rec.phone_last4)) return;
+  rec.phone = null; delete rec.phone_src; setCheck(rec, (rec.check || []).filter(k => k !== 'phone'));
+}
 // 확인 화면의 값(v)으로 저장할 기록을 만듦. revived: 취소였던 오더가 되살아남
 function buildRecord(v) {
   // 날짜 칸에 안 보이는 예전 꼴(12/14)의 방문일은 고치지 않았으면 그대로 둠
@@ -1259,6 +1322,7 @@ function buildRecord(v) {
     const c = photoCall(pending.extracted, pending.target);
     if (c !== undefined && c === (v.call_type || null)) rec.call_t = pending.shot.t;
   }
+  dropTel(rec);
   // 취소였던 오더의 화면을 새로 찍어 합치면 다시 살아난 오더 → 정상으로 (수정 화면에서 고친 경우는 그대로)
   const revived = pending.mode === 'capture' && pending.target && isCanceledRec(pending.target);
   if (pending.target && (v.pay_method || null) !== (pending.target.pay_method || null)) delete rec.pay_guess; // 결제를 직접 고침
@@ -1684,7 +1748,7 @@ async function renderDetail(id) {
       val += ` <a href="https://map.naver.com/p/search/${encodeURIComponent(r.address)}" target="_blank" rel="noopener">지도</a>`;
     }
     return `<div><dt>${LABELS[k]}</dt><dd>${r.check?.includes(k) ? `<mark>${val || '못 읽음'}</mark>` : val || '<span class="muted">-</span>'}</dd></div>`;
-  }).join('') + (r.phone ? `<div><dt>고객 휴대폰</dt><dd>${esc(fmtPhone(r.phone))} <a href="tel:${esc(r.phone)}">📞 전화</a></dd></div>` : '')
+  }).join('') + (r.phone ? `<div><dt>고객 휴대폰</dt><dd>${r.check?.includes('phone') ? `<mark>${esc(fmtPhone(r.phone))}</mark>` : esc(fmtPhone(r.phone))} <a href="tel:${esc(r.phone)}">📞 전화</a></dd></div>` : '')
             + `<div><dt>상태</dt><dd>${STATUS_BADGE[r.status] || ''}</dd></div>`
             + `<div><dt>저장일시</dt><dd>${fmtDate(r.created_at)}</dd></div>`;
 
@@ -1737,6 +1801,7 @@ async function renderDetail(id) {
     if (phone && !/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(phone)) { toast('전화번호 자릿수를 확인해 주세요 (휴대폰 10~11자리)'); phoneBox.focus(); return false; }
     stopVoice();
     r.memo = memoBox.value.trim() || null;
+    if ((phone || null) !== (r.phone || null)) { delete r.phone_src; setCheck(r, (r.check || []).filter(k => k !== 'phone')); }
     r.phone = phone || null;
     // 전화 뒤 4자리가 비어 있으면 입력한 번호로 채움 (뒤 4자리 검색에 걸리도록). 업무폰에서 읽은 값은 바꾸지 않음
     if (phone && empty(r.phone_last4)) { r.phone_last4 = phone.slice(-4); setCheck(r, (r.check || []).filter(k => k !== 'phone_last4')); }

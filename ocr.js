@@ -11,6 +11,7 @@ import { getPP, ppRead as ppReadOnce, ppMerge, ppAgrees, nearReads } from './pp.
 import { splitAddress } from './juso.js';
 import { rectifyScreen } from './rectify.js';
 import { companyCount } from './band.js';
+import { isSmsList, mobileOf } from './sms.js';
 
 const BASE = new URL('./vendor/tesseract/', import.meta.url).href;
 // 엔진(Tesseract.js 7)은 언어 데이터와 다른 폴더에 둠 (서비스워커가 주소로 저장하므로, 판을 올릴 때 폴더 이름을 바꿔야 폰에서 바뀜)
@@ -257,6 +258,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   // 정산 표 같으면 정밀 읽기도 같이 시작. 사진마다 처음 한 번만, 정밀 일꾼이 이미 있을 때만 (잘 안 읽히는 사진을 여러 번 읽을 때 헛일이 쌓이지 않게)
   const ahead = likelySettle && bestReady ? early(getBestWorker().then(page)) : null; likelySettle = false;
   let lines = await page(worker);
+  if (isSmsList(lines)) { const rows = await readSms(canvas, cut, worker); if (rows.length) { dropHead(); return { screen_type: 'sms', rows }; } }
   // 정산 표면 정밀 한글로 처음부터 다시 (위 설명)
   let marks = settleMarks(lines); // 처리실적 화면인지 (정산일이 다음 날)
   if (isSettlementScreen(lines) && !window.__noBestOcr) {
@@ -910,6 +912,27 @@ async function startHead(canvas, hi, callY) {
     const q = headBox(l, W), p = early(headCrop(cut, q, W)); me.got.set(boxKey(q), p); await p;
   }
 }
+// 문자 목록: 줄마다 휴대폰번호와 날짜. 번호는 두 엔진으로 읽어 접번·전화와 같은 기준으로 판정 (unsure: 노란 표시)
+async function readSms(canvas, cut, worker) {
+  const W = canvas.width, big = W * 0.04, rows = []; let prev = null;
+  for (const l of inkLines(canvas, { x0: W * 0.2, x1: W * 0.72, y0: 0, y1: canvas.height }, W, { lean: 20 })) { // 오른쪽 날짜와 새 문자 단추는 빼고 줄을 찾음
+    const q = headBox(l, W), mid = (l.y0 + l.y1) / 2, under = prev && !prev.tab && mid - prev.mid < W * 0.085; // under: 바로 위에 글이 붙은 줄 = 문자 글 (글 속의 번호는 고객 번호가 아닐 수 있음)
+    prev = { mid };
+    const r = await ppRead(cut(q, 60 / big), { inset: PAD, enough: t => !/^\D{0,2}01\d\D/.test(t) });
+    const seen = r && r.best.replace(/\s/g, ''), d = r ? null : (await worker.read(P('7'), cut(q, 44 / big))).data.text;
+    prev.tab = /프로|모션|전체/.test(seen ?? d ?? '');
+    const phone = mobileOf(seen ?? d); if (!phone || under) continue;
+    let unsure = true;
+    if (r) {
+      const check = (await worker.read(P('7', '0', '0123456789-'), cut(q, 44 / big))).data.text.replace(/\D/g, '');
+      unsure = !r.texts.every(t => mobileOf(t) === phone) || weakAt(digitsOf(r, seen.length), () => check === phone).length > 0;
+    }
+    const x0 = l.x1 + W * 0.03, w = x0 < W * 0.8 ? cut({ x0, x1: W * 0.93, y0: q.y0, y1: q.y1 }, 60 / big) : null; // 폰 화면 오른쪽 테두리는 빼고
+    const when = w && (r ? (await ppRead(w, { inset: PAD, enough: t => /월.*일|[:：]|어제|전$/.test(t) }))?.best : (await worker.read(P('7'), w)).data.text);
+    if (!rows.some(x => x.phone === phone)) rows.push({ phone, when: (when || '').trim(), unsure });
+  }
+  return rows;
+}
 async function readHeader(canvas, lines, cut, worker) {
   const pre = headAhead?.canvas === canvas && headAhead.lines ? headAhead : null, got = pre?.got; dropHead();
   if (!await getPP()) return null;
@@ -1308,6 +1331,7 @@ export function closeOcr() {
 function score(r) {
   if (!r) return 0;
   // 정산 표: 접번·금액이 다 맞는 줄이 많고, 못 읽은 줄(missing)이 적을수록 좋음
+  if (r.screen_type === 'sms') return 1 + r.rows.length;
   if (r.screen_type === 'settlement') return (r.rows || []).filter(x => x.order_no && x.amount != null).length * 2 + 1 - (r.missing || 0) * 2;
   const keys = { order: ['order_no', 'address', 'phone_last4', 'symptom'], complete: ['order_no', 'action'],
                  payment: ['order_no', 'amount'] }[r.screen_type] || [];
@@ -1315,6 +1339,7 @@ function score(r) {
 }
 function isFull(r) {
   if (!r || r.screen_type === 'unknown') return false;
+  if (r.screen_type === 'sms') return true;
   if (r.screen_type === 'settlement') {
     const rows = r.rows || [];
     return rows.length > 0 && !r.missing && rows.filter(x => x.order_no && x.amount != null).length >= rows.length * 0.8;
@@ -1714,7 +1739,7 @@ function dropJunkAddress(r) {
   return r;
 }
 // 화면 종류를 알아냈고 핵심 칸(접번)이 있으면 읽힌 것으로 봄
-const readable = r => r && r.screen_type !== 'unknown' && (r.screen_type === 'settlement' ? (r.rows || []).length > 0 : !!r.order_no);
+const readable = r => r && r.screen_type !== 'unknown' && (['settlement', 'sms'].includes(r.screen_type) ? (r.rows || []).length > 0 : !!r.order_no);
 
 export async function extractOcr(file, onStatus) {
   statusCb = onStatus;

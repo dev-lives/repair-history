@@ -429,3 +429,6 @@ body.saving main { flex: 1; min-width: 0; display: flex; flex-direction: column;
 .check-banner .big { width: auto; flex: none; margin: 0; padding-inline: 22px; }
 @media (prefers-color-scheme: dark) { .checkline { color: #eab14f; } }
 #toast { white-space: pre-line; }
+.mcard .pick { display: block; width: 100%; margin-top: 8px; padding: 12px; min-height: 48px; text-align: left; font-size: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); overflow-wrap: anywhere; } .mcard .pick.no { color: var(--muted); }
+.mcard.sms > .was { display: block; }
+.mcard .undo { margin-left: auto; min-height: 44px; padding: 0 14px; font-size: 15px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); } .mcard.sms .mrow .b1 { align-items: center; flex-wrap: wrap; }
