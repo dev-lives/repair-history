@@ -412,6 +412,7 @@ export function settlementLayout(lines, width, height) {
     amt: clamp({ x0: ax0, x1: ax1, y0, y1 }),
     pay: clamp({ x0: px0, x1: px1, y0, y1 }),
     lineH: h, payHidden, noHeader, split,
+    firstY: noHeader && shape ? shape.left.map(w => w.bbox.y0).sort((a, b) => a - b).find((v, i, a) => a[i + 1] - v < h * 4) ?? null : null, // 머리줄을 못 읽은 표에서 첫 접번이 보이는 높이 (바로 아래에 짝이 없는 글자는 표 위의 잡음)
   };
 }
 
@@ -751,7 +752,8 @@ export function buildSettlementRows(col, lineH = 30) {
     // 문자 칸 코드: "N_XXXX" 또는 "XXXXⓟ" 꼴에서 뒤 4자리 (줄 첫머리만)
     const code4 = (col.code || []).filter(l => l.y >= top && l.y < bottom)
       // 코드 바로 뒤에 접수 시각 "00:00"이 붙는 모양으로만 찾음 (주소 번지 "1574" 같은 숫자를 코드로 오해하지 않게)
-      .map(l => (l.text.match(RE_CODE4) || [])[1])
+      // ⓟ가 0으로 읽혀 코드와 시각 사이에 붙은 줄("0310" + "000" + "00:00")은 끝 4자리가 밀림 → 첫 4자리가 접번 끝과 같으면 그것이 코드
+      .map(l => (a.order_no && new RegExp('^\\D{0,2}(?:\\d\\s*_\\s*)?' + a.order_no.slice(-4) + '\\s?[0oO]{1,3}\\s?[0-2]\\d\\s*[:;.]\\s*\\d\\d').test(l.text.trim()) ? a.order_no.slice(-4) : (l.text.match(RE_CODE4) || [])[1]))
       .find(Boolean) || heads.find(h => h.y >= top && h.y < bottom)?.codes[0] || null;
     const seen4 = heads.filter(h => h.y >= top && h.y < bottom).flatMap(h => h.codes);
     const money = inBand(col.amt).map(l => {
@@ -810,7 +812,8 @@ export function buildSettlementRows(col, lineH = 30) {
     // 접번과 문자 코드가 어긋나면 접번을 잘못 읽은 것
     if (a.order_no && code4 && a.order_no.slice(-4) !== code4) flags.push('접번 확인');
     return {
-      band: { y0: top, y1: bottom }, code4, code_sure: seen4.filter(c => c === code4).length >= 2,
+      band: { y0: top, y1: bottom }, code4, // 접번을 못 읽은 줄의 "031000000:00"은 ⓟ가 0으로 읽혀 코드가 밀린 것일 수 있어(1000) 확실하다고 보지 않음
+      code_sure: seen4.filter(c => c === code4).length >= 2 && !(!a.order_no && /0$/.test(code4) && (col.code || []).some(l => l.y >= top && l.y < bottom && /^\D{0,2}\d{5,}\s?[0-2]\d\s*[:;.]/.test(l.text.trim()))),
       order_no: a.order_no, visit_date: date, amount, address: msg.address, addr_raw: msg.raw || null, heart0: !!msg.heart0, s_like: !!a.order_no && inBand(col.msg).some(l => new RegExp(a.order_no.slice(-4) + '\\s?[(<{]?\\s?[5sS]\\s?[)>]\\s?[0-2O][\\dO]\\s*[:;.：]').test(l.text)), mark_like: inBand(col.msg).some(l => /(?:[()<®©ⓟ]|\d{4}\s*\d?\s*[^\d\s]).{0,3}[0-2O][\dO]\s*[:;.：]/.test(l.text)), call_type: msg.call_type || null, action, action_odd: actionLooksOdd(action),
       sales, vat, material, pay_method: pay?.v ?? null,
       flags: [...new Set(flags)],

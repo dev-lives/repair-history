@@ -239,7 +239,7 @@ function cropEnhance(src, r, scale = 1.5) {
 
 let smsSeen = false; // 문자 목록 같은데 번호는 못 읽었을 수 있음
 let doneSeen = null, remarkSeen = null; // 방금 읽은 비고 (같은 사진을 명암·크기만 바꿔 다시 읽을 때 씀)
-let bandRead = null, likelySettle = false, firstLook = false;
+let bandRead = null, likelySettle = false, firstLook = false, headFix = true; // headFix: 글자를 못 읽은 머리줄 띠를 건너뛸지
 let bandHi = null; // 처음 편 화면 (위쪽 띠 읽기용)
 let geo = null; // 방금 읽은 정산 표의 문자/조치 경계 (같은 화면 다시 읽을 때 씀)
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
@@ -339,11 +339,23 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     let code = await readCol(lay.code);
     // 특수 표(머리줄이 화면 밖이거나 칸이 좁은 폰)에만 아래 방법들을 씀. 보통 표에 같이 쓰면 잘 읽던 줄이 오히려 흔들림(시험 확인)
     const hard = !!lay.noHeader || isNarrow(code) || !!prev?.hard;
-    let gap = null, latinEdge = null;
+    let gap = null, latinEdge = null, headGuess = false;
     if (hard) {
       // 표 아래 끝: 페이지 번호(1 2 3)가 있는 남색 띠. 그 아래 글자(폰 메뉴 버튼 등)가 마지막 줄에 섞이지 않게
-      const end = darkBand(canvas, lay.amt.y0 + lay.lineH * 8, lay.lineH);
-      if (end) for (const k of ['left', 'code', 'msg', 'amt', 'pay']) lay[k].y1 = Math.min(lay[k].y1, end);
+      const cols = ['left', 'code', 'msg', 'amt', 'pay'], from = lay.amt.y0 + lay.lineH * 8;
+      let end = darkBand(canvas, from, lay.lineH);
+      // 그 띠가 첫 접번보다 위면 표의 끝이 아니라 글자를 못 읽은 머리줄(처리실적은 머리줄 위에 단추·수입금 줄이 있음) → 표를 그 아래부터 봄.
+      // 다른 표에서는 칸 위치를 바꾸지 않음 (잘 읽던 줄이 흔들림, 시험 확인)
+      if (headFix && end && lay.firstY && end < lay.firstY) {
+        headGuess = true; let head = null;
+        for (let y = 0; (y = darkBand(canvas, y, lay.lineH, true)) && y < lay.firstY;) head = y;
+        if (head && head < lay.amt.y1 - lay.lineH * 3) for (const k of cols) lay[k].y0 = Math.max(lay[k].y0, head);
+        end = darkBand(canvas, Math.max(from, lay.firstY), lay.lineH);
+        // 결제 오른쪽의 파란 '리셋' 단추(화면 폭의 88.5%부터)가 결제 칸에 섞이지 않게
+        const x = Math.round(canvas.width * 0.878);
+        if (!lay.payHidden && canvas.fullWidth && marks[0] >= 3 && marks[0] > marks[1] && x - lay.pay.x0 > lay.lineH * 2) lay.pay.x1 = Math.min(lay.pay.x1, x);
+      }
+      if (end) for (const k of cols) lay[k].y1 = Math.min(lay[k].y1, end);
       gap = columnGap(canvas, lay.msg.x0, lay.msg.x1, lay.msg.y0, lay.msg.y1, lay.lineH) || prev?.gap || null;
       if (gap) lay.code = { ...lay.code, x1: gap.x };
       if (gap || end) code = await readCol(lay.code);
@@ -538,7 +550,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
     // 결제 칸이 화면 밖이거나 한 줄도 안 읽혔으면 '안 보임' → 앱에서 기본값(통장)으로 채움
     if (geo) geo.acts = prev?.acts || rows.filter(r => r.action).length >= rows.length * 0.7 && rows.length > 0;
     const pay_hidden = lay.payHidden || rows.every(r => !r.pay_method);
-    return { screen_type: 'settlement', marks, today: isTodayScreen(marks, rows), rows, missing, diag, pay_hidden, hard };
+    return { screen_type: 'settlement', marks, today: isTodayScreen(marks, rows), rows, missing, diag, pay_hidden, hard, headGuess };
   }
 
 
@@ -1489,14 +1501,14 @@ function evened(src, inkMin = 0) {
 }
 
 // y0 아래에서 화면 폭 거의 전체가 어두운 가로 띠의 위쪽 끝. 없으면 null
-function darkBand(canvas, y0, h) {
+function darkBand(canvas, y0, h, bottom = false) { // bottom: 띠의 위쪽 끝 대신 아래쪽 끝
   const w = canvas.width, H = canvas.height, d = canvas.getContext('2d').getImageData(0, 0, w, H).data, line = [];
   for (let y = 0; y < H; y++) { const v = []; for (let x = Math.round(w * 0.05); x < w * 0.95; x += 9) v.push(d[(y * w + x) * 4]); v.sort((a, b) => a - b); line.push(v[Math.floor(v.length * 0.85)]); }
   const paper = [...line].sort((a, b) => a - b)[H >> 1];
   for (let y = Math.round(y0); y < H; y++) {
     if (line[y] > paper * 0.65) continue;
     let e = y; while (e < H && line[e] <= paper * 0.65) e++;
-    if (e - y >= h * 0.6) return y - 2;
+    if (e - y >= h * 0.6) return bottom ? e + 2 : y - 2;
     y = e;
   }
   return null;
@@ -1672,8 +1684,23 @@ function hasCallButton(bmp) {
   for (let i = 0; i < d.length; i += 4) if (d[i + 1] > 70 && d[i + 1] > d[i] * 1.25 && d[i + 1] > d[i + 2] * 1.6) n++;
   return n > w * h * 0.004;
 }
+// 같은 표를 읽은 두 결과 중 나은 쪽(줄이 더 많거나, 줄 수가 같으면 미심쩍은 칸이 적은 쪽). 값은 섞지 않고, 다른 쪽과 어긋나는 것은 표시만 함
+export function pickSettle(a, b) {
+  if (b?.screen_type !== 'settlement' || !b.rows.length) return a;
+  const n = b.rows.length - a.rows.length, [win, lose] = n > 0 || (n === 0 && score(b) >= score(a) && doubts(b) <= doubts(a)) ? [b, a] : [a, b];
+  const rows = win.rows.map(r => {
+    const o = r.order_no && lose.rows.find(x => x.order_no === r.order_no), flags = [...(r.flags || [])];
+    if (!o) return r;
+    const clean = f => ![...flags, ...(o.flags || [])].some(x => x.startsWith(f));
+    if (r.amount != null && o.amount != null && r.amount !== o.amount && clean('금액 확인')) flags.push(`금액 확인 (다시 읽으면 매출 ${(o.sales ?? 0).toLocaleString()} / 부가 ${(o.vat ?? 0).toLocaleString()})`);
+    if (r.material != null && o.material != null && r.material !== o.material && clean('자재 확인')) flags.push(`자재 확인 (다시 읽으면 ${o.material.toLocaleString()})`);
+    return { ...r, flags };
+  });
+  return { ...win, rows };
+}
+const doubts = r => r.rows.reduce((n, x) => n + (x.flags || []).length + (x.action_odd ? 1 : 0), 0);
 async function readPhoto(worker, bmp, onStatus) {
-  geo = null; step('flat');
+  geo = null; headFix = true; step('flat');
   // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
   const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
   if (hi && !bandHi) { bandHi = hi; bandRead = early(readBand(hi)); } // 화면 전체를 읽는 동안 새 모델이 위쪽 띠를 읽음
@@ -1684,7 +1711,17 @@ async function readPhoto(worker, bmp, onStatus) {
   if (callY) { likelySettle = false; early(startHead(flat, hi, callY)); }
   let best = flat ? await readCanvas(worker, flat, onStatus, hi) : null;
   const first = best;
+  // 머리줄 띠를 건너뛰고 읽은 표에 미심쩍은 칸이 있으면, 건너뛰지 않고 아래 방법으로도 읽어 나은 쪽을 씀 (줄이 밀려 읽힌 표를 그대로 믿지 않음)
+  if (best?.headGuess && doubts(best)) {
+    const kept = best; headFix = false; if (geo) geo.acts = null;
+    const r = await readMore(worker, bmp, onStatus, flat, hi, { ...kept, rows: [], missing: Infinity }, first);
+    return pickSettle(kept, r);
+  }
   if (best && isFull(best)) return best;
+  return readMore(worker, bmp, onStatus, flat, hi, best, first);
+}
+// 편 화면으로 덜 읽혔을 때 다른 방법들로 더 읽어 합침
+async function readMore(worker, bmp, onStatus, flat, hi, best, first) {
   // 1-1) 폈는데도 덜 읽혔으면 명암을 고르게 해서 한 번 더 (흐린 화면·깨진 액정·한쪽만 밝은 화면)
   //  - 보통 화면은 아래 2)·3)이 더 잘 맞으므로, 무슨 화면인지 못 알아봤거나 특수 표일 때만
   if (flat && (best.screen_type === 'unknown' || best.hard || (best.screen_type === 'settlement' && !best.rows.length))) {
