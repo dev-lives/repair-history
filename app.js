@@ -18,7 +18,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.30-3'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.30-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -84,7 +84,7 @@ function show(view, byBack) {
   document.body.classList.toggle('tabs', tab);
   document.body.classList.toggle('act', view === 'viewHome');
   document.querySelectorAll('#tabBar [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === view));
-  if (view === 'viewMulti') drawMulti();
+  if (view === 'viewMulti') { for (const it of multi) if (it.view?.sms) it.view = null; drawMulti(); } // 문자: 다녀온 사이 고친 번호와 다시 맞춰 봄
   window.scrollTo(0, 0);
 }
 // 뒤로가기 기록: 첫 화면에서 몇 칸 들어왔는지(d)를 같이 적어 둠 → 저장·취소하면 그만큼 되돌려, 뒤로가기로 방금 나온 화면이 다시 열리지 않게
@@ -535,13 +535,26 @@ function smsHtml(it, i, orders) {
 }
 // 맞는 기록이 없는 번호인데, 아직 저장 안 한 접수 사진에 그 오더가 있거나 있을 수 있음 → 문자 사진을 목록에 남김
 const smsWaits = it => (it.view.sms || []).some(r => r.state === 'none' && multi.some(o => o.state !== 'done' || (o.view?.p4 && o.view.p4 === r.phone.slice(-4) && !ready(o))));
+// 모을 사진에 적을 내용. 맞는 기록이 없거나 넣지 않은 번호는 뒤 4자리를 잘못 읽은 것일 수 있어 '아직 확인 안 함'으로 둠
+async function smsLog(it) {
+  if (!shotsMode()) return null;
+  const all = await allRecords();
+  const fields = it.view.sms.map(r => {
+    const recs = r.kept ? [r.kept] : ['save', 'has'].includes(r.state) ? all.filter(x => x.phone === r.phone) : [], rec = recs[0];
+    const twice = r.state === 'has' && !r.kept && !rec?.check?.includes('phone'); // 이미 확인된 번호와 같음
+    return { k: 'phone', no: r.phone.slice(-4), rids: recs.map(x => x.id), when: r.when, read: r.phone, saved: rec?.phone ?? null, yellow: r.unsure && !twice, unseen: true, kept: !!r.kept, ...(!rec && { kind: 'Bx' }) };
+  });
+  return { screen: 'sms', engine: engineName(it.res.used), app: APP_VERSION, fields };
+}
 async function saveSms(it) {
   const ids = [];
   for (const r of it.view.sms) if (r.state === 'save') for (const id of r.ids) {
     const rec = await getRecord(id); if (!rec) continue;
+    const was = { ...rec };
     rec.phone = r.phone; rec.phone_src = 'sms'; rec.updated_at = Date.now();
     setCheck(rec, [...(rec.check || []).filter(k => k !== 'phone'), r.unsure && 'phone']);
     await saveRecord(rec); ids.push(id);
+    if (was.phone && was.phone !== rec.phone) await fixShot(was, rec, ['phone']).catch(() => {}); // 전에 찍은 문자 사진에서 잘못 읽었던 번호
   }
   return ids;
 }
@@ -667,8 +680,9 @@ $('#btnMultiSave').onclick = async () => {
         if (now.hold || now.no !== nos[i]) continue; // 앞 사진을 저장하고 나니 확인할 것이 생김 (같은 접번인데 다른 고객, 정산 줄이 다른 접번에 맞춰짐)
         if (isSms(it)) {
           it.view = now; for (const id of await saveSms(it)) { ids.add(id); tel.add(id); }
-          if (now.sms.some(r => r.state === 'ask') || smsWaits(it)) continue; // 고를 번호나 기다릴 접수 사진이 남았으면 목록에 둠
+          if (now.sms.some(r => r.state === 'ask') || smsWaits(it)) { const log = now.sms.some(r => r.state === 'save') && await smsLog(it).catch(() => null); if (log) await photoFile(it).then(f => addShot(f, { ...log, key: it.res.key })).catch(e => diag('사진 못 모음: ' + (e?.name || e))); continue; } // 고를 번호나 기다릴 접수 사진이 남았으면 목록에 둠
           if (!now.sms.some(r => r.state === 'save')) idle = true;
+          shotLog = await smsLog(it).catch(() => null);
         } else if (isSettle(it)) { missing += batch.missing; for (const id of (await commitBatch()).ids) ids.add(id); }
         else { const { rec } = buildRecord(readForm()); setCheck(rec, unseenKeys(rec, [it.clash, now.near && 'order_no'])); await storeRecord(rec, true); ids.add(rec.id); }
         openPhoto = { key: it.res.key, info: it.res.info, item: it, file: it.file };
@@ -1152,8 +1166,13 @@ function merge(existing, incoming) {
 }
 
 // 목록에서 연 사진은 '저장 안 함'을 돌아가기로 알기 쉬워서 물음
+// 문자 목록인 것은 알았는데 번호를 하나도 못 읽은 사진: 저장할 것이 없어 버리게 되므로 버릴 때 모음
+async function keepBlank() {
+  const k = openPhoto, ex = pending?.extracted; if (!ex?.sms_blank || ex.screen_type !== 'unknown' || !k?.file || !shotsMode()) return;
+  await photoFile(k.item || k).then(f => addShot(f, { screen: 'sms', engine: engineName(pending.engine), app: APP_VERSION, key: k.key, fields: [{ k: 'phone', read: null, saved: null, yellow: true, kind: 'B' }] })).catch(e => diag('사진 못 모음: ' + (e?.name || e)));
+}
 const dropAsk = l => !l || confirm('이 사진을 저장하지 않고 지울까요?');
-$('#btnCancel').onclick = async () => { if (saving) return; const l = openPhoto?.item; if (!dropAsk(l)) return; await finishPhoto(false); leavePhoto(l); };
+$('#btnCancel').onclick = async () => { if (saving) return; const l = openPhoto?.item; if (!dropAsk(l)) return; await keepBlank(); await finishPhoto(false); leavePhoto(l); };
 
 // 이미 저장된 두 기록을 하나로: 방금 고친 기록(mine)의 값을 쓰고, 빈 칸은 그 번호의 기록(base)에서 채움
 // typed: 이번에 사람이 고친 칸 (늘 우선)
@@ -1797,7 +1816,7 @@ async function renderDetail(id) {
   phoneBox.oninput = () => { const d = phoneBox.value.replace(/\D/g, '').slice(0, 11); if (d !== phoneBox.value) phoneBox.value = d; changed(); };
   attachVoice($('#btnVoiceDetail'), memoBox, changed);
   const save = async () => {
-    const phone = phoneBox.value.replace(/\D/g, '');
+    const phone = phoneBox.value.replace(/\D/g, ''), was = { ...r };
     if (phone && !/^(01\d{8,9}|02\d{7,8}|0[3-9]\d{8,9})$/.test(phone)) { toast('전화번호 자릿수를 확인해 주세요 (휴대폰 10~11자리)'); phoneBox.focus(); return false; }
     stopVoice();
     r.memo = memoBox.value.trim() || null;
@@ -1811,6 +1830,7 @@ async function renderDetail(id) {
     }
     r.updated_at = Date.now();
     await saveRecord(r);
+    if ((was.phone || null) !== r.phone) await fixShot(was, r, ['phone']).catch(() => {});
     toast('저장했어요');
     return true;
   };

@@ -56,7 +56,7 @@ export function matchSms(rows, records, shot, dayOf, same) {
     const g = near[0], other = g.filter(x => x.phone && x.phone !== r.phone);
     // 전에 사진에서 읽은 번호와 한 자리만 다르면 잘못 읽었던 것 → 새 값으로. 직접 넣은 번호이거나 아주 다른 번호면 물어봄
     const fix = other.every(x => x.phone_src === 'sms' && oneOff(x.phone, r.phone));
-    if (fix && other.length && r.unsure) return { ...o, state: 'has' }; // 이번에 읽은 것이 흐리면 있던 번호를 둠
+    if (fix && other.length && r.unsure) return { ...o, state: 'has', kept: other[0] }; // 이번에 읽은 것이 흐리면 있던 번호를 둠
     if (!fix) return { ...o, state: 'ask', cands: [g], why: `저장된 번호 ${other[0].phone}와 달라요` };
     return { ...o, state: 'save', ids: g.filter(x => x.phone !== r.phone).map(x => x.id) };
   });

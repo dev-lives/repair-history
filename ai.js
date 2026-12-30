@@ -215,12 +215,12 @@ const clean = v => {
 export function normalize(o = {}) {
   if (o.screen_type === 'settlement' || (Array.isArray(o.rows) && o.screen_type !== 'sms')) return normalizeSettlement(o);
   if (o.screen_type === 'sms') {
-    o = { ...o, screen_type: 'unknown' }; // 번호를 하나도 못 읽었으면 모르는 화면
+    o = { ...o, screen_type: 'unknown', sms_blank: true }; // 번호를 하나도 못 읽었으면 모르는 화면
     const seen = new Set(), rows = (Array.isArray(o.rows) ? o.rows : []).map(x => ({ phone: mobileOf(x?.phone), when: clean(x?.when) || '', unsure: x?.unclear === true }));
     const got = rows.filter(r => r.phone && !seen.has(r.phone) && seen.add(r.phone));
     if (got.length) return { screen_type: 'sms', rows: got };
   }
-  const r = {};
+  const r = o.sms_blank ? { sms_blank: true } : {};
   r.screen_type = ['order', 'complete', 'payment'].includes(o.screen_type) ? o.screen_type : 'unknown';
   r.order_no = clean(o.order_no)?.replace(/\D/g, '') || null;
   const p = clean(o.phone_last4)?.replace(/\D/g, '');

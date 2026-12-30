@@ -87,10 +87,13 @@ const phoneInfo = (async () => {
 // log: { screen, engine, app, fields, key(사진 지문) }
 export async function addShot(file, log) {
   if (!shotsMode()) return;
-  const kind = classify(log.fields), blob = new Blob([await file.arrayBuffer()], { type: file.type || 'image/jpeg' });
-  const rec = { ...JSON.parse(JSON.stringify(log)), kind, bytes: blob.size, t: Date.now(), shotAt: file.lastModified || null, phone: await phoneInfo, sent: 0 };
+  const blob = new Blob([await file.arrayBuffer()], { type: file.type || 'image/jpeg' });
+  const rec = { ...JSON.parse(JSON.stringify(log)), bytes: blob.size, t: Date.now(), shotAt: file.lastModified || null, phone: await phoneInfo, sent: 0 };
   const same = rec.key && (await list()).find(s => s.key === rec.key); // 같은 사진을 다시 읽어 저장했으면 새 결과로 바꿈
   if (same) rec.id = same.id;
+  // 문자 사진은 나눠 저장할 수 있음: 앞서 기록에 넣은 번호는 그때 적은 것을 둠 (그 사이 고쳤을 수 있음)
+  if (same && rec.screen === 'sms') rec.fields = rec.fields.map(f => same.fields.find(o => o.read === f.read && o.rids?.length) || f);
+  const kind = rec.kind = classify(rec.fields);
   if (!await prune(rec)) return; // 더 중요한 사진을 지워야만 들어가면 넣지 않음
   // 넣는 사이 모으기를 껐으면 넣지 않음 (끄기는 설정을 먼저 바꾸고 지움)
   const put = () => tx('readwrite', async (s, b) => { if (!shotsMode()) return null; const id = await req(s.put(rec)); b.put({ id, blob }); return id; });
@@ -119,22 +122,23 @@ async function keepSmall(id) {
 // keys: 이번에 고친 칸. 접수 사진의 금액은 나중에 손님과 바뀔 수 있어 정산 사진에서만 봄
 export async function fixShot(before, after, keys) {
   if (!shotsMode()) return;
-  const mine = f => (f.rid != null ? f.rid === before.id : !!before.order_no && f.no === before.order_no);
+  const mine = f => (f.rids ? f.rids.includes(before.id) : f.rid != null ? f.rid === before.id : !!before.order_no && f.no === before.order_no);
   for (const s of await all()) {
-    const settle = s.screen === 'settlement'; let hit = false;
+    const settle = s.screen === 'settlement', keysOf = settle ? ['order_no', 'sales', 'material', 'pay_method'] : s.screen === 'sms' ? ['phone'] : ['order_no', 'phone_last4', 'address']; let hit = false;
+    if (keys.length === 1 && keys[0] === 'phone' && s.screen !== 'sms') continue; // 휴대폰번호만 바뀐 것은 문자 사진과만 상관있음
     for (const f of s.fields) {
-      if (!mine(f) || !keys.includes(f.k) || !(settle ? ['order_no', 'sales', 'material', 'pay_method'] : ['order_no', 'phone_last4', 'address']).includes(f.k)) continue;
+      if (!mine(f) || !keys.includes(f.k) || !keysOf.includes(f.k)) continue;
       if (norm(f.saved) !== norm(before[f.k]) || norm(after[f.k]) === norm(f.saved)) continue; // 그 사이 다른 사진이나 사람이 바꾼 값
       if (f.typed || tight(f.read) === tight(f.saved)) { f.later = f.typed = true; f.kind = fieldKind({ ...f, saved: after[f.k] }); }
       f.saved = after[f.k] ?? null; hit = true;
     }
     let seen = false; // 한꺼번에 저장했던 노란 칸을 사람이 봄
-    for (const f of s.fields) if (f.unseen && mine(f)) {
+    for (const f of s.fields) if (f.unseen && mine(f) && !(f.k === 'phone' && (!after.phone || after.check?.includes('phone')))) { // 휴대폰: 확인 표시가 남았으면 아직 안 본 것, 뒤 4자리가 바뀌어 저절로 지워진 것은 틀린 것이 아님
       if (f.k in after && norm(f.saved) === norm(before[f.k]) && norm(after[f.k]) !== norm(f.saved)) { f.saved = after[f.k]; f.typed = f.later = hit = true; }
       f.unseen = false; f.kind = fieldKind(f); seen = true; }
     const moved = (after.id !== before.id || after.order_no !== before.order_no) && s.fields.some(mine);
     if (!hit && !moved && !seen) continue;
-    if (moved) for (const f of s.fields) if (mine(f)) { f.no = after.order_no; if (f.rid != null) f.rid = after.id; }
+    if (moved) for (const f of s.fields) if (mine(f)) { if (f.rids) { f.rids = f.rids.map(id => (id === before.id ? after.id : id)); continue; } f.no = after.order_no; if (f.rid != null) f.rid = after.id; }
     s.kind = classify(s.fields); if (hit) s.sent = 0;
     await tx('readwrite', async st => { const m = await req(st.get(s.id)); if (m) st.put({ ...m, fields: s.fields, kind: s.kind, sent: s.sent }); });
   }

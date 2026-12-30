@@ -237,6 +237,7 @@ function cropEnhance(src, r, scale = 1.5) {
   return p;
 }
 
+let smsSeen = false; // 문자 목록 같은데 번호는 못 읽었을 수 있음
 let doneSeen = null, remarkSeen = null; // 방금 읽은 비고 (같은 사진을 명암·크기만 바꿔 다시 읽을 때 씀)
 let bandRead = null, likelySettle = false, firstLook = false;
 let bandHi = null; // 처음 편 화면 (위쪽 띠 읽기용)
@@ -258,7 +259,8 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   // 정산 표 같으면 정밀 읽기도 같이 시작. 사진마다 처음 한 번만, 정밀 일꾼이 이미 있을 때만 (잘 안 읽히는 사진을 여러 번 읽을 때 헛일이 쌓이지 않게)
   const ahead = likelySettle && bestReady ? early(getBestWorker().then(page)) : null; likelySettle = false;
   let lines = await page(worker);
-  if (isSmsList(lines)) { const rows = await readSms(canvas, cut, worker); if (rows.length) { dropHead(); return { screen_type: 'sms', rows }; } }
+  if (lines.some(l => /프\s*로\s*모\s*션/.test(l.text))) smsSeen = true;
+  if (isSmsList(lines)) { smsSeen = true; const rows = await readSms(canvas, cut, worker); if (rows.length) { dropHead(); return { screen_type: 'sms', rows }; } }
   // 정산 표면 정밀 한글로 처음부터 다시 (위 설명)
   let marks = settleMarks(lines); // 처리실적 화면인지 (정산일이 다음 날)
   if (isSettlementScreen(lines) && !window.__noBestOcr) {
@@ -1748,7 +1750,7 @@ export async function extractOcr(file, onStatus) {
     const worker = await getWorker(); getPP();
     step('open');
     onStatus?.({ status: 'recognizing text', progress: 0 });
-    remarkSeen = null; doneSeen = null; bandHi = null; bandRead = null; firstLook = true;
+    smsSeen = false; remarkSeen = null; doneSeen = null; bandHi = null; bandRead = null; firstLook = true;
     let bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const extra = [];
     if (window.__forceSmooth) { const s = await smoothed(bmp, window.__forceSmooth); bmp.close?.(); bmp = s; }
@@ -1777,6 +1779,7 @@ export async function extractOcr(file, onStatus) {
         else best = readable(best) ? fillFrom(best, r) : (score(r) > score(best) ? r : best);
       }
       step('band');
+      if (best && smsSeen && best.screen_type === 'unknown') best.sms_blank = true;
       if (readable(best)) try { best.band = await bandRead; } catch (e) { console.warn('band', e); }
       if (LANE && short) { short = false; throw new Error('OCR 일꾼을 만들지 못했어요'); }
       step(null);
