@@ -1793,6 +1793,8 @@ export async function extractOcr(file, onStatus) {
 
 // 화면 오른쪽 위 띠에서 '금일 순 총액 …(₩0,000,000'과 '단가 ₩000,000' 읽기 → { lo, hi, n }. 띠가 안 보이거나 셈이 안 맞으면 null
 // 띠는 짙은 바탕에 흰 글자 → 뒤집어서 읽고, 안 되면(바랜 사진) 그대로도 읽음. hi: 이미 펴 둔 화면
+// 띠 아래에만 있는 글자. 이 줄이 나오면 띠는 끝났고, 숫자가 필요 없으므로 한 번만 읽음
+const BELOW_BAND = /총\d+점|게시판|오더중지|입금확인|추가오더|길찾기|단말기|정산|팀원실|번조회|푸시/;
 export async function readBand(hi) {
   if (!hi || !await getPP()) return null;
   const W = hi.width, x0 = Math.round(W * 0.5), h = Math.min(hi.height, Math.round(W * 0.25)), K = 2;
@@ -1804,17 +1806,21 @@ export async function readBand(hi) {
   };
   const totals = new Set(), units = new Set(); let seen = '';
   for (const flip of [true, false]) {
+    let hasT = false, hasU = false; // 이번에 읽은 것만 봄: 앞에서 잘못 읽었어도 두 번째에 끝까지 다시 읽게
     const c = draw(W - x0, h, flip), small = draw(Math.round((W - x0) / K), Math.round(h / K), flip); // 줄 찾기는 반으로 줄인 그림에서 (빠르게)
     for (const l of inkLines(small, { x0: 0, x1: small.width, y0: 0, y1: small.height }, W / K, { split: 0.1, lean: 14 })) {
       if ((l.x1 - l.x0) * K < W * 0.15) continue;
-      const p = W * 0.005, r = await ppRead(cropEnhance(c, { x0: Math.max(0, l.x0 * K - p), x1: Math.min(c.width, l.x1 * K + p), y0: Math.max(0, l.y0 * K - p), y1: Math.min(h, l.y1 * K + p) }, 60 / (W * 0.03)), { inset: PAD });
+      const p = W * 0.005, r = await ppRead(cropEnhance(c, { x0: Math.max(0, l.x0 * K - p), x1: Math.min(c.width, l.x1 * K + p), y0: Math.max(0, l.y0 * K - p), y1: Math.min(h, l.y1 * K + p) }, 60 / (W * 0.03)), { inset: PAD, enough: t => BELOW_BAND.test(t) });
       if (window.__bandDbg) window.__bandDbg.push([flip, Math.round(l.y0 * K), ...(r?.texts || [])]);
       seen += r?.best || '';
       for (const t of r?.texts || []) {
         const s = t.replace(/\s/g, ''), a = s.match(/위\D{0,3}?(\d{1,3}[,.]\d{3}(?:[,.]\d{0,3})?)/), b = s.match(/가\D{0,3}(\d{2,3}[,.]\d{3})(?!\d)/);
-        if (a) totals.add(a[1]); if (b) units.add(b[1]);
+        if (a) { totals.add(a[1]); hasT = true; } if (b) { units.add(b[1]); hasU = true; }
       }
-      if (/총\d+점|게시판/.test(r?.best || '')) break; // 띠 아래로 내려옴
+      const top = r?.best || '', past = BELOW_BAND.test(top);
+      // 화면 맨 윗줄이 이미 단가 줄이거나 그 아래면, 위의 총액은 사진에 없음 → 더 읽을 것이 없음
+      if (!totals.size && l.y0 * K < W * 0.02 && (/총\d+점|오더중지|입금확인/.test(top) || (hasU && !/위.{0,3}[₩W\\(]/.test(top)))) return null;
+      if (past || (hasT && hasU)) break;
     }
     // 서로 다른 오더 수가 나오면 믿지 않음
     const got = [...totals].flatMap(t => [...units].map(u => companyCount(t, u))).filter(Boolean);
