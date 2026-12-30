@@ -295,7 +295,7 @@ export function rectifyScreen(bmp, { width = OUT_W, color = false, fit = null } 
 
   const out = document.createElement('canvas'); out.width = OW; out.height = OH;
   const octx = out.getContext('2d', { willReadFrequently: true });
-  const img = octx.createImageData(OW, OH), od = img.data, row = SW * 4, green = new Uint16Array(OH), g0 = OW * 0.48, g1 = OW * 0.66;
+  const img = octx.createImageData(OW, OH), od = img.data, row = SW * 4, green = new Uint16Array(OH), g0 = OW * 0.48, g1 = OW * 0.66, navy = new Uint16Array(OH);
   for (let y = 0, o = 0; y < OH; y++) for (let x = 0; x < OW; x++, o += 4) {
     const z = H[6] * x + H[7] * y + 1, X = (H[0] * x + H[1] * y + H[2]) / z, Y = (H[3] * x + H[4] * y + H[5]) / z;
     od[o + 3] = 255;
@@ -308,12 +308,14 @@ export function rectifyScreen(bmp, { width = OUT_W, color = false, fit = null } 
     if (color) { od[o] = R; od[o + 1] = Gr; od[o + 2] = B; }
     else {
       od[o] = od[o + 1] = od[o + 2] = 0.299 * R + 0.587 * Gr + 0.114 * B;
+      if (x > g0 && x < g1 && B > 50 && B > R * 1.5 && B > Gr * 1.2) navy[y]++;
       if (x > g0 && x < g1 && Gr > 70 && Gr > R * 1.1 && Gr > B * 1.6) green[y]++;
     }
   }
   octx.putImageData(img, 0, 0);
   // 폰 화면 좌우 테두리가 모두 사진 안에 보였는지 (그래야 화면 안 가로 위치 비율을 믿을 수 있음)
   out.fullWidth = fullWidth;
+  out.navy = navy.filter(n => n > (g1 - g0) * 0.6).length > OW * 0.015; // 정산 표의 남색 머리줄처럼 넓게 남색인 줄이 있는지
   out.green = green; // 줄마다 가운데의 초록 점 수 (접수 화면의 '통화 연결' 단추 자리)
   return out;
 }

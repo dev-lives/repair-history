@@ -240,6 +240,7 @@ function cropEnhance(src, r, scale = 1.5) {
 let smsSeen = false; // 문자 목록 같은데 번호는 못 읽었을 수 있음
 let doneSeen = null, remarkSeen = null; // 방금 읽은 비고 (같은 사진을 명암·크기만 바꿔 다시 읽을 때 씀)
 let bandRead = null, likelySettle = false, firstLook = false, headFix = true; // headFix: 글자를 못 읽은 머리줄 띠를 건너뛸지
+let bandHold = null; // 띠 읽기를 세워 둠 (끝나면 true = 그만둠)
 let bandHi = null; // 처음 편 화면 (위쪽 띠 읽기용)
 let geo = null; // 방금 읽은 정산 표의 문자/조치 경계 (같은 화면 다시 읽을 때 씀)
 // 한 장의 흑백 캔버스를 읽어서 화면 종류에 맞게 항목을 뽑음
@@ -260,7 +261,14 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
   const ahead = likelySettle && bestReady ? early(getBestWorker().then(page)) : null; likelySettle = false;
   let lines = await page(worker);
   if (lines.some(l => /프\s*로\s*모\s*션/.test(l.text))) smsSeen = true;
-  if (isSmsList(lines)) { smsSeen = true; const rows = await readSms(canvas, cut, worker); if (rows.length) { dropHead(); return { screen_type: 'sms', rows }; } }
+  if (isSmsList(lines)) {
+    smsSeen = true;
+    // 위쪽 띠는 업무폰 앱에만 있음 → 띠 읽기를 세워 두고, 번호가 나오면 그만둠. 안 나오면(잘못 본 화면) 이어서 읽음
+    let done; bandHold = new Promise(ok => { done = ok; });
+    let rows = [];
+    try { rows = await readSms(canvas, cut, worker); } finally { done(rows.length > 0); bandHold = null; }
+    if (rows.length) { dropHead(); return { screen_type: 'sms', rows }; }
+  }
   // 정산 표면 정밀 한글로 처음부터 다시 (위 설명)
   let marks = settleMarks(lines); // 처리실적 화면인지 (정산일이 다음 날)
   if (isSettlementScreen(lines) && !window.__noBestOcr) {
@@ -928,23 +936,30 @@ async function startHead(canvas, hi, callY) {
 }
 // 문자 목록: 줄마다 휴대폰번호와 날짜. 번호는 두 엔진으로 읽어 접번·전화와 같은 기준으로 판정 (unsure: 노란 표시)
 async function readSms(canvas, cut, worker) {
-  const W = canvas.width, big = W * 0.04, rows = []; let prev = null;
+  const W = canvas.width, big = W * 0.04, jobs = []; let prev = null;
   for (const l of inkLines(canvas, { x0: W * 0.2, x1: W * 0.72, y0: 0, y1: canvas.height }, W, { lean: 20 })) { // 오른쪽 날짜와 새 문자 단추는 빼고 줄을 찾음
-    const q = headBox(l, W), mid = (l.y0 + l.y1) / 2, under = prev && !prev.tab && mid - prev.mid < W * 0.085; // under: 바로 위에 글이 붙은 줄 = 문자 글 (글 속의 번호는 고객 번호가 아닐 수 있음)
+    const q = headBox(l, W), mid = (l.y0 + l.y1) / 2, near = prev && mid - prev.mid < W * 0.085, under = near && !prev.tab; // under: 바로 위에 글이 붙은 줄 = 문자 글 (글 속의 번호는 고객 번호가 아닐 수 있음)
+    if (near && prev.body) { prev = { mid, body: true }; continue; } // 고객 번호 아래 문자 글은 쓰지 않으므로 읽지 않음
     prev = { mid };
     const r = await ppRead(cut(q, 60 / big), { inset: PAD, enough: t => !/^\D{0,2}01\d\D/.test(t) });
     const seen = r && r.best.replace(/\s/g, ''), d = r ? null : (await worker.read(P('7'), cut(q, 44 / big))).data.text;
     prev.tab = /프로|모션|전체/.test(seen ?? d ?? '');
     const phone = mobileOf(seen ?? d); if (!phone || under) continue;
-    let unsure = true;
-    if (r) {
+    prev.body = !prev.tab;
+    // 번호 확인과 날짜는 다음 줄을 읽는 동안 같이 읽음
+    const sure = async () => {
+      if (!r) return false;
       const check = (await worker.read(P('7', '0', '0123456789-'), cut(q, 44 / big))).data.text.replace(/\D/g, '');
-      unsure = !r.texts.every(t => mobileOf(t) === phone) || weakAt(digitsOf(r, seen.length), () => check === phone).length > 0;
-    }
-    const x0 = l.x1 + W * 0.03, w = x0 < W * 0.8 ? cut({ x0, x1: W * 0.93, y0: q.y0, y1: q.y1 }, 60 / big) : null; // 폰 화면 오른쪽 테두리는 빼고
-    const when = w && (r ? (await ppRead(w, { inset: PAD, enough: t => /월.*일|[:：]|어제|전$/.test(t) }))?.best : (await worker.read(P('7'), w)).data.text);
-    if (!rows.some(x => x.phone === phone)) rows.push({ phone, when: (when || '').trim(), unsure });
+      return r.texts.every(t => mobileOf(t) === phone) && !weakAt(digitsOf(r, seen.length), () => check === phone).length;
+    };
+    const date = async () => {
+      const x0 = l.x1 + W * 0.03, w = x0 < W * 0.8 ? cut({ x0, x1: W * 0.93, y0: q.y0, y1: q.y1 }, 60 / big) : null; // 폰 화면 오른쪽 테두리는 빼고
+      return w && (r ? (await ppRead(w, { inset: PAD, enough: t => /월.*일|[:：]|어제|전$/.test(t) }))?.best : (await worker.read(P('7'), w)).data.text);
+    };
+    jobs.push(early(Promise.all([sure(), date()]).then(([ok, when]) => ({ phone, when: (when || '').trim(), unsure: !ok }))));
   }
+  const rows = [];
+  for (const x of await Promise.all(jobs)) if (!rows.some(y => y.phone === x.phone)) rows.push(x);
   return rows;
 }
 async function readHeader(canvas, lines, cut, worker) {
@@ -1703,8 +1718,8 @@ async function readPhoto(worker, bmp, onStatus) {
   geo = null; headFix = true; step('flat');
   // 1) 업무폰 화면을 찾아 반듯하게 펴서 읽기 (기울기·원근·거리 차이 제거)
   const hi = window.__noRectify ? null : rectifyScreen(bmp, { width: HI_W });
-  if (hi && !bandHi) { bandHi = hi; bandRead = early(readBand(hi)); } // 화면 전체를 읽는 동안 새 모델이 위쪽 띠를 읽음
-  likelySettle = firstLook && !!hi && !hasCallButton(bmp); firstLook = false;
+  if (hi && !bandHi) { bandHi = hi; bandRead = early(readBand(hi, () => bandHold)); } // 화면 전체를 읽는 동안 새 모델이 위쪽 띠를 읽음
+  likelySettle = firstLook && !!hi && hi.navy && !hasCallButton(bmp); firstLook = false;
   const flat = hi && shrink(hi, 1300);
   if (window.__ocrDebug !== undefined) window.__rect = flat ? [flat.width, flat.height, flat.fullWidth, flat.toDataURL('image/jpeg', 0.6)] : null;
   const callY = flat && callButtonY(flat, hi);
@@ -1835,7 +1850,7 @@ export async function extractOcr(file, onStatus) {
 // 띠는 짙은 바탕에 흰 글자 → 뒤집어서 읽고, 안 되면(바랜 사진) 그대로도 읽음. hi: 이미 펴 둔 화면
 // 띠 아래에만 있는 글자. 이 줄이 나오면 띠는 끝났고, 숫자가 필요 없으므로 한 번만 읽음
 const BELOW_BAND = /총\d+점|게시판|오더중지|입금확인|추가오더|길찾기|단말기|정산|팀원실|번조회|푸시/;
-export async function readBand(hi) {
+export async function readBand(hi, stop = null) {
   if (!hi || !await getPP()) return null;
   const W = hi.width, x0 = Math.round(W * 0.5), h = Math.min(hi.height, Math.round(W * 0.25)), K = 2;
   const draw = (w, hh, flip) => {
@@ -1849,6 +1864,7 @@ export async function readBand(hi) {
     let hasT = false, hasU = false; // 이번에 읽은 것만 봄: 앞에서 잘못 읽었어도 두 번째에 끝까지 다시 읽게
     const c = draw(W - x0, h, flip), small = draw(Math.round((W - x0) / K), Math.round(h / K), flip); // 줄 찾기는 반으로 줄인 그림에서 (빠르게)
     for (const l of inkLines(small, { x0: 0, x1: small.width, y0: 0, y1: small.height }, W / K, { split: 0.1, lean: 14 })) {
+      if (await stop?.()) return null;
       if ((l.x1 - l.x0) * K < W * 0.15) continue;
       const p = W * 0.005, r = await ppRead(cropEnhance(c, { x0: Math.max(0, l.x0 * K - p), x1: Math.min(c.width, l.x1 * K + p), y0: Math.max(0, l.y0 * K - p), y1: Math.min(h, l.y1 * K + p) }, 60 / (W * 0.03)), { inset: PAD, enough: t => BELOW_BAND.test(t) });
       if (window.__bandDbg) window.__bandDbg.push([flip, Math.round(l.y0 * K), ...(r?.texts || [])]);
