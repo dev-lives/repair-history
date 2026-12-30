@@ -18,7 +18,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.30-4'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.30-5'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -542,7 +542,7 @@ async function smsLog(it) {
   const fields = it.view.sms.map(r => {
     const recs = r.kept ? [r.kept] : ['save', 'has'].includes(r.state) ? all.filter(x => x.phone === r.phone) : [], rec = recs[0];
     const twice = r.state === 'has' && !r.kept && !rec?.check?.includes('phone'); // 이미 확인된 번호와 같음
-    return { k: 'phone', no: r.phone.slice(-4), rids: recs.map(x => x.id), when: r.when, read: r.phone, saved: rec?.phone ?? null, yellow: r.unsure && !twice, unseen: true, kept: !!r.kept, ...(!rec && { kind: 'Bx' }) };
+    return { k: 'phone', no: r.phone.slice(-4), rids: recs.map(x => x.id), when: r.when, read: r.phone, saved: rec?.phone ?? null, yellow: r.unsure && !twice, unseen: true, kept: !!r.kept, ...(!rec && { kind: 'Bx', why: r.state }) };
   });
   return { screen: 'sms', engine: engineName(it.res.used), app: APP_VERSION, fields };
 }

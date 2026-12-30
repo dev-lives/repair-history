@@ -3,6 +3,8 @@
 //  A 노란 표시 없이 틀림 / B 노란 표시이고 틀림 / Bx 노란 표시인데 확인하지 않고 한꺼번에 저장함 / C 노란 표시였지만 맞음 / D 고친 것 없음
 // 기록 DB와 따로 둠 (기록 DB 구조를 건드리지 않으려고)
 export const KINDS = { A: '표시 없이 틀림', B: '노란 표시, 틀림', Bx: '노란 표시, 아직 확인 안 함', C: '노란 표시, 맞음', D: '고친 것 없음' };
+// 문자 목록에서 기록에 넣지 않은 번호의 까닭 (app.js smsLog의 why)
+const WHY = { none: '맞는 기록 없음', ask: '물어봤지만 안 고름', skip: '안 넣기로 함' };
 // 정보(shots)와 사진(blobs: { id, blob 원본, small 줄인 것 })을 나눠 둠: 사진이 1000MB 쌓여도 목록을 읽고 고칠 때 사진을 건드리지 않게
 const DB = 'rh-shots', DAY = 86400000;
 // 한도(사용자 결정 2026.12.27: 1000MB). 넘으면 덜 중요한 것(보낸 것 → D → C → B → A), 같은 것끼리는 오래된 것부터 지움.
@@ -224,8 +226,9 @@ export async function bundle(ids, labels, onStep) {
     const { id, ...rest } = s, less = !!small, name = `${s.kind}_${stamp(shotTime(s))}_${id}${less ? '_small' : ''}.jpg`;
     info.push({ name, ...rest, small: less, bytes: blob.size });
     const val = v => (norm(v) ? esc(v) : '(없음)');
-    const rows = s.fields.filter(f => f.kind).map(f => `<tr class="${f.kind}"><td>${f.no && s.screen === 'settlement' ? '#' + esc(f.no) + ' ' : ''}${esc(labels[f.k] || f.k)}</td><td>${val(f.read)}</td><td>${val(f.saved)}</td><td>${KINDS[f.kind]}${f.later ? ' (나중에 고침)' : ''}</td></tr>`).join('');
-    parts.push(`<section><h2>${s.kind} · ${KINDS[s.kind]}</h2><p>${esc([stamp(shotTime(s)), s.phone, s.engine, s.app, spent.get(s.key), less && '줄인 사진'].filter(Boolean).join(' · '))}</p>${rows ? `<table><tr><th>칸</th><th>읽은 값</th><th>저장한 값</th><th></th></tr>${rows}</table>` : ''}<img data-name="${name}" src="`, await dataUrl(blob), '"></section>\n');
+    const sms = s.screen === 'sms', why = sms && s.kind === 'Bx' && !s.fields.some(f => f.kind === 'Bx' && !f.why); // 문자 목록은 넣은 번호까지 모두 보임
+    const rows = s.fields.filter(f => f.kind || (sms && f.read)).map(f => `<tr class="${f.kind}"><td>${f.no && s.screen === 'settlement' ? '#' + esc(f.no) + ' ' : ''}${esc(labels[f.k] || f.k)}</td><td>${val(f.read)}</td><td>${val(f.saved)}</td><td>${WHY[f.why] || (f.why && '기록에 안 넣음') || KINDS[f.kind] || '기록에 넣음'}${f.later ? ' (나중에 고침)' : ''}</td></tr>`).join('');
+    parts.push(`<section><h2>${s.kind} · ${why ? '기록에 안 넣은 번호 있음' : KINDS[s.kind]}</h2><p>${esc([stamp(shotTime(s)), s.phone, s.engine, s.app, spent.get(s.key), less && '줄인 사진'].filter(Boolean).join(' · '))}</p>${rows ? `<table><tr><th>칸</th><th>읽은 값</th><th>저장한 값</th><th></th></tr>${rows}</table>` : ''}<img data-name="${name}" src="`, await dataUrl(blob), '"></section>\n');
   }
   if (!pick.length) return null;
   const phone = (await phoneInfo).split(' · ')[0].replace(/[^\w-]/g, '') || 'phone';
