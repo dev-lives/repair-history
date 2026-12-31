@@ -12,9 +12,14 @@ let ready = null, limit = null;
 const asked = new URLSearchParams(location.search).get('lanes');
 try { if (/^[12]$/.test(asked)) { localStorage.testLanes = asked; delete localStorage.laneCut; } else if (asked !== null) delete localStorage.testLanes; } catch { /* 저장 공간 부족 */ }
 export const testLanes = +localStorage.testLanes || 0;
-export const lanes = Promise.resolve(globalThis.__lanes /* 시험용 */ || testLanes || (navigator.userAgentData?.platform === 'Android' && navigator.deviceMemory >= 8 ? 2 : 1));
+const ram = navigator.userAgentData?.platform === 'Android' ? navigator.deviceMemory || 0 : 0;
+const laneCount = globalThis.__lanes /* 시험용 */ || testLanes || (ram >= 8 ? 2 : 1);
+export const lanes = Promise.resolve(laneCount);
+// 새 모델 일꾼 수. 한 장씩 읽는 폰도 램 4GB 이상(6GB 노트9는 4로 알림)이면 둘. 메모리는 60~100MB 늘어남 (두 장씩 읽기는 350MB쯤)
+const crewCount = globalThis.__ppCrew || (laneCount > 1 || ram >= 4 ? 2 : 1);
+export const twin = laneCount < 2 && crewCount > 1; // 한 장씩 읽으면서 일꾼만 둘
 
-// 두 장씩 읽다 앱이 거듭 꺼진 폰(app.js laneCut)은 일꾼도 하나만
+// 읽다가 앱이 거듭 꺼진 폰(app.js laneCut)은 일꾼도 하나만
 let solo = false;
 export const goSolo = () => { solo = true; ready?.then(pp => { const e = pp?.crew[1]; if (e) { pp.crew.splice(1, 1); e.line.then(() => e.session.release()).catch(() => {}); } }); };
 
@@ -30,8 +35,8 @@ export function getPP() {
       if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
       const start = async o => { const session = await o.InferenceSession.create(buf.slice(), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }); return { ort: o, session, jobs: 0, line: Promise.resolve() }; };
       const crew = [await start(ort)];
-      // 두 장씩 읽는 폰은 일꾼을 하나 더 (같은 부품을 다른 주소로 불러야 따로 돎). 못 만들면 하나로
-      if (!solo && (globalThis.__ppCrew || (await lanes > 1 ? 2 : 1)) > 1) (async () => { const o = await import(BASE + 'ort.wasm.min.mjs?2'); o.env.wasm.numThreads = 1; o.env.wasm.proxy = true; o.env.wasm.wasmPaths = BASE; const e = await start(o); if (solo) e.session.release(); else crew.push(e); })().catch(e => console.warn('pp2', e));
+      // 일꾼을 하나 더 (같은 부품을 다른 주소로 불러야 따로 돎). 못 만들면 하나로
+      if (!solo && crewCount > 1) (async () => { const o = await import(BASE + 'ort.wasm.min.mjs?2'); o.env.wasm.numThreads = 1; o.env.wasm.proxy = true; o.env.wasm.wasmPaths = BASE; const e = await start(o); if (solo) e.session.release(); else crew.push(e); })().catch(e => console.warn('pp2', e));
       const chars = ['', ...(await dict.text()).trimEnd().split('\n'), ' '];
       return { crew, chars, index: new Map(chars.map((c, i) => [c, i]).filter(([c]) => c)) };
     })();

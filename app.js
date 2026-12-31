@@ -18,7 +18,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.31-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.31-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -462,8 +462,15 @@ async function openMulti(files) {
 
 // 무료 OCR은 폰에 따라 두 장씩(pp.js lanes), Claude는 한 장씩 읽음. reading: 지금 읽고 있는 줄 번호들
 const reading = new Set();
-let lanes = 1, laneFails = 0; pp.lanes?.then(n => { lanes = n; if (laneCut() > 1) { lanes = 1; pp.goSolo?.(); } });
-// 두 장씩 읽다가 앱이 통째로 꺼진 횟수(메모리 부족일 수 있음). 이어서 두 번이면 다음 버전까지 한 장씩. 끝까지 읽으면 0으로
+let lanes = 1, laneFails = 0, twin = !!pp.twin; pp.lanes?.then(n => { lanes = n; if (laneCut() > 1) { lanes = 1; goSolo(); } });
+const goSolo = () => { twin = false; pp.goSolo?.(); };
+// 일꾼 둘로 읽는 동안 꺼지는지 셈: 읽기 시작할 때 +1, 기다리는 사진까지 다 읽으면 0. 화면을 벗어난 동안은 빼 둠(직접 닫거나 뒤에서 꺼진 것은 세지 않게)
+let cutBase = -1;
+const startCut = () => { if (cutBase < 0) { cutBase = laneCut(); laneCut(cutBase + (document.hidden ? 0 : 1)); } };
+const endCut = () => { if (cutBase >= 0) { cutBase = -1; laneCut(0); } };
+document.addEventListener('visibilitychange', () => { if (cutBase >= 0) laneCut(cutBase + (document.hidden ? 0 : 1)); });
+addEventListener('pagehide', () => { if (cutBase >= 0) laneCut(cutBase); });
+// 두 장씩 또는 일꾼 둘로(twin) 읽다가 앱이 통째로 꺼진 횟수(메모리 부족일 수 있음). 이어서 두 번이면 다음 버전까지 한 장씩, 일꾼 하나로. 끝까지 읽으면 0으로
 const laneCut = n => { if (n !== undefined) try { localStorage.laneCut = `${APP_VERSION} ${n}`; } catch { /* 저장 공간 부족 */ } const [v, c] = (localStorage.laneCut || '').split(' '); return v === APP_VERSION ? +c : 0; };
 let wake = null; // 화면 꺼짐 막기 (요청한 약속). 여러 줄이 같이 써도 하나만
 function holdScreen() { // 읽는 동안 화면이 꺼져 멈추지 않게
@@ -488,7 +495,7 @@ async function readLane(k) {
     for (let it; (it = next());) {
       it.state = 'reading'; drawMulti();
       const res = await readPhoto(await photoFile(it), () => {}, false, undefined, k).catch(error => ({ error }));
-      if (k && res.error && navigator.onLine) { it.solo = true; it.state = 'wait'; if (++laneFails > 1) { lanes = 1; pp.goSolo?.(); } continue; } // 둘째 줄이 못 읽은 사진은 첫 줄이 다시 읽음. 두 번 그러면(메모리 부족 등) 앱을 다시 열 때까지 한 장씩
+      if (k && res.error && navigator.onLine) { it.solo = true; it.state = 'wait'; if (++laneFails > 1) { lanes = 1; goSolo(); } continue; } // 둘째 줄이 못 읽은 사진은 첫 줄이 다시 읽음. 두 번 그러면(메모리 부족 등) 앱을 다시 열 때까지 한 장씩
       if (!navigator.onLine && (res.error || res.used === 'ocr-fallback')) { it.state = 'wait'; break; } // 끊겨서 못 읽은 것은 연결되면 다시
       if (!it.again && (res.error ? failReason(res.error) : res.extracted.claude_fail) === '인터넷 연결') { it.again = true; it.state = 'wait'; await new Promise(r => setTimeout(r, 3000)); continue; } // 신호가 잠깐 나빴으면 한 번 더
       await finishRead(it, res);
@@ -497,7 +504,7 @@ async function readLane(k) {
     reading.delete(k); if (k) laneCut(0);
     if (k) ocrModule(k).then(m => { if (!reading.has(k)) m.closeOcr?.(); }).catch(() => {});
     readMulti(); // 이 줄이 끝나는 사이 더해졌거나 되돌려 놓은 사진
-    if (!reading.size) { freeScreen(); readSec = Math.round((Date.now() - readFrom) / 1000); if (pp.testLanes) drawMulti(); }
+    if (!reading.size) { endCut(); freeScreen(); readSec = Math.round((Date.now() - readFrom) / 1000); if (pp.testLanes) drawMulti(); }
   }
 }
 addEventListener('online', () => { if (!$('#viewMulti').hidden) loadPending(); else readMulti(); });
@@ -739,7 +746,13 @@ const ocrText = m => (/loading|initializ/.test(m.status) ? 'OCR 준비 중…\n(
 const ocrModule = lane => import(lane ? `./ocr.js?v=${APP_VERSION}&lane=${lane}` : './ocr.js'); // OCR을 쓸 때만 불러옴
 async function runOcr(file, say, lane = 0) {
   const { extractOcr } = await ocrModule(lane);
-  return extractOcr(file, m => { const t = ocrText(m); if (t) say(t); });
+  const read = strict => extractOcr(file, m => { const t = ocrText(m); if (t) say(t); }, strict);
+  if (!twin) return read();
+  startCut();
+  try { return await read(true); } catch (err) { // 메모리가 모자랐을 수 있으니 일꾼 하나로 한 번 더 (깨진 사진이면 그대로 알림)
+    if (!navigator.onLine || !await createImageBitmap(file, { resizeWidth: 64 }).then(b => (b.close(), true), () => false)) throw err;
+    endCut(); goSolo(); return await read();
+  } finally { if (!reading.size) endCut(); }
 }
 
 // Claude 인식이 안 된 이유를 짧은 말로 (무료 OCR로 조용히 넘어가면 판독률이 떨어진 이유를 알 수 없음)

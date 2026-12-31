@@ -926,7 +926,7 @@ const boxKey = q => [q.x0, q.x1, q.y0, q.y1].join();
 async function startHead(canvas, hi, callY) {
   dropHead();
   const me = headAhead = { canvas, got: new Map(), stop: false }, W = canvas.width, k = hi.width / W;
-  const pp = await getPP(); if (!pp || pp.crew.length < 2 || me.stop) return; // 일꾼이 하나인 폰(노트9)은 이미 쉬지 않고 돌아 이득이 없음 (시험: 7.7초 그대로)
+  const pp = await getPP(); if (!pp || pp.crew.length < 2 || me.stop) return; // 일꾼이 하나면(램이 적거나 거듭 꺼진 폰) 이득이 작아 안 함
   const cut = (r, scale) => cropEnhance(hi, { x0: r.x0 * k, x1: r.x1 * k, y0: r.y0 * k, y1: r.y1 * k }, scale / k);
   me.y0 = Math.max(0, callY - W * 0.46); me.y1 = Math.min(canvas.height, callY + W * 0.06);
   me.lines = headLines(canvas, me.y0, me.y1);
@@ -1800,7 +1800,7 @@ function dropJunkAddress(r) {
 // 화면 종류를 알아냈고 핵심 칸(접번)이 있으면 읽힌 것으로 봄
 const readable = r => r && r.screen_type !== 'unknown' && (['settlement', 'sms'].includes(r.screen_type) ? (r.rows || []).length > 0 : !!r.order_no);
 
-export async function extractOcr(file, onStatus) {
+export async function extractOcr(file, onStatus, strict) { // strict: 메모리 부족 등으로 일꾼을 못 만들면 조용히 덜 정확하게 읽지 않고 오류로 알림
   statusCb = onStatus;
   clock = { t0: performance.now(), pass: 0, step: {}, by: {} }; step('make');
   try {
@@ -1838,7 +1838,7 @@ export async function extractOcr(file, onStatus) {
       step('band');
       if (best && smsSeen && best.screen_type === 'unknown') best.sms_blank = true;
       if (readable(best)) try { best.band = await bandRead; } catch (e) { console.warn('band', e); }
-      if (LANE && short) { short = false; throw new Error('OCR 일꾼을 만들지 못했어요'); }
+      if ((LANE || strict) && short) { short = false; throw new Error('OCR 일꾼을 만들지 못했어요'); }
       step(null);
       const ms = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(Math.round) : Math.round(v)]));
       if (best) best.time = { ocr: Math.round(performance.now() - clock.t0), pass: clock.pass, px: [bmp.width, bmp.height], step: ms(clock.step), by: ms(clock.by) };
