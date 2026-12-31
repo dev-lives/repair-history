@@ -534,15 +534,16 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
         if (!r.visit_date && ds.length && ds.every(x => x === ds[0]) && between(ds[0]) && prev && next) { r.visit_date = days[i] = ds[0]; drop(/방문일/); }
       }
     }
-    if (wide) await ppRows(canvas, rows, lay, cut, sums).catch(e => console.warn('pp', e));
+    const ring = r => circleMark(canvas, { x0: lay.code.x0, x1: lay.msg.x1, y0: r.band.y0, y1: r.band.y1 }, hi, hk);
+    if (wide) await ppRows(canvas, rows, lay, cut, sums, ring).catch(e => console.warn('pp', e));
     if (hard) fixOrderNos(rows); // 다시 읽은 접번까지 포함해 한 번 더
     // 콜 구분을 확신하지 못한 줄: 동그라미 모양을 직접 찾음 (일반으로 들어가면 단가가 낮아짐)
     if (wide) for (const r of rows) {
       if (r.call_type || !r.flags.includes('콜 구분 확인')) continue;
-      const t = circleMark(canvas, { x0: lay.code.x0, x1: lay.msg.x1, y0: r.band.y0, y1: r.band.y1 }, hi, hk);
+      const t = ring(r);
       if (r.not_call) { if (t === 'PC') r.call_type = 'P'; else {
         r.call_plain = r.not_call === 'S'; // ⓢ를 읽어서 일반인 줄 (표식을 못 읽은 줄과 구분)
-        if (r.call_plain && t === 'P' && r.s_like) r.flags = r.flags.filter(f => f !== '콜 구분 확인'); // 동그라미가 하나뿐이고 앞 엔진도 "5)"로 읽음 → 세 근거가 모두 ⓢ
+        if (r.call_plain && t === 'P' && r.s_like && !r.lone_c) r.flags = r.flags.filter(f => f !== '콜 구분 확인'); // 동그라미가 하나뿐이고 앞 엔진도 "5)"로 읽음 → 세 근거가 모두 ⓢ
       } continue; }
       if (t && t !== '?') { r.call_type = t; r.flags = r.flags.filter(f => f !== '콜 구분 확인'); } else if (r.maybe_p) r.call_type = 'P'; else if (r.no_mark && !t) r.flags = r.flags.filter(f => f !== '콜 구분 확인');
     }
@@ -550,7 +551,7 @@ async function readCanvas(worker, canvas, onStatus, hi = null) {
       const cut0 = r.tail0?.[0] === r.action && joinPrice(r.tail0.join(' '), r.sales, r.vat);
       r.action = cut0 && !/ 0+$/.test(cut0) ? cut0 : joinPrice(r.action, r.sales, r.vat);
     }
-    rows.forEach(r => { delete r.band; delete r.code_sure; delete r.not_call; delete r.maybe_p; delete r.no_mark; delete r.s_like; delete r.mark_like; delete r.heart0; delete r.tail0; });
+    rows.forEach(r => { delete r.band; delete r.code_sure; delete r.not_call; delete r.maybe_p; delete r.no_mark; delete r.s_like; delete r.lone_c; delete r.mark_like; delete r.heart0; delete r.tail0; });
     // 폰에서만 생기는 문제를 찾기 위한 진단 (화면 안내에 작게 표시)
     const diag = `문자칸 ${col.msg.length}줄 · 조치칸 ${col.act.length}줄 · 영어 ${latin} · 주소 ${rows.filter(r => r.address).length}/${rows.length} · 화면 ${canvas.width}×${canvas.height}`;
     // 자재가 1~4,999원이면 잘못 읽었을 가능성 (시험: 0원을 1,000원으로 읽음) → 확인 표시
@@ -1234,7 +1235,7 @@ async function moneyByWidth(canvas, rows, lay, digits) {
   return { count, read };
 }
 // 확신이 없는 정산 줄을 새 모델로 확인: 문자 칸 첫 줄(코드·콜 구분), 금액 세 줄, 결제. 조금씩 다르게 읽은 셋이 모두 같을 때만 씀 (2026.12.26)
-async function ppRows(canvas, rows, lay, cut, sums) {
+async function ppRows(canvas, rows, lay, cut, sums, ring) {
   if (!await getPP()) return;
   const W = canvas.width, pad = W * 0.007, edge = Math.min(lay.pay.x1, W * 0.985); // 화면 끝의 검은 테두리가 걸치면 연한 글자를 못 찾음
   const read = async l => ppRead(cut({ x0: Math.max(0, l.x0 - pad), x1: Math.min(W, l.x1 + pad), y0: Math.max(0, l.y0 - pad), y1: Math.min(canvas.height, l.y1 + pad) }, 60 / (W * 0.034)), { inset: PAD }).catch(() => null);
@@ -1248,7 +1249,10 @@ async function ppRows(canvas, rows, lay, cut, sums) {
       const mark = m => { const c = m?.[2] || ''; return /^(?:[p④①Ø@®][③⑤⑧s]|[③⑤⑧s][p④①Ø@®])$/i.test(c) ? 'PS' : /^(?:p[c©ⓒ]|[©ⓒ])$/i.test(c) ? 'PC' : /^[p④@®]$/i.test(c) ? 'P' : /^[③⑤⑧s]$/i.test(c) ? 'S' : ''; }; // ⓢ만 있으면 S콜(일반 단가), ⓟⓢ는 S콜이 P콜로 바뀐 것이라 P콜 (사용자 2026.12.27). 모델 글자표에 ⓢ가 없어 ⑤·③으로 읽음
       const n = k => got.filter(m => m && mark(m) === k && (has(/접번/) || r.order_no?.endsWith(m[1]))).length, ask = () => { if (!has(/콜 구분/)) r.flags.push('콜 구분 확인'); };
       const isS = n('S') && !n('P') && !n('PC') && !texts.some(t => /^\W*(?:\d[\W_])?\d{4}.?[p①Ø]/i.test(t.replace(/\s/g, ''))); // 시각까지 못 읽은 것에도 ⓟ 자국이 없을 때만
-      if (n('PS') && !n('PC')) { if (r.call_type !== 'N') { r.call_type = 'P'; ask(); } }
+      // ⓢ를 셋 다 ⓟ 없는 "ⓒ" 하나로 읽기도 함(ⓟⓒ에서 ⓟ가 빠진 것과 글자로는 구분이 안 됨) → 앞 엔진이 "5)"로 읽었고 동그라미도 하나뿐이면 ⓢ. 노란 칸은 남김 (2026.12.31)
+      const loneC = r.s_like && got.length >= 3 && got.every(m => m && /^[©ⓒc]$/i.test(m[2]) && r.order_no?.endsWith(m[1])) && ring(r) === 'P';
+      if (r.call_type !== 'N' && loneC) { r.call_type = null; r.not_call = 'S'; r.lone_c = true; ask(); }
+      else if (n('PS') && !n('PC')) { if (r.call_type !== 'N') { r.call_type = 'P'; ask(); } }
       else if (r.call_type === 'P' && got.length && n('PC') === got.length) { r.call_type = 'PC'; ask(); }
       // ⓟ가 ③·⑤로 읽힌 적은 없고(시험 30줄) ⓢ는 셋 중 하나만 ⑤로 읽히기도 함 → P가 하나도 없으면 한 번만 나와도 ⓢ로 봄 (2026.12.27)
       // (앞 단계는 ⓢ를 "<5)"로 읽어 PC콜로 보기도 함. 진짜 ⓟⓢ면 아래 circleMark가 동그라미 둘을 찾아 P콜로 되돌림)
@@ -1288,8 +1292,9 @@ async function ppRows(canvas, rows, lay, cut, sums) {
         }
       }
     }
+    // 결제 (처리실적에서 옆의 '리셋' 단추까지 한 줄로 잡힌 것도 받음)
     if (!r.pay_method && !lay.payHidden) {
-      const seen = []; for (const l of inkLines(canvas, { x0: lay.pay.x0, x1: edge, ...y }, W)) { const v = same(await read(l), t => (t.replace(/\s/g, '').match(/^(카드|통장|현금|미수)$/) || [])[1] ?? null); if (v) seen.push(v); }
+      const seen = []; for (const l of inkLines(canvas, { x0: lay.pay.x0, x1: edge, ...y }, W)) { const v = same(await read(l), t => (t.replace(/\s/g, '').replace(/^동장(?=리셋$)/, '통장').match(/^(카드|통장|현금|미수)(?:리셋)?$/) || [])[1] ?? null); if (v) seen.push(v); }
       if (seen.length === 1) { r.pay_method = seen[0]; drop(/결제/); }
     }
   }

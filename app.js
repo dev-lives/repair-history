@@ -18,7 +18,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.30-7'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2026.12.31-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -2251,6 +2251,8 @@ async function commitBatch() {
     }
     if (r.pay_kept) incoming.pay_method = null; // 결제 칸이 안 보인 사진 → 저장된 결제 유지
     const call = callNow(r, ex);
+    // 저장된 P·PC콜이 확실하지 않은 표식으로 일반이 되면(단가의 오더 수에 들어감) 확인할 칸으로 남김
+    if (batch.auto && call === null && ex?.call_type && !r.call_type_manual && (r.flags || []).includes('콜 구분 확인')) doubts = [...doubts, 'call_type'];
     let rec;
     // 완료내역에서 먼저 저장된 조치와 같은 글이면 저장된 쪽을 지킴 (이 화면에서 직접 고친 값은 그대로 반영)
     if (ex && batch.engine !== 'claude' && r.action === (r.action_read ?? r.action) && sameRemark(ex.action, r.action) && !rejoined(ex.action, r.action)) incoming.action = null;
