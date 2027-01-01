@@ -18,7 +18,7 @@ import * as backup from './backup.js';
 import { reportMonths, monthData, buildMonthReport, shareReport, shareFile, downloadFile, sendReportByScript, sendFileByScript, openMailCompose, composeFile, MAIL_SCRIPT } from './report.js';
 const { makeBackupFile, restoreFromFile, backupSig } = backup; // backupSig는 2026.12.27-20에 생김: 배포 직후 옛 backup.js와 섞여도 켜지게
 
-const APP_VERSION = '2026.12.31-2'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
+const APP_VERSION = '2027.01.01-1'; // 앱을 고칠 때마다 올림 (설정 화면 맨 아래에 표시). index.html과 함께 tools/set_version.py로 바꿈
 /* 배포 직후 몇 분은 서버가 옛 index.html과 새 app.js를 섞어 줄 수 있음 (2026.12.27-6에서 새 칸을 못 찾아 시작이 멈췄음)
    → 버전이 다르면 새로 받고, 그래도 섞여 있으면 없는 칸은 빈 칸으로 대신해 앱은 켜지게 함 */
 const MIXED = document.documentElement.dataset.v !== APP_VERSION;
@@ -1508,16 +1508,20 @@ async function refreshHome(typing = false) {
     title = list.length ? `접수번호 ${v}` : `접수번호 ${v} 기록 없음`;
     if (list.length) q.blur();
   } else {
-    // 최근 기록: 이번 달 1일부터 지금까지. 기본은 미완료(접수)만, 체크하면 완료·취소도
-    const now = new Date(), from = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-    const month = (await allRecords()).filter(r => recordTime(r) >= from);
+    // 미결(접수)은 달이 지나도 끝날 때까지 모두 보임(사용자 2027.1.1). 완료·취소는 체크하면 이번 달 1일부터의 것만
+    const now = new Date(), from = new Date(now.getFullYear(), now.getMonth(), 1).getTime(), m = now.getMonth() + 1;
+    // 상태 값이 옛것인 기록도 조치·금액이 있으면 끝난 것으로 봄. 취소는 이번 달에 표시한 것도 보임(지난달 미결을 잘못 취소해도 되살릴 수 있게)
+    const isOpen = r => r.status !== 'complete' && !isCanceledRec(r) && computeStatus(r) === 'received';
+    const all = (await allRecords()).filter(r => isOpen(r) || recordTime(r) >= from || (isCanceledRec(r) && r.updated_at >= from));
     if (stale()) return;
-    const done = $('#showDone').checked, canceled = $('#showCanceled').checked;
-    list = month.filter(r => r.status === 'canceled' ? canceled : r.status === 'complete' ? done : true);
-    const hidden = month.length - list.length;
-    title = month.length
-      ? `${now.getMonth() + 1}월 1일부터 · ${list.length}건` + (hidden ? ` (완료·취소 ${hidden}건 숨김)` : '')
-      : '이번 달 기록이 아직 없어요. 아래 버튼으로 오더 화면을 넣어주세요.';
+    const cxs = all.filter(isCanceledRec), open = all.filter(isOpen), dones = all.filter(r => !isCanceledRec(r) && !isOpen(r));
+    const on = [], off = [];
+    for (const [name, l, box] of [['완료', dones, '#showDone'], ['취소', cxs, '#showCanceled']]) if (l.length) ($(box).checked ? on : off).push([name, l]);
+    const say = l => l.map(([name, x]) => `${name} ${x.length}건`).join(' · ');
+    list = [...open, ...on.flatMap(([, l]) => l)];
+    title = all.length
+      ? [`미결 ${open.length}건`, ...(on.length ? [say(on)] : [])].join(' · ') + (off.length ? ` (${m}월 ${say(off)} 숨김)` : '')
+      : '미결 오더가 없어요. 아래 버튼으로 오더 화면을 넣어주세요.';
   }
   $('#homeFilter').hidden = v.length === 4 || v.length === 6;
   $('#resultTitle').textContent = title;
